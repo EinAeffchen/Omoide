@@ -7,6 +7,14 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Added
 
+### Changed
+
+### Fixed
+
+## [0.7.7] - 2026-12-04
+
+### Added
+
 - XMP sidecar import during scans, including ratings, labels, keywords, titles, descriptions, and GPS; existing photos refresh when their sidecars change.
 - Optional XMP sidecar writing and on-demand export, including people as standard keywords and person metadata, plus city and country metadata for exchange with Tinge and other editors.
 - "Open in Tinge" action in media details when a Tinge executable is configured.
