@@ -148,9 +148,21 @@ async def save_settings_endpoint(
     settings_model.tagging.custom_tags = incoming_custom
     save_settings(settings_model)
 
+    if settings_model.tagging.auto_tagging and settings_model.tagging.backend == "hybrid":
+        from app.ram_models import prepare_ram_model_in_background
+        prepare_ram_model_in_background(settings_model.general.models_dir, settings_model.tagging.ram_model_path)
+
     if new_tags and settings_model.tagging.auto_tagging:
         schedule_custom_auto_tagging(new_tags)
     return settings_model
+
+
+@router.get("/ram-model")
+def get_ram_model_status():
+    if not settings.tagging.auto_tagging or settings.tagging.backend != "hybrid":
+        return {"status": "disabled", "mode": "automatic", "error": None}
+    from app.ram_models import ram_model_status
+    return ram_model_status(settings.general.models_dir, settings.tagging.ram_model_path)
 
 
 @router.get("/pick-directory")

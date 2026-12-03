@@ -4,7 +4,7 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
 from app.database import get_session, safe_commit
-from app.models import Media, MediaTagLink, Person, PersonTagLink, Tag
+from app.models import Media, MediaTagFeedback, MediaTagLink, Person, PersonTagLink, Tag
 from app.pagination import paginate
 from app.schemas.tag import CursorPage, TagRead
 
@@ -50,16 +50,32 @@ def attach_tag_to_media(
     # ensure both exist
     if not session.get(Media, media_id):
         raise HTTPException(404, "Media not found")
-    if not session.get(Tag, tag_id):
+    if session.exec(select(Tag.id).where(Tag.id == tag_id)).first() is None:
         raise HTTPException(404, "Tag not found")
-    if session.exec(
+    existing = session.exec(
         select(MediaTagLink).where(
             MediaTagLink.tag_id == tag_id, MediaTagLink.media_id == media_id
         )
-    ).first():
+    ).first()
+    from app.tagging_service import record_tag_feedback
+    if score is None:
+        record_tag_feedback(session, media_id, tag_id, accepted=True)
+        if existing is not None:
+            existing.auto_score, existing.auto_source = None, None
+            session.add(existing)
+            safe_commit(session)
+            return
+    elif (feedback := session.get(MediaTagFeedback, (media_id, tag_id))) is not None and not feedback.accepted:
+        return
+    if existing is not None:
         return
     link = MediaTagLink(media_id=media_id, tag_id=tag_id, auto_score=score)
     session.add(link)
+    session.flush()
+    from app.xmp import sync_sidecar
+    media = session.get(Media, media_id)
+    session.expire(media, ["tags"])
+    sync_sidecar(session, media)
     safe_commit(session)
 
 
@@ -94,18 +110,36 @@ def add_tag_to_media(
 def remove_tag_from_media(
     media_id: int, tag_id: int, session: Session = Depends(get_session)
 ):
+    if not session.get(Media, media_id) or session.exec(select(Tag.id).where(Tag.id == tag_id)).first() is None:
+        raise HTTPException(404, "Media or tag not found")
+    from app.tagging_service import record_tag_feedback
+    record_tag_feedback(session, media_id, tag_id, accepted=False)
     session.exec(
         delete(MediaTagLink).where(
             MediaTagLink.media_id == media_id, MediaTagLink.tag_id == tag_id
         )
     )
+    from app.xmp import sync_sidecar
+    media = session.get(Media, media_id)
+    if media:
+        session.expire(media, ["tags"])
+        sync_sidecar(session, media)
     safe_commit(session)
 
 
 @router.delete("/{tag_id}", status_code=status.HTTP_204_NO_CONTENT)
 def remove_tag(tag_id: int, session: Session = Depends(get_session)):
+    affected = session.exec(select(MediaTagLink.media_id).where(MediaTagLink.tag_id == tag_id)).all()
     session.exec(delete(MediaTagLink).where(MediaTagLink.tag_id == tag_id))
+    session.exec(delete(MediaTagFeedback).where(MediaTagFeedback.tag_id == tag_id))
+    session.exec(delete(PersonTagLink).where(PersonTagLink.tag_id == tag_id))
     session.exec(delete(Tag).where(Tag.id == tag_id))
+    from app.xmp import sync_sidecar
+    for media_id in affected:
+        media = session.get(Media, media_id)
+        if media:
+            session.expire(media, ["tags"])
+            sync_sidecar(session, media)
     safe_commit(session)
 
 

@@ -35,6 +35,22 @@ from app.schemas.person import PersonRead
 router = APIRouter()
 
 
+@router.post("/{media_id}/xmp", status_code=204)
+def write_media_xmp(media_id: int, session: Session = Depends(get_session)):
+    """On-demand export, including current face/manual people and places."""
+    from app.xmp import export_sidecar
+    media = session.get(Media, media_id)
+    if media is None:
+        raise HTTPException(404, "Media not found")
+    try:
+        export_sidecar(session, media)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except (OSError, ValueError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    safe_commit(session)
+
+
 @router.get("/{media_id}", response_model=MediaDetail)
 def get_media(media_id: int, session: Session = Depends(get_session)):
     profile_face_alias = aliased(Face)
@@ -105,6 +121,7 @@ def get_media(media_id: int, session: Session = Depends(get_session)):
         persons=persons,
         orphans=orphans,
         converted_available=existing_converted_copy(media.id) is not None,
+        tinge_available=bool(settings.general.tinge_executable) and not settings.general.is_docker,
     )
 
 
@@ -186,7 +203,7 @@ def update_geolocation(
     ).first()
     if not media:
         raise HTTPException(404, "Media not found")
-    write_to_file = settings.general.write_location_to_files
+    write_to_file = settings.general.write_location_to_files or settings.general.write_xmp_sidecars
     if write_to_file:
         try:
             settings.general.ensure_media_path_writable(Path(media.path))
@@ -205,7 +222,11 @@ def update_geolocation(
     exif.country = None
     try:
         if write_to_file:
-            update_exif_gps(media.path, data.longitude, data.latitude)
+            if settings.general.write_xmp_sidecars:
+                from app.xmp import export_sidecar
+                export_sidecar(session, media)
+            else:
+                update_exif_gps(media.path, data.longitude, data.latitude)
     except PermissionError as exc:
         # The media directory is writable in the settings, but the OS refuses
         # the write (file permissions, owner, or a read-only mount/attribute).
@@ -234,6 +255,9 @@ def update_favorite(
     if not media:
         raise HTTPException(404, "Media not found")
     media.is_favorite = data.is_favorite
+    media.rating = max(1, media.rating or 0) if data.is_favorite else 0
+    from app.xmp import sync_sidecar
+    sync_sidecar(session, media)
     session.add(media)
     safe_commit(session)
     session.refresh(media)

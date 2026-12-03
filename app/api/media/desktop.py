@@ -16,6 +16,25 @@ from app.models import Media
 router = APIRouter()
 
 
+@router.post("/{media_id}/open-tinge", status_code=204)
+def open_in_tinge(media_id: int, request: Request, session: Session = Depends(get_session)):
+    if not settings.general.tinge_executable:
+        raise HTTPException(404, "Tinge is not configured")
+    if settings.general.is_docker or not is_local_request(request):
+        raise HTTPException(403, "Tinge can only be launched from a local session")
+    media = session.get(Media, media_id)
+    if media is None:
+        raise HTTPException(404, "Media not found")
+    _, path = _resolve_media_parent(media.path)
+    if path is None or not path.is_file():
+        raise HTTPException(404, "Media file not found")
+    try:
+        # An argument list keeps spaces and shell metacharacters literal.
+        subprocess.Popen([settings.general.tinge_executable, str(path)], shell=False)
+    except OSError as exc:
+        raise HTTPException(400, f"Could not launch Tinge: {exc}") from exc
+
+
 def _is_within(path: Path, base: Path) -> bool:
     try:
         path.relative_to(base)

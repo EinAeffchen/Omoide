@@ -29,6 +29,11 @@ class MediaRead(SQLModel):
     extracted_scenes: bool
     thumbnail_path: str | None = None
     is_favorite: bool = False
+    rating: int | None = None
+    label: str | None = None
+    title: str | None = None
+    description: str | None = None
+    derived_from_id: int | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -68,6 +73,7 @@ class MediaDetail(SQLModel):
     orphans: list[Face] = Field(default_factory=list)
     # A browser-playable copy exists at /api/media/{id}/converted.
     converted_available: bool = False
+    tinge_available: bool = False
     model_config = ConfigDict(from_attributes=True)
 
 

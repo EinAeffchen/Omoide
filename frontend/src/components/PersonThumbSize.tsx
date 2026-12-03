@@ -14,7 +14,7 @@ export const PERSON_GRID_SIZES: Record<
   PersonThumbSize,
   { xs: number; sm: number; md: number; lg: number }
 > = {
-  small: { xs: 4, sm: 3, md: 1.5, lg: 1 },
+  small: { xs: 4, sm: 3, md: 1.5, lg: 1.2 },
   medium: { xs: 6, sm: 4, md: 2, lg: 1.5 },
   large: { xs: 12, sm: 6, md: 3, lg: 2.4 },
 };

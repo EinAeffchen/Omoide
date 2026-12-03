@@ -165,7 +165,8 @@ def generate_thumbnail(media: Media) -> tuple[str | None, str | None]:
     else:
         try:
             try:
-                with Image.open(filepath) as src_img:
+                from app.raw import open_image
+                with open_image(filepath) as src_img:
                     img_obj = _apply_thumbnail_orientation(src_img, filepath)
                     img_obj.thumbnail((360, -1))
             except Exception:

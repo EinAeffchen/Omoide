@@ -1,0 +1,157 @@
+{
+  "dataset": "COCO128 training / separate COCO2017 validation",
+  "images": 267,
+  "train_images": 128,
+  "test_images": 139,
+  "tags": [
+    "person",
+    "bicycle",
+    "car",
+    "bus",
+    "bird",
+    "cat",
+    "dog",
+    "horse",
+    "bottle",
+    "banana",
+    "pizza",
+    "chair",
+    "potted plant",
+    "laptop"
+  ],
+  "clip_training_precision_target": 0.8,
+  "holdout": {
+    "legacy-ceiling-0.45": {
+      "precision": 0.7018633540372671,
+      "recall": 0.40213523131672596,
+      "f1": 0.5113122171945701,
+      "tp": 113,
+      "fp": 48,
+      "fn": 168
+    },
+    "legacy-ceiling-0.3": {
+      "precision": 0.7018633540372671,
+      "recall": 0.40213523131672596,
+      "f1": 0.5113122171945701,
+      "tp": 113,
+      "fp": 48,
+      "fn": 168
+    },
+    "descriptions-center-fixed": {
+      "precision": 0.9411764705882353,
+      "recall": 0.2277580071174377,
+      "f1": 0.3667621776504298,
+      "tp": 64,
+      "fp": 4,
+      "fn": 217
+    },
+    "descriptions-center-calibrated": {
+      "precision": 0.75,
+      "recall": 0.4697508896797153,
+      "f1": 0.5776805251641138,
+      "tp": 132,
+      "fp": 44,
+      "fn": 149
+    },
+    "descriptions-full-fixed": {
+      "precision": 0.9142857142857143,
+      "recall": 0.2277580071174377,
+      "f1": 0.3646723646723647,
+      "tp": 64,
+      "fp": 6,
+      "fn": 217
+    },
+    "descriptions-full-calibrated": {
+      "precision": 0.7417218543046358,
+      "recall": 0.398576512455516,
+      "f1": 0.5185185185185185,
+      "tp": 112,
+      "fp": 39,
+      "fn": 169
+    },
+    "descriptions-multi-fixed": {
+      "precision": 0.8850574712643678,
+      "recall": 0.27402135231316727,
+      "f1": 0.41847826086956524,
+      "tp": 77,
+      "fp": 10,
+      "fn": 204
+    },
+    "descriptions-multi-calibrated": {
+      "precision": 0.7401129943502824,
+      "recall": 0.46619217081850534,
+      "f1": 0.5720524017467249,
+      "tp": 131,
+      "fp": 46,
+      "fn": 150
+    },
+    "ram-hybrid-default": {
+      "precision": 0.9642857142857143,
+      "recall": 0.5765124555160143,
+      "f1": 0.7216035634743875,
+      "tp": 162,
+      "fp": 6,
+      "fn": 119
+    },
+    "ram-hybrid-calibrated": {
+      "precision": 0.9576719576719577,
+      "recall": 0.6441281138790036,
+      "f1": 0.7702127659574468,
+      "tp": 181,
+      "fp": 8,
+      "fn": 100
+    }
+  },
+  "clip_providers": [
+    "DmlExecutionProvider",
+    "CPUExecutionProvider"
+  ],
+  "runtime_ms_per_image": {
+    "center": 15.97,
+    "full": 13.07,
+    "multi": 37.81,
+    "ram_fp16": 402.66
+  },
+  "ram_model": "ram++:vision_model_fp16.onnx:428548973",
+  "ram_supported_tags": [
+    "person",
+    "bicycle",
+    "car",
+    "bus",
+    "bird",
+    "cat",
+    "dog",
+    "horse",
+    "bottle",
+    "banana",
+    "pizza",
+    "chair",
+    "laptop"
+  ],
+  "methodology": {
+    "sampling": "10 validation images per priority class, deduplicated to 139 images; class-enriched, not prevalence representative",
+    "threshold_training": "128 COCO training images only",
+    "metric": "micro precision, recall and F1 over 14 object-presence categories",
+    "clip_calibration": "80% training precision target; at least four positive and four negative examples per tag, otherwise pooled fallback",
+    "ram_calibration": "90% training precision target; published threshold for sparse classes",
+    "runtime": "first image/tag inference passes; model loading excluded; not a CPU benchmark",
+    "excluded_claims": [
+      "No quantitative man/woman accuracy claim",
+      "No representative accuracy claim for the entire personal library",
+      "Video presence verified functionally, not benchmarked for precision/recall"
+    ]
+  },
+  "integration": {
+    "isolated_profile": ".data/tagging-lab/profile",
+    "copied_records": 43,
+    "checks": [
+      "fresh Alembic migration",
+      "normal photo processor",
+      "custom-tag background job",
+      "rejected tag stays rejected on rerun",
+      "explicit manual add restores and protects the tag"
+    ],
+    "active_profile_modified": false,
+    "source_photos_modified": false
+  }
+}

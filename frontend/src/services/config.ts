@@ -1,6 +1,21 @@
 import { AppConfig, ProfileListResponse, ProfileHealth } from "../types";
 import { ApiError, apiFetch } from "./api";
 
+export interface RamModelStatus {
+  status: "disabled" | "idle" | "downloading" | "ready" | "error";
+  mode: "automatic" | "custom";
+  downloaded_bytes?: number;
+  total_bytes?: number;
+  current_file?: string | null;
+  error: string | null;
+}
+
+export const getRamModelStatus = (signal?: AbortSignal): Promise<RamModelStatus> =>
+  apiFetch<RamModelStatus>("/api/config/ram-model", {
+    signal,
+    errorMessage: "Failed to check RAM++ model download",
+  });
+
 // Share a single in-flight/settled promise so concurrent and repeat callers
 // (e.g. per-navigation detail pages) reuse one request. It deliberately takes
 // no AbortSignal: one caller aborting must not cancel the shared request.

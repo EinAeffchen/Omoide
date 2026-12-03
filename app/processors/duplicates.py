@@ -239,6 +239,7 @@ class DuplicateProcessor:
                     select(Media.phash, func.count(Media.id).label("count"))
                     .where(
                         Media.phash.is_not(None),
+                        Media.derived_from_id.is_(None),
                         func.length(Media.phash) > 0,
                     )
                     .group_by(Media.phash)
@@ -260,7 +261,7 @@ class DuplicateProcessor:
                 # For each duplicate hash, find all associated media
                 for phash, count in duplicate_hashes:
                     media_with_same_hash_stmt = select(Media).where(
-                        Media.phash == phash
+                        Media.phash == phash, Media.derived_from_id.is_(None)
                     )
                     media_items = session.exec(media_with_same_hash_stmt).all()
                     media_by_id = {m.id: m for m in media_items}

@@ -3,14 +3,18 @@ import Grid from "@mui/material/Grid";
 
 import TagCard from "../components/TagCard";
 import { usePagedList } from "../hooks/usePagedList";
+import { useRefreshOnTagChanges } from "../hooks/useTagRefreshVersion";
 import { getTags } from "../services/tag";
 import { Tag } from "../types";
 
 export default function TagsPage() {
   const listKey = "tags-all";
 
-  const { items, hasMore, isLoading, error, loaderRef, removeItems } =
-    usePagedList<Tag>(listKey, (cursor, signal) => getTags(cursor, signal));
+  const { items, hasMore, isLoading, error, loaderRef, removeItems, reload } =
+    usePagedList<Tag>(listKey, (cursor, signal) => getTags(cursor, signal), {
+      refetchOnMount: true,
+    });
+  useRefreshOnTagChanges(reload);
 
   const handleTagDeleted = (deletedTagId: number) => {
     removeItems([deletedTagId]);

@@ -118,7 +118,19 @@ export default function GeneralSection({
             }
             description="Locations set in the map editor are also written into the photo's EXIF data. When off they are only stored in Omoide's database; the files stay untouched (this also works for read-only directories)."
           />
+          <SwitchSetting
+            label="Write XMP Sidecars"
+            checked={config.general.write_xmp_sidecars}
+            onChange={(checked) => onValueChange("general", "write_xmp_sidecars", checked)}
+            description="Write favorites, tags, people and GPS to XMP sidecars. Takes precedence over writing locations into originals. RAW originals are always left untouched."
+          />
         </FormGroup>
+      </Grid>
+      <Grid size={{ xs: 12 }}>
+        <TextField label="Tinge executable" value={config.general.tinge_executable}
+          onChange={(e) => onValueChange("general", "tinge_executable", e.target.value)}
+          fullWidth margin="normal"
+          helperText="Path to tinge-app (no arguments). Enables Open in Tinge for local sessions. Leave empty to hide the action." />
       </Grid>
       <Grid size={{ xs: 12, sm: 6 }}>
         <TextField

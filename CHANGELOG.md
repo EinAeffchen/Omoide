@@ -7,9 +7,31 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Added
 
+- XMP sidecar import during scans, including ratings, labels, keywords, titles, descriptions, and GPS; existing photos refresh when their sidecars change.
+- Optional XMP sidecar writing and on-demand export, including people as standard keywords and person metadata, plus city and country metadata for exchange with Tinge and other editors.
+- "Open in Tinge" action in media details when a Tinge executable is configured.
+- RAW photo support using embedded previews for display, thumbnails, faces, and CLIP, plus links from exported derivatives to their RAW originals.
+- Guide for syncing photos from your phone into Omoide (README → "Syncing Photos From Your Phone").
+- Optional local RAM++ photo tagging alongside CLIP, with detector and photo coverage controls in Tagging settings.
+- RAM++ model files download automatically in the background when enabled without a local model override; Tagging settings show download progress and setup errors.
+- Full-image and multiple-view photo tagging modes, with cached features kept separate from search embeddings.
+- Persistent tag corrections: removed tags stay excluded from automatic tagging, adding them again restores them as manual tags, and future runs can learn cutoffs from explicit feedback.
+
 ### Changed
 
+- RAW location writes always use XMP sidecars, leaving originals untouched. Enabling "Write XMP Sidecars" also redirects location writes for other photo formats to sidecars.
+- Linked RAW derivatives are excluded from duplicate detection.
+- Scans skip hidden folders (e.g. Syncthing's `.stversions`), so old file versions kept by sync tools are no longer imported as duplicates.
+- Scans skip files that changed within the last minute (`scan.file_settle_seconds`), so photos still being copied in are imported once they're complete instead of as broken files.
+- Small people thumbnails are slightly larger on desktop and show name-only captions; full names and media counts remain available on hover.
+- Automatic tagging includes person, man, and woman, uses clearer descriptions for combined labels, and replaces library-relative cutoffs with model-specific presets and feedback-based calibration.
+- Video tagging checks individual scene embeddings so brief subject appearances are not lost in an averaged video embedding.
+- Re-running tagging removes automatic tags that no longer match while preserving manual tags and remembered rejections.
+
 ### Fixed
+
+- Tag lists, tag details, search results, and other relevant views refresh after manual edits and completed tagging jobs without restarting the application, including jobs that finish between task polls.
+- Custom tagging correctly reuses existing tags, queues additional tag batches instead of discarding them while another job runs, and reports model startup failures instead of leaving tasks pending.
 
 ## [0.7.6] - 2026-10-21
 

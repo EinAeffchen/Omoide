@@ -7,6 +7,12 @@ export const getActiveTasks = async (signal?: AbortSignal): Promise<Task[]> =>
     signal,
   });
 
+export const getCompletedTasks = async (signal?: AbortSignal): Promise<Task[]> =>
+  apiFetch<Task[]>("/api/tasks/completed", {
+    errorMessage: "Failed to fetch completed tasks",
+    signal,
+  });
+
 export const startTask = async (type: TaskType): Promise<void> =>
   apiFetch<void>(`/api/tasks/${type}`, {
     method: "POST",

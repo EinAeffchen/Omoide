@@ -20,7 +20,7 @@ import CloseIcon from "@mui/icons-material/Close";
 
 import { useListStore } from "../stores/useListStore";
 import { useCachedList } from "../hooks/usePagedList";
-import { useTaskCompletionVersion } from "../TaskEventsContext";
+import { useTagRefreshVersion } from "../hooks/useTagRefreshVersion";
 
 import { ActionDialogs } from "../components/ActionDialogs";
 import { MediaDisplay } from "../components/MediaDisplay";
@@ -29,6 +29,7 @@ import { MediaContentTabs } from "../components/MediaContentTabs";
 import { SwipeHint } from "../components/SwipeHint";
 
 import { Media, MediaDetail, Tag, Task } from "../types";
+import { openMediaInTinge, exportMediaXmp } from "../services/mediaActions";
 import { getMedia } from "../services/media";
 import { getConfig } from "../services/config";
 import {
@@ -276,14 +277,10 @@ export default function MediaDetailPage() {
     return () => clearInterval(intervalId);
   }, [task?.id, task?.status, fetchDetail]);
 
-  // Per-media processor runs (started from the "Processors" tab) are fired
-  // and forgotten by that tab — reload the detail once one actually
-  // completes so newly detected faces/tags/exif show up without a manual
-  // refresh. Skip the version seen at mount so this doesn't refetch just
-  // because some unrelated processor run finished before this page opened.
-  const processorTaskVersion = useTaskCompletionVersion([
-    "run_processor_for_media",
-  ]);
+  // Manual tag edits and background processing can change this media's tags,
+  // faces and metadata. Skip the version seen at mount; the initial fetch is
+  // already fresh.
+  const processorTaskVersion = useTagRefreshVersion();
   const seenProcessorTaskVersionRef = useRef(processorTaskVersion);
   useEffect(() => {
     if (seenProcessorTaskVersionRef.current === processorTaskVersion) return;
@@ -508,6 +505,19 @@ export default function MediaDetailPage() {
                 >
                   <MediaHeader
                     media={detail.media}
+                    tingeAvailable={detail.tinge_available}
+                    onOpenTinge={() => {
+                      openMediaInTinge(detail.media.id).catch((error: unknown) => {
+                        setSnackbar({ open: true, message: error instanceof Error ? error.message : "Failed to open Tinge", severity: "error" });
+                      });
+                    }}
+                    onExportXmp={() => {
+                      exportMediaXmp(detail.media.id).then(() => {
+                        setSnackbar({ open: true, message: "XMP sidecar exported", severity: "success" });
+                      }).catch((error: unknown) => {
+                        setSnackbar({ open: true, message: error instanceof Error ? error.message : "Failed to export XMP", severity: "error" });
+                      });
+                    }}
                     onOpenDialog={setDialogType}
                     isBinary={isBinary}
                     onFavoriteChange={handleMediaUpdate}

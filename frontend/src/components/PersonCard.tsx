@@ -117,6 +117,8 @@ export default function PersonCard({
       onKeyDown={handleKeyDown}
       role={isSelectable ? "checkbox" : undefined}
       aria-checked={isSelectable ? isSelected : undefined}
+      aria-label={fallbackName}
+      title={[fallbackName, appearanceLabel].filter(Boolean).join(" · ")}
       tabIndex={isSelectable ? 0 : undefined}
       sx={{
         aspectRatio: "3/4",
@@ -237,22 +239,32 @@ export default function PersonCard({
           variant={size === "small" ? "body2" : size === "large" ? "h6" : "subtitle1"}
           fontWeight="bold"
           lineHeight={1.2}
+          sx={{
+            display: "-webkit-box",
+            WebkitBoxOrient: "vertical",
+            WebkitLineClamp: 2,
+            overflow: "hidden",
+            overflowWrap: "anywhere",
+            textShadow: "0 1px 3px rgba(0,0,0,0.8)",
+          }}
         >
           {fallbackName}
         </Typography>
-        <Typography
-          variant="caption"
-          sx={{
-            color: (themeParam) =>
-              alpha(
-                themeParam.palette.common.white,
-                themeParam.palette.mode === "dark" ? 0.7 : 0.85
-              ),
-            mt: 0.5,
-          }}
-        >
-          {appearanceLabel}
-        </Typography>
+        {size !== "small" && appearanceLabel && (
+          <Typography
+            variant="caption"
+            sx={{
+              color: (themeParam) =>
+                alpha(
+                  themeParam.palette.common.white,
+                  themeParam.palette.mode === "dark" ? 0.7 : 0.85
+                ),
+              mt: 0.5,
+            }}
+          >
+            {appearanceLabel}
+          </Typography>
+        )}
       </Box>
     </Box>
   );

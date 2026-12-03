@@ -120,7 +120,8 @@ def generate_perceptual_hash(
 ) -> str | None:
     try:
         if type == "image":
-            with Image.open(media.path) as img:
+            from app.raw import open_image
+            with open_image(media.path) as img:
                 return str(imagehash.phash(img))
         if type == "video":
             return _generate_video_perceptual_hash(media)

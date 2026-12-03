@@ -4,6 +4,7 @@ import { Tag } from "../types";
 import { getTags } from "../services/tag";
 import { searchTags } from "../services/search";
 import { createTag, assignTag } from "../services/tagging";
+import { useTagRefreshVersion } from "../hooks/useTagRefreshVersion";
 
 type OwnerType = "media" | "person";
 
@@ -32,6 +33,7 @@ export default function TagAdder({
   const [options, setOptions] = useState<Tag[]>([]);
   const [inputValue, setInputValue] = useState("");
   const [loading, setLoading] = useState(false);
+  const tagVersion = useTagRefreshVersion();
 
   useEffect(() => {
     const query = inputValue.trim();
@@ -59,7 +61,7 @@ export default function TagAdder({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [inputValue]);
+  }, [inputValue, tagVersion]);
 
   const handleSelection = async (
     event: React.SyntheticEvent,

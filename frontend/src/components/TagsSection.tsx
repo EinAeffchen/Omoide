@@ -36,6 +36,9 @@ export function TagsSection({
             existingTags={tags ?? []}
             onTagAdded={onTagAdded}
           />
+          {media && <Typography variant="caption" color="text.secondary">
+            Removed tags stay excluded from automatic tagging. Add a tag again to undo this.
+          </Typography>}
         </Box>
       )}
 

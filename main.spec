@@ -87,6 +87,8 @@ def get_package_path(package_name):
 platform_is_windows = sys.platform.startswith("win")
 pyside6_path = get_package_path('PySide6')
 binaries = []
+# LibRaw and its native runtime used to read embedded RAW previews.
+binaries += collect_dynamic_libs('rawpy')
 datas = [
     ('frontend/dist', 'dist'),
     ('alembic', 'alembic'),

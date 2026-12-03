@@ -238,6 +238,9 @@ def reload_settings():
     except Exception:
         pass
     logger.info("Settings reloaded successfully.")
+    if settings.tagging.auto_tagging and settings.tagging.backend == "hybrid":
+        from app.ram_models import prepare_ram_model_in_background
+        prepare_ram_model_in_background(settings.general.models_dir, settings.tagging.ram_model_path)
 
 
 settings = load_settings()

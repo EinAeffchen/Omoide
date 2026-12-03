@@ -9,6 +9,7 @@ export default function UntaggedPage() {
     <ReviewPage<ReviewMediaItem>
       endpoint="/api/untagged"
       title="Untagged Media"
+      refreshOnTags
       description="Media that has no tags assigned. Use this view to identify items that still need to be categorized. Click any thumbnail to open the full media view and add tags."
       statsText={(total) =>
         `${total.toLocaleString()} untagged item${total !== 1 ? "s" : ""}`

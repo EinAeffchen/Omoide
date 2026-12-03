@@ -26,6 +26,7 @@ import {
 import TagCard from "../components/TagCard";
 import { useListStore } from "../stores/useListStore";
 import { usePagedList } from "../hooks/usePagedList";
+import { useRefreshOnTagChanges } from "../hooks/useTagRefreshVersion";
 import {
   MediaPreview,
   Person,
@@ -147,7 +148,11 @@ export default function SearchResultsPage() {
           return searchScenes(query, ITEMS_PER_PAGE, pageCursor, signal);
       }
     },
-    { enabled: listKey !== "" }
+    { enabled: listKey !== "", refetchOnMount: category === "tag" }
+  );
+  useRefreshOnTagChanges(
+    reload,
+    listKey !== "" && (category === "tag" || category === "media")
   );
 
   // A new media search (not a history back/forward) always re-runs the query

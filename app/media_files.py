@@ -160,7 +160,8 @@ def _open_primary_image(filepath: Path) -> Image.Image:
     """Open an image, falling back to the primary HEIF frame for containers
     that fail default decoding (e.g. spatial HEICs with depth images)."""
     try:
-        return Image.open(filepath)
+        from app.raw import open_image
+        return open_image(filepath)
     except UnidentifiedImageError:
         raise
     except Exception:
@@ -288,6 +289,24 @@ def _decimal_to_dms(value: float):
 
 
 def update_exif_gps(path: str, lon: float, lat: float):
+    from app.raw import RAW_SUFFIXES
+    if Path(path).suffix.lower() in RAW_SUFFIXES:
+        # RAW originals must never be modified, even with legacy GPS writes on.
+        from app.xmp import q, _set, read_tree, sidecar_path
+        import xml.etree.ElementTree as ET
+        target = sidecar_path(path)
+        settings.general.ensure_media_path_writable(target)
+        if target.exists():
+            root = read_tree(target)
+        else:
+            root = ET.Element(q("x:xmpmeta"))
+            rdf = ET.SubElement(root, q("rdf:RDF"))
+            ET.SubElement(rdf, q("rdf:Description"), {q("rdf:about"): ""})
+        _set(root, "exif:GPSLatitude", str(lat))
+        _set(root, "exif:GPSLongitude", str(lon))
+        from app.xmp import atomic_write
+        atomic_write(target, ET.tostring(root, encoding="utf-8", xml_declaration=True))
+        return
     try:
         exif_dict: dict = piexif.load(path)
     except Exception:

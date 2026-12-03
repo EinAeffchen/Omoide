@@ -21,6 +21,8 @@ from app.models import (
     Face,
     Media,
     MediaTagLink,
+    MediaTagFeedback,
+    TaggingFeature,
     Person,
     PersonMediaLink,
     PersonRelationship,
@@ -34,6 +36,7 @@ def delete_record(media_id, session: Session):
     if not media:
         raise HTTPException(status_code=404, detail="Media not found")
     to_unlink: list[Path] = []
+    session.exec(update(Media).where(Media.derived_from_id == media_id).values(derived_from_id=None))
     thumbnail = media.thumbnail_path
     if not thumbnail:
         thumbnail = str(media.id)
@@ -94,6 +97,8 @@ def delete_record(media_id, session: Session):
     session.exec(delete(Face).where(Face.media_id == media_id))
     session.exec(delete(PersonMediaLink).where(PersonMediaLink.media_id == media_id))
     session.exec(delete(MediaTagLink).where(MediaTagLink.media_id == media_id))
+    session.exec(delete(MediaTagFeedback).where(MediaTagFeedback.media_id == media_id))
+    session.exec(delete(TaggingFeature).where(TaggingFeature.media_id == media_id))
     session.exec(delete(ExifData).where(ExifData.media_id == media_id))
     session.exec(delete(Scene).where(Scene.media_id == media.id))
     session.exec(

@@ -19,6 +19,11 @@ export interface Media {
   thumbnail_path?: string | null;
   extracted_scenes: boolean;
   is_favorite: boolean;
+  rating?: number | null;
+  label?: string | null;
+  title?: string | null;
+  description?: string | null;
+  derived_from_id?: number | null;
 }
 
 export interface MediaFolderPreview {
@@ -141,6 +146,7 @@ export interface MediaDetail {
   orphans: Face[];
   /** A browser-playable copy exists at /api/media/{id}/converted. */
   converted_available?: boolean;
+  tinge_available?: boolean;
 }
 
 export type TaskType =
@@ -531,6 +537,8 @@ export interface AppConfig {
     enable_people: boolean;
     meme_mode: boolean;
     write_location_to_files: boolean;
+    write_xmp_sidecars: boolean;
+    tinge_executable: string;
     is_docker: boolean;
     is_binary: boolean;
     domain: string;
@@ -573,6 +581,14 @@ export interface AppConfig {
     auto_tagging: boolean;
     use_default_tags: boolean;
     custom_tags: string[];
+    backend: "clip" | "hybrid";
+    photo_views: "center" | "full" | "multi";
+    similarity_threshold: number;
+    target_precision: number;
+    learn_from_feedback: boolean;
+    tag_descriptions: Record<string, string[]>;
+    calibrated_thresholds: Record<string, Record<string, number>>;
+    ram_model_path: string | null;
   };
   face_recognition: {
     preset: "strict" | "normal" | "loose" | "custom";

@@ -132,6 +132,38 @@ applies the Windows VC runtime workaround. Do not use the ignored legacy
 
 ---
 
+## 📱 Syncing Photos From Your Phone
+
+Omoide doesn't need its own phone app: let a sync app copy new photos into a folder on your computer, and Omoide's auto-scan imports them from there. Omoide itself stays reachable only from your computer.
+
+**1. Pick an app**
+
+| Phone | App | Notes |
+| --- | --- | --- |
+| Android | [Syncthing-Fork](https://github.com/Catfriend1/syncthing-android) | Free, encrypted, pairs with Syncthing on your computer via QR code. |
+| Android | [FolderSync](https://foldersync.io/) | Uploads to an SMB share / SFTP on your computer. |
+| iPhone | [PhotoSync](https://www.photosync-app.com/) | Uploads to SMB / SFTP / WebDAV or its free desktop companion. |
+| iPhone | [Möbius Sync](https://www.mobiussync.com/) | Syncthing client for iOS. |
+
+**2. Set up the folder in Omoide**
+
+1. Create a folder for the phone, e.g. `Pictures/Phone/Pixel`, and point the app at it.
+2. In Omoide, go to **Configuration → Media directories**, add the folder and tick **Read only**. This way Omoide never changes these files, so they always match the copy on your phone.
+3. Enable **Auto scan** and pick an interval (e.g. 15 minutes). New photos show up after the next scan.
+
+**Keep your photos safe**
+
+- **Upload, don't mirror.** Set the app to only *copy* new photos to the computer. With two-way sync, deleting photos on the phone to free up space also deletes them from your computer.
+  - FolderSync / PhotoSync: use an "upload only" / "to remote" job and don't enable "delete source" on the computer side.
+  - Syncthing: set the phone folder to *Send Only* and the computer folder to *Receive Only*, then enable **Ignore Delete** in the computer folder's advanced settings.
+- **Leave "Auto Clean on Scan" off** if you might ever move or remove files on the phone side on purpose.
+- **Never forward Omoide's port to the internet.** To sync while away from home, use a VPN such as [Tailscale](https://tailscale.com/) between phone and computer.
+- **iPhone:** iOS limits background uploads, so syncing happens when the app gets a chance to run. In PhotoSync, enable an auto-transfer trigger (e.g. when arriving home or when charging) or use a Shortcuts automation.
+
+Omoide skips hidden folders (like Syncthing's `.stversions`) and files that are still being copied, so half-transferred photos are imported once they're complete.
+
+---
+
 ## 🧩 How It Works
 
 - **Backend**: [FastAPI](https://fastapi.tiangolo.com/) + [SQLModel](https://sqlmodel.tiangolo.com/) (SQLite).

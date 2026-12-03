@@ -3,7 +3,7 @@ and annotated with whether Omoide may write a location into each file."""
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Annotated
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func
@@ -22,7 +22,9 @@ from app.schemas.media import (
 
 router = APIRouter()
 
-_SORT_KEYS: dict[str, list[SortKey]] = {
+MissingGeoSort = Literal["latest", "newest", "oldest", "path"]
+
+_SORT_KEYS: dict[MissingGeoSort, list[SortKey]] = {
     "latest": [(Media.inserted_at, False), (Media.id, False)],
     "newest": [(Media.created_at, False), (Media.id, False)],
     "oldest": [(Media.created_at, True), (Media.id, True)],
@@ -62,6 +64,23 @@ def _write_block_reason(path: Path) -> str | None:
         settings.general.ensure_media_path_writable(path)
     except PermissionError as exc:
         return str(exc)
+    from app.raw import RAW_SUFFIXES
+    if settings.general.write_xmp_sidecars or path.suffix.lower() in RAW_SUFFIXES:
+        from app.xmp import sidecar_path
+        target = sidecar_path(path)
+        try:
+            settings.general.ensure_media_path_writable(target)
+            # Check an existing sidecar without writing, or probe its directory.
+            if target.exists():
+                with open(target, "r+b"):
+                    pass
+            else:
+                import tempfile
+                with tempfile.TemporaryFile(dir=target.parent):
+                    pass
+        except OSError as exc:
+            return f"Cannot write XMP sidecar ({exc})."
+        return None
     try:
         with open(path, "r+b"):
             pass
@@ -87,7 +106,7 @@ def get_missing_geo(
         None,
         description="Only media in this folder or its subfolders (a `path` from /missing-geo/folders).",
     ),
-    sort: Annotated[str, Query(enum=list(_SORT_KEYS))] = "latest",
+    sort: MissingGeoSort = "latest",
     cursor: str | None = Query(
         None, description="Opaque cursor from the previous page's `next_cursor`"
     ),
@@ -102,7 +121,7 @@ def get_missing_geo(
     )
 
     items = [MissingGeoMedia.model_validate(m, from_attributes=True) for m in results]
-    if settings.general.write_location_to_files and items:
+    if (settings.general.write_location_to_files or settings.general.write_xmp_sidecars) and items:
         for item, reason in zip(items, _probe_all([m.path for m in items])):
             item.write_block_reason = reason
     return MissingGeoPage(items=items, next_cursor=next_cursor)
@@ -138,7 +157,7 @@ def get_missing_geo_folders(session: Session = Depends(get_session)):
         ).group_by(dir_expr)
     ).all()
 
-    write_to_files = settings.general.write_location_to_files
+    write_to_files = settings.general.write_location_to_files or settings.general.write_xmp_sidecars
     leaves = [(_normalize_folder(d), int(n)) for d, n, _, _ in rows]
     # Checking every file could mean tens of thousands of opens (and network
     # round trips), so the first and last file stand in for their folder.

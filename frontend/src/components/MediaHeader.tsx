@@ -3,8 +3,10 @@ import {
   Typography,
   IconButton,
   Tooltip,
+  Link,
 } from "@mui/material";
-import { Vrpano, Delete, DeleteForever, FolderOpen, OpenInNew, Favorite, FavoriteBorder } from "@mui/icons-material";
+import { Link as RouterLink } from "react-router-dom";
+import { Vrpano, Delete, DeleteForever, FolderOpen, OpenInNew, Favorite, FavoriteBorder, SaveAlt, PhotoFilter } from "@mui/icons-material";
 import { Media } from "../types";
 import config from "../config";
 import { BinaryNavigationControls } from "./BinaryNavigationControls";
@@ -13,6 +15,9 @@ const ERROR_COLOR = "error.main";
 
 interface MediaHeaderProps {
   media: Media;
+  tingeAvailable?: boolean;
+  onOpenTinge?: () => void;
+  onExportXmp?: () => void;
   onOpenDialog: (type: "convert" | "deleteRecord" | "deleteFile") => void;
   isBinary?: boolean;
   onOpenFolder?: (mediaId: number) => void;
@@ -22,6 +27,9 @@ interface MediaHeaderProps {
 
 export function MediaHeader({
   media,
+  tingeAvailable,
+  onOpenTinge,
+  onExportXmp,
   onOpenDialog,
   isBinary = false,
   onOpenFolder,
@@ -71,6 +79,9 @@ export function MediaHeader({
         >
           {filename}
         </Typography>
+        {media.derived_from_id && (
+          <Link component={RouterLink} to={`/medium/${media.derived_from_id}`} variant="body2">View RAW original</Link>
+        )}
       </Box>
       <Box
         sx={{
@@ -81,6 +92,12 @@ export function MediaHeader({
         }}
       >
         <BinaryNavigationControls variant="overlay" />
+        {!config.PRESENTATION_MODE && media && (
+          <Tooltip title="Export XMP sidecar"><IconButton aria-label="Export XMP sidecar" onClick={onExportXmp} size="small"><SaveAlt /></IconButton></Tooltip>
+        )}
+        {!config.PRESENTATION_MODE && tingeAvailable && (
+          <Tooltip title="Open in Tinge"><IconButton aria-label="Open in Tinge" onClick={onOpenTinge} size="small"><PhotoFilter /></IconButton></Tooltip>
+        )}
         {!config.PRESENTATION_MODE && media && (
           <Tooltip title={media.is_favorite ? "Remove favorite" : "Mark as favorite"}>
             <IconButton

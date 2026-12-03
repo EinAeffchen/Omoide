@@ -87,7 +87,8 @@ def load_photo_scene(path: Path) -> PhotoScene:
     decode. Smaller scales would be faster still but shift blur scores
     (measured -8% at 1/4, -30% at 1/8 vs. ~-2% at 1/2).
     """
-    image = Image.open(path)
+    from app.raw import open_image
+    image = open_image(path)
     width, height = image.size
     orientation = image.getexif().get(ExifTags.Base.Orientation, 1)
     swaps_axes = orientation in _ORIENTATIONS_SWAPPING_AXES

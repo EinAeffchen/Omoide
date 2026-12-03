@@ -18,6 +18,10 @@ import { isAbortError } from "../services/api";
 import { getTag } from "../services/tag";
 import { getMediaList } from "../services/media";
 import { usePagedList } from "../hooks/usePagedList";
+import {
+  useTagRefreshVersion,
+  useRefreshOnTagChanges,
+} from "../hooks/useTagRefreshVersion";
 
 const BG_SECTION = "background.default";
 const TEXT_PRIMARY = "text.primary";
@@ -31,11 +35,12 @@ export default function TagDetailPage() {
   const [tagError, setTagError] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
   const [mediaFilter, setMediaFilter] = useState<MediaFilter>("all");
+  const tagVersion = useTagRefreshVersion();
 
   useEffect(() => {
     if (!id) return;
     const controller = new AbortController();
-    setTag(null);
+    setTag((previous) => (previous?.id === Number(id) ? previous : null));
     setTagError(null);
     getTag(id, controller.signal)
       .then(setTag)
@@ -46,7 +51,7 @@ export default function TagDetailPage() {
         );
       });
     return () => controller.abort();
-  }, [id, retryTick]);
+  }, [id, retryTick, tagVersion]);
 
   const tagName = tag?.name ?? null;
   const listKey = tagName ? `tag-media-${tagName}` : "";
@@ -61,8 +66,9 @@ export default function TagDetailPage() {
     listKey,
     (cursor, signal) =>
       getMediaList(cursor, "newest", [tagName ?? ""], null, true, null, signal),
-    { enabled: tagName !== null }
+    { enabled: tagName !== null, refetchOnMount: true }
   );
+  useRefreshOnTagChanges(reload);
 
   const filteredMediaItems = useMemo(() => {
     if (mediaFilter === "all") return mediaItems;

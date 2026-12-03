@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, select
 
@@ -319,7 +320,9 @@ def cancel_task(
 def list_active_tasks(session: Session = Depends(get_session)):
     try:
         active = session.exec(
-            select(ProcessingTask).where(ProcessingTask.status == "running")
+            select(ProcessingTask).where(
+                ProcessingTask.status.in_(("pending", "running"))
+            )
         ).all()
         progress_map = task_state.get_task_progress()
         result: list[ProcessingTaskRead] = []
@@ -333,6 +336,30 @@ def list_active_tasks(session: Session = Depends(get_session)):
         # database might be contended; retry briefly
         time.sleep(0.5)
         return list_active_tasks(session)
+
+
+@router.get(
+    "/completed",
+    response_model=list[ProcessingTask],
+    summary="Latest completed task of each type, including jobs between polls",
+)
+def list_completed_tasks(session: Session = Depends(get_session)):
+    ranked = (
+        select(
+            ProcessingTask.id,
+            func.row_number().over(
+                partition_by=ProcessingTask.task_type,
+                order_by=(ProcessingTask.finished_at.desc(), ProcessingTask.id.desc()),
+            ).label("rank"),
+        )
+        .where(ProcessingTask.status == "completed")
+        .subquery()
+    )
+    return session.exec(
+        select(ProcessingTask)
+        .join(ranked, ProcessingTask.id == ranked.c.id)
+        .where(ranked.c.rank == 1)
+    ).all()
 
 
 @router.get(

@@ -7,8 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { getTask } from "./services/task";
-import { getActiveTasks } from "./services/taskActions";
+import { getActiveTasks, getCompletedTasks } from "./services/taskActions";
 import { Task, TaskType } from "./types";
 
 const INITIAL_COUNTERS: Record<TaskType, number> = {
@@ -45,15 +44,6 @@ type TaskEventsContextValue = {
 
 const TaskEventsContext = createContext<TaskEventsContextValue | null>(null);
 
-async function safeFetchTask(id: string): Promise<Task | null> {
-  try {
-    return await getTask(id);
-  } catch (error) {
-    console.warn("Failed to fetch task", id, error);
-    return null;
-  }
-}
-
 export function TaskEventsProvider({
   children,
 }: {
@@ -66,7 +56,7 @@ export function TaskEventsProvider({
   const [lastCompletedTasks, setLastCompletedTasks] =
     useState<Partial<Record<TaskType, Task>>>({});
 
-  const prevTasksRef = useRef<Record<string, Task>>({});
+  const completedIdsRef = useRef<Partial<Record<TaskType, string>> | null>(null);
   const pendingFetchRef = useRef<Promise<boolean> | null>(null);
   const subscribersRef = useRef(0);
   const pollTimeoutRef = useRef<number | null>(null);
@@ -82,14 +72,7 @@ export function TaskEventsProvider({
     };
   }, []);
 
-  const applyFinishedTasks = useCallback(async (finished: Task[]) => {
-    if (!finished.length) return;
-
-    const resolved = await Promise.all(finished.map((task) => safeFetchTask(task.id)));
-    const completedTasks = resolved.filter(
-      (task): task is Task => Boolean(task && task.status === "completed")
-    );
-
+  const applyFinishedTasks = useCallback((completedTasks: Task[]) => {
     if (!completedTasks.length || !isMountedRef.current) return;
 
     const completedTypes = completedTasks.map((task) => task.task_type as TaskType);
@@ -124,22 +107,29 @@ export function TaskEventsProvider({
 
     const run = (async () => {
       try {
-        const tasks = await getActiveTasks();
+        const [tasks, completed] = await Promise.all([
+          getActiveTasks(),
+          getCompletedTasks(),
+        ]);
         if (!isMountedRef.current) return true;
 
         setActiveTasks(tasks);
 
-        const nextMap = tasks.reduce<Record<string, Task>>((acc, task) => {
-          acc[task.id] = task;
-          return acc;
-        }, {});
-
-        const prevMap = prevTasksRef.current;
-        const finished = Object.values(prevMap).filter((task) => !nextMap[task.id]);
-        prevTasksRef.current = nextMap;
-
-        if (finished.length) {
-          await applyFinishedTasks(finished);
+        const nextIds = completed.reduce<Partial<Record<TaskType, string>>>(
+          (acc, task) => {
+            acc[task.task_type] = task.id;
+            return acc;
+          },
+          {}
+        );
+        const previousIds = completedIdsRef.current;
+        completedIdsRef.current = nextIds;
+        // The first snapshot is the baseline. Later snapshots also catch jobs
+        // that started and finished entirely between two active-task polls.
+        if (previousIds) {
+          applyFinishedTasks(
+            completed.filter((task) => previousIds[task.task_type] !== task.id)
+          );
         }
         return true;
       } catch (error) {

@@ -9,6 +9,10 @@ import { getPeople, getPersonMediaAppearances } from "../services/person";
 import { getTags } from "../services/tag";
 import { searchTags } from "../services/search";
 import config from "../config";
+import {
+  useTagRefreshVersion,
+  useRefreshOnTagChanges,
+} from "../hooks/useTagRefreshVersion";
 
 const breakpointColumnsObj = {
   default: 6,
@@ -40,10 +44,11 @@ export default function MediaAppearances({
   const [personOptions, setPersonOptions] = useState<PersonReadSimple[]>([]);
   const [tagOptions, setTagOptions] = useState<Tag[]>([]);
   const [tagQuery, setTagQuery] = useState("");
+  const tagVersion = useTagRefreshVersion();
 
   // Same key and query as usePersonDetailPage, which refreshes this list
   // after mutations.
-  const { items, isLoading, loaderRef } = usePagedList<Media>(
+  const { items, isLoading, loaderRef, reload } = usePagedList<Media>(
     mediaListKey,
     (cursor, signal) =>
       getPersonMediaAppearances(
@@ -54,6 +59,7 @@ export default function MediaAppearances({
         signal
       )
   );
+  useRefreshOnTagChanges(reload);
 
   useEffect(() => {
     getPeople()
@@ -84,7 +90,7 @@ export default function MediaAppearances({
     return () => {
       active = false;
     };
-  }, [tagQuery]);
+  }, [tagQuery, tagVersion]);
 
   return (
     <Box>

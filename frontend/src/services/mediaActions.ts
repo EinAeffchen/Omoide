@@ -1,6 +1,12 @@
 import { VideoConversionMode, Media, Task } from "../types";
 import { apiFetch } from "./api";
 
+export const openMediaInTinge = (mediaId: number) =>
+  apiFetch<void>(`/api/media/${mediaId}/open-tinge`, { method: "POST", errorMessage: "Failed to open Tinge" });
+
+export const exportMediaXmp = (mediaId: number) =>
+  apiFetch<void>(`/api/media/${mediaId}/xmp`, { method: "POST", errorMessage: "Failed to export XMP" });
+
 /** Convert one video. The caller must pick whether the original is kept. */
 export const convertMedia = async (
   mediaId: number,

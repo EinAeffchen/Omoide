@@ -294,6 +294,9 @@ async def lifespan(app: FastAPI):
         threading.Thread(
             target=_prewarm_clip, daemon=True, name="clip-prewarm"
         ).start()
+    if settings.tagging.auto_tagging and settings.tagging.backend == "hybrid":
+        from app.ram_models import prepare_ram_model_in_background
+        prepare_ram_model_in_background(settings.general.models_dir, settings.tagging.ram_model_path)
     # Apply database migrations on startup (idempotent)
     logger.info("lifespan: applying migrations...")
     try:
@@ -486,11 +489,13 @@ async def serve_original_media(file_path: str):
     if resolved_target is None:
         raise HTTPException(status_code=404, detail="File not found")
 
-    if resolved_target.suffix.lower() in (".heic", ".heif"):
+    from app.raw import RAW_SUFFIXES, open_image
+    if resolved_target.suffix.lower() in {".heic", ".heif"} | RAW_SUFFIXES:
 
         def _to_jpeg() -> bytes:
             pillow_heif.register_heif_opener()
-            img = ImageOps.exif_transpose(Image.open(resolved_target))
+            with open_image(resolved_target) as source:
+                img = ImageOps.exif_transpose(source).convert("RGB")
             buf = io.BytesIO()
             img.convert("RGB").save(buf, format="JPEG", quality=92)
             return buf.getvalue()

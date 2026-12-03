@@ -1,18 +1,16 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+import re
 
 import numpy as np
 
 from app.clip_onnx import get_clip_encoder
 
-# Fallback flat cutoff used only when no per-tag calibration sample is
-# available yet (e.g. an empty library on first run).
-SIMILARITY_THRESHOLD: float = 0.2
+# Fallback for tags without a measured preset or enough explicit feedback.
+SIMILARITY_THRESHOLD: float = 0.20
 
-# CLIP's text encoder is trained on photo captions, so a bare word like "dog"
-# embeds less reliably than a caption-style phrase. Averaging a few templates
-# per tag raises recall without touching the scoring/threshold logic.
+# Legacy prompts retained for reproducible comparisons in the evaluation tools.
 PROMPT_TEMPLATES: tuple[str, ...] = (
     "{tag}",
     "a photo of {tag}",
@@ -20,15 +18,97 @@ PROMPT_TEMPLATES: tuple[str, ...] = (
     "a picture of {tag}",
 )
 
-# Per-tag threshold calibration: how many samples to draw from the existing
-# library, how many standard deviations above a tag's own mean score counts
-# as "notably above typical", and the bounds that keep a degenerate
-# distribution (tiny sample, near-zero variance) from producing an unusable
-# cutoff.
-CALIBRATION_SAMPLE_SIZE: int = 2000
-CALIBRATION_STD_MULTIPLIER: float = 2.0
-CALIBRATION_FLOOR: float = 0.15
-CALIBRATION_CEILING: float = 0.45
+# Descriptions describe visual evidence; the stored tag name stays unchanged.
+# Slash-separated labels are expanded into individual concepts before encoding.
+TAG_DESCRIPTIONS: dict[str, tuple[str, ...]] = {
+    "person": ("a person", "people"),
+    "man": ("a man", "men"),
+    "woman": ("a woman", "women"),
+    "kids / children": ("a child", "children"),
+    "baby": ("a baby", "an infant"),
+    "dog": ("a dog", "dogs"),
+    "cat": ("a cat", "cats"),
+    "pet": ("a pet dog", "a pet cat"),
+    "work / office": ("an office", "people working in an office"),
+    "school / university": ("a school", "a university campus", "a classroom"),
+    "city / urban": ("a city", "an urban street"),
+    "beach / coast": ("a beach", "a coastline"),
+    "forest / woods": ("a forest", "woodland"),
+    "restaurant / cafe / bar": ("a restaurant", "a cafe", "a bar"),
+    "museum / gallery": ("a museum", "an art gallery"),
+    "airport / station": ("an airport", "a railway station"),
+    "eating / dining": ("people eating a meal", "people dining"),
+    "cooking / baking": ("someone cooking food", "someone baking"),
+    "hiking / walking": ("someone hiking", "people walking"),
+    "skiing / snowboarding": ("someone skiing", "someone snowboarding"),
+    "music / playing instrument": ("someone playing a musical instrument",),
+    "car / vehicle": ("a car", "a motor vehicle"),
+    "food / drink": ("food", "a drink"),
+    "flowers / plants": ("flowers", "plants"),
+    "architecture / buildings": ("architecture", "buildings"),
+    "group photo": ("a group of people posing together",),
+    "black and white": ("a black and white photograph",),
+    "close-up / macro": ("a close-up photograph", "a macro photograph"),
+}
+
+
+def tag_descriptions(tag: str, overrides: dict[str, list[str]] | None = None) -> tuple[str, ...]:
+    key = tag.strip().lower()
+    custom = next((value for name, value in (overrides or {}).items()
+                   if name.strip().lower() == key), None)
+    if custom and (cleaned := sanitize_custom_tag_list(custom)):
+        return tuple(cleaned)
+    return TAG_DESCRIPTIONS.get(key) or tuple(
+        part.strip() for part in re.split(r"\s+/\s+", tag) if part.strip()
+    )
+
+
+def fit_tag_threshold(
+    scores: np.ndarray,
+    labels: np.ndarray,
+    default: float = SIMILARITY_THRESHOLD,
+    target_precision: float = 0.9,
+    min_examples: int = 4,
+) -> float:
+    """Fit only explicit positive/negative labels, never untagged-as-negative.
+
+    Choose the highest recall meeting the requested precision. Callers should
+    evaluate the result on a separate holdout set; training precision is not
+    an accuracy guarantee. Sparse or contradictory feedback keeps the default.
+    """
+    scores = np.asarray(scores, dtype=np.float64)
+    labels = np.asarray(labels, dtype=bool)
+    valid = np.isfinite(scores)
+    scores, labels = scores[valid], labels[valid]
+    if labels.sum() < min_examples or (~labels).sum() < min_examples:
+        return float(default)
+    values = np.unique(scores)
+    candidates = np.r_[values[0] - 1e-5, (values[:-1] + values[1:]) / 2]
+    best: tuple[float, float, float] | None = None
+    for threshold in candidates:
+        predicted = scores > threshold
+        count = predicted.sum()
+        if not count:
+            continue
+        true_positive = (predicted & labels).sum()
+        precision = float(true_positive / count)
+        recall = float(true_positive / labels.sum())
+        if precision < target_precision:
+            continue
+        candidate = (recall, precision, float(threshold))
+        if best is None or candidate[:2] > best[:2]:
+            best = candidate
+    return best[2] if best is not None else float(default)
+
+
+def aggregate_tag_scores(tag_matrix: np.ndarray, image_vectors: np.ndarray) -> np.ndarray:
+    """Tag presence in any view/scene, rather than similarity to their average."""
+    vectors = np.asarray(image_vectors, dtype=np.float32)
+    if vectors.ndim == 1:
+        vectors = vectors[None, :]
+    if len(vectors) == 0:
+        return np.full(len(tag_matrix), -1.0, dtype=np.float32)
+    return (tag_matrix @ vectors.T).max(axis=1)
 
 
 def sanitize_custom_tag_list(raw_tags: Iterable[str]) -> list[str]:
@@ -53,24 +133,31 @@ def sanitize_custom_tag_list(raw_tags: Iterable[str]) -> list[str]:
     return sanitized
 
 
-def build_tag_vector_map(tags: Sequence[str]) -> dict[str, np.ndarray]:
+def build_tag_vector_map(
+    tags: Sequence[str], descriptions: dict[str, list[str]] | None = None
+) -> dict[str, np.ndarray]:
     """Encode the provided tags into normalized CLIP embeddings.
 
-    Each tag is embedded once per entry in PROMPT_TEMPLATES and the results
-    are averaged, then re-normalized to a unit vector.
+    Encode each description separately with caption prompts, average the
+    features, and normalize. A combined UI label never becomes a slash prompt.
     """
     if not tags:
         return {}
 
-    prompts = [
-        template.format(tag=tag) for tag in tags for template in PROMPT_TEMPLATES
-    ]
+    prompts: list[str] = []
+    ranges: list[tuple[int, int]] = []
+    for tag in tags:
+        start = len(prompts)
+        for description in tag_descriptions(tag, descriptions):
+            prompts.extend((description, f"a photo of {description}",
+                            f"a photograph showing {description}"))
+        ranges.append((start, len(prompts)))
     embeddings_np = get_clip_encoder().encode_texts(prompts)
 
     vectors: dict[str, np.ndarray] = {}
-    n_templates = len(PROMPT_TEMPLATES)
     for idx, tag in enumerate(tags):
-        chunk = embeddings_np[idx * n_templates : (idx + 1) * n_templates]
+        start, end = ranges[idx]
+        chunk = embeddings_np[start:end]
         averaged = chunk.mean(axis=0)
         norm = np.linalg.norm(averaged)
         if norm > 0:
@@ -82,30 +169,21 @@ def build_tag_vector_map(tags: Sequence[str]) -> dict[str, np.ndarray]:
 def calibrate_tag_thresholds(
     tag_matrix: np.ndarray, sample_embeddings: np.ndarray
 ) -> np.ndarray:
-    """Derive a per-tag similarity cutoff from that tag's own score distribution.
+    """Stable fallback until explicit labels are available for calibration.
 
-    A flat global cutoff treats every tag as if it sits on the same
-    similarity scale, but CLIP's baseline affinity for a phrase varies a lot
-    tag to tag. Instead, require a tag's score to clear its own mean by a few
-    standard deviations, so generic tags need a bigger stand-out margin than
-    rare/specific ones. Bounded by CALIBRATION_FLOOR/CEILING so a degenerate
-    sample (too small, near-zero variance) can't produce an unusable cutoff.
+    The background sample is retained in the signature for older callers.
+    Library composition must not change whether the same photo gets a tag.
+    Labeled calibration is provided by fit_tag_threshold().
     """
-    n_tags = tag_matrix.shape[0]
-    if sample_embeddings.size == 0 or sample_embeddings.shape[0] < 2:
-        return np.full(n_tags, SIMILARITY_THRESHOLD, dtype=np.float32)
-
-    scores = tag_matrix @ sample_embeddings.T  # (N_tags, N_samples)
-    thresholds = scores.mean(axis=1) + CALIBRATION_STD_MULTIPLIER * scores.std(axis=1)
-    return np.clip(thresholds, CALIBRATION_FLOOR, CALIBRATION_CEILING).astype(
-        np.float32
-    )
+    return np.full(tag_matrix.shape[0], SIMILARITY_THRESHOLD, dtype=np.float32)
 
 
 __all__ = [
     "SIMILARITY_THRESHOLD",
-    "CALIBRATION_SAMPLE_SIZE",
     "build_tag_vector_map",
     "calibrate_tag_thresholds",
     "sanitize_custom_tag_list",
+    "tag_descriptions",
+    "fit_tag_threshold",
+    "aggregate_tag_scores",
 ]

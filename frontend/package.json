@@ -5,6 +5,7 @@
         "dev": "vite",
         "build": "tsc -p . && vite build",
         "typecheck": "tsc -p .",
+        "test": "node tests/run.mjs",
         "preview": "vite preview",
         "lint": "eslint . --ext .ts,.tsx",
         "format": "prettier --write ."

@@ -31,7 +31,8 @@ def _score_from_path(path: str) -> float | None:
     formats we open normally and resize before computing.
     """
     try:
-        img = Image.open(path)
+        from app.raw import open_image
+        img = open_image(path)
         if getattr(img, "format", None) == "JPEG":
             # Ask the JPEG decoder for the smallest version that still covers _MAX_SIZE.
             img.draft("L", (_MAX_SIZE, _MAX_SIZE))

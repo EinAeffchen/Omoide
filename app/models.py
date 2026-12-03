@@ -39,6 +39,27 @@ class MediaTagLink(SQLModel, table=True):
         default=None, foreign_key="tag.id", primary_key=True, index=True
     )
     auto_score: float | None = Field(default=None)
+    auto_source: str | None = Field(default=None)
+
+
+class MediaTagFeedback(SQLModel, table=True):
+    """Explicit acceptance/rejection; absence of a tag is never a negative."""
+    media_id: int = Field(foreign_key="media.id", primary_key=True)
+    tag_id: int = Field(foreign_key="tag.id", primary_key=True, index=True)
+    accepted: bool
+    updated_at: datetime = Field(default_factory=datetime.now)
+
+
+class TaggingFeature(SQLModel, table=True):
+    """Tag-only views, separate from the stable search embedding."""
+    media_id: int = Field(foreign_key="media.id", primary_key=True)
+    recipe: str
+    source_mtime_ns: int
+    source_size: int
+    dimension: int
+    vectors: bytes
+    ram_model: str | None = None
+    ram_scores: dict | None = Field(default=None, sa_column=Column(JSON))
 
 
 class PersonMediaLink(SQLModel, table=True):
@@ -137,6 +158,12 @@ class Media(SQLModel, table=True):
     processing_error: str | None = Field(default=None, nullable=True)
 
     is_favorite: bool = Field(default=False)
+    rating: int | None = None
+    label: str | None = None
+    title: str | None = None
+    description: str | None = None
+    xmp_state: dict | None = Field(default=None, sa_column=Column(JSON))
+    derived_from_id: int | None = Field(default=None, index=True)
     phash: str | None = Field(index=True)
     laplacian_score: float | None = Field(
         default=None, nullable=True, index=True

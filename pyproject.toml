@@ -16,7 +16,7 @@ dependencies = [
     "onnxruntime==1.27.0; sys_platform != 'win32'",
     "onnxruntime-directml==1.24.4; sys_platform == 'win32'",
     "opencv-python==4.11.0.86",
-    "insightface>=0.7.3",
+    "insightface>=2.1",
     "python-dateutil>=2.9.0.post0",
     "piexif==1.1.3",
     "pydantic==2.11.3",
@@ -29,11 +29,12 @@ dependencies = [
     "scenedetect==0.6.6",
     "sqlite-vec==0.1.9",
     "sqlmodel==0.0.24",
-    "tokenizers>=0.22.2",
+    "tokenizers>=0.23.3",
     "uvicorn==0.34.2",
-    "pillow>=12.1.1",
+    "pillow>=13.0.0",
     "pillow-heif>=0.22.0",
     "reverse-geocoder>=1.5.1",
+    "rawpy>=0.25.1",
 ]
 
 [tool.uv]

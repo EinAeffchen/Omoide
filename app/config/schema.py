@@ -177,6 +177,9 @@ class GeneralSettings(BaseModel):
     # When off they are only stored in Omoide's database (works for read-only
     # media directories too).
     write_location_to_files: bool = True
+    # Takes precedence over writing GPS into originals.
+    write_xmp_sidecars: bool = False
+    tinge_executable: str = ""
     # Which host the system runs on. Mostly only relevant if hosted online.
     domain: str = f"http://localhost:{port}"
     # Optional override to point at a specific ffmpeg binary
@@ -322,6 +325,25 @@ class TaggingSettings(BaseModel):
     use_default_tags: bool = True
     # add any tags in any language supported by the chosen clip model
     custom_tags: list[str] = []
+    backend: Literal["clip", "hybrid"] = "clip"
+    photo_views: Literal["center", "full", "multi"] = "center"
+    similarity_threshold: float = Field(default=0.20, ge=0.0, le=1.0)
+    target_precision: float = Field(default=0.9, ge=0.5, le=1.0)
+    learn_from_feedback: bool = True
+    tag_descriptions: dict[str, list[str]] = Field(default_factory=dict)
+    # Calibrated cutoffs are keyed by the detector's model/view/prompt signature.
+    calibrated_thresholds: dict[str, dict[str, float]] = Field(default_factory=dict)
+    # Blank uses the automatically downloaded FP16 model in the model cache.
+    ram_model_path: str | None = None
+
+    @field_validator("calibrated_thresholds")
+    @classmethod
+    def _validate_calibrated_thresholds(cls, value):
+        for cutoffs in value.values():
+            if any(not math.isfinite(cutoff) or not -1 <= cutoff <= 1 for cutoff in cutoffs.values()):
+                raise ValueError("Tag cutoffs must be finite similarities between -1 and 1")
+        return {signature: {name.strip().lower(): cutoff for name, cutoff in cutoffs.items()}
+                for signature, cutoffs in value.items()}
 
 
 class ScanSettings(BaseModel):
@@ -345,6 +367,9 @@ class ScanSettings(BaseModel):
     auto_rotate: bool = True
     # Skip files that look like thumbnails while scanning media directories
     skip_thumbnails_on_scan: bool = True
+    # Skip files modified within this many seconds, they may still be copying
+    # in (e.g. phone sync apps). The next scan picks them up.
+    file_settle_seconds: int = 60
     VIDEO_SUFFIXES: list[str] = [
         ".mp4",
         ".mov",
@@ -366,7 +391,16 @@ class ScanSettings(BaseModel):
         ".bmp",
         ".heic",
         ".heif",
+        ".arw", ".cr2", ".cr3", ".nef", ".nrw", ".raf", ".dng",
+        ".rw2", ".orf", ".pef", ".srw", ".raw",
     ]
+
+    @field_validator("IMAGE_SUFFIXES")
+    @classmethod
+    def _include_raw_formats(cls, value):
+        # Existing config files persist the old list of image extensions.
+        from app.raw import RAW_SUFFIXES
+        return list(dict.fromkeys([*value, *sorted(RAW_SUFFIXES)]))
 
 
 class AISettings(BaseModel):

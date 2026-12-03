@@ -32,6 +32,7 @@ import {
 } from "../services/review";
 import { useTaskCompletionVersion } from "../TaskEventsContext";
 import { ReviewMediaItem, TaskType } from "../types";
+import { useTagRefreshVersion } from "../hooks/useTagRefreshVersion";
 
 type MediaTypeFilter = "" | "image" | "video";
 type BadgeColor = React.ComponentProps<typeof SelectableMediaTile>["badgeColor"];
@@ -54,6 +55,8 @@ export interface ReviewPageProps<T extends ReviewMediaItem> {
   rerunProcessors?: boolean;
   /** Reload when one of these tasks completes. */
   refreshOn?: TaskType[];
+  /** Reload after manual tag edits or background tagging. */
+  refreshOnTags?: boolean;
   statsText: (total: number) => string;
   emptyIcon: React.ReactElement<SvgIconProps>;
   emptyText: (total: number) => React.ReactNode;
@@ -74,6 +77,7 @@ export function ReviewPage<T extends ReviewMediaItem>({
   actions,
   rerunProcessors = false,
   refreshOn = [],
+  refreshOnTags = false,
   statsText,
   emptyIcon,
   emptyText,
@@ -94,11 +98,16 @@ export function ReviewPage<T extends ReviewMediaItem>({
   );
   // With no task types the hook would count every task, so ignore it then.
   const taskVersion = useTaskCompletionVersion(refreshOn);
-  const refreshKey = refreshOn.length > 0 ? taskVersion : 0;
+  const tagVersion = useTagRefreshVersion();
+  const refreshKey =
+    (refreshOn.length > 0 ? taskVersion : 0) +
+    (refreshOnTags ? tagVersion : 0);
   const listKey = `review:${endpoint}:${JSON.stringify(query)}`;
 
-  const list = usePagedList<T>(listKey, (cursor, signal) =>
-    getReviewPage<T>(endpoint, query, cursor, signal)
+  const list = usePagedList<T>(
+    listKey,
+    (cursor, signal) => getReviewPage<T>(endpoint, query, cursor, signal),
+    { refetchOnMount: refreshOnTags }
   );
   const { items, isLoading, hasMore, error, loaderRef, reload, removeItems } =
     list;
