@@ -16,6 +16,8 @@
 mod env;
 mod lax;
 mod load;
+#[cfg(feature = "logging")]
+pub mod logging;
 mod media_dirs;
 mod overrides;
 pub mod profiles;

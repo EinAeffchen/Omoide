@@ -6,7 +6,7 @@
 > accurate. **Read §0 before you change anything.**
 
 - Created: 2026-12-06, from Python codebase v0.7.7 (commit `26f4e40`)
-- Current phase: **Phase 1: in progress** (Phase 0 done; P1-1, P1-2, P1-4 done; next P1-3 types, P1-5 migrations, P1-6 logging; Phase 2 ML can start)
+- Current phase: **Phase 1: in progress** (Phase 0 done; P1-1, P1-2, P1-4, P1-5, P1-6 done; P1-3 types open; Phase 2 ML can start)
 - Last updated: 2026-12-06
 
 ---
@@ -31,6 +31,7 @@ Update the following **in the same commit as the code**:
    (§8.3, §9.3, §5).
 5. "Current phase" and "Last updated" at the top of this file.
 6. New risks or open questions go in §13.
+7. **Every finding goes in §16 (Findings log)**: Python bugs or accidental behavior, every behavioral difference between Rust and Python (deliberate or accepted), plan corrections, and cleanups done along the way (in the Python repo, scripts, docs or the port itself). Log it when found, even if nothing is changed. A finding that leads to a decision also gets a §14 entry.
 
 ### 0.3 Status legend
 `⬜` not started · `🚧` in progress · `✅` done (acceptance criteria met) · `⛔` blocked · `➖` dropped (explain in §14)
@@ -467,14 +468,14 @@ CREATE VIRTUAL TABLE IF NOT EXISTS scene_embeddings  USING vec0(scene_id integer
 - **DDL origin differs (P1-4):** in a fresh Python DB, `media/face/person_embeddings` come from the initial Alembic migration (`07e41014ba49`, different whitespace, dimension = the CLIP setting at migration time) and `ensure_vec_tables` is then a no-op. Rust creates them with `ensure_vec_tables`' exact statements. Functionally identical; never compare DDL text.
 - sqlite-vec version: Python pins `0.1.9`. Use the same or a compatible version of the Rust crate; the on-disk vec0 format must match. **Verify that a Rust build can read a Python-written DB** (P1-5).
 
-### 6.3 Migrations
-- `rust/crates/omoide-db/migrations/0001_baseline.sql` = a copy of `docs/rust-port/schema/baseline.sql` (schema at Alembic head `f0a1b2c3d4e5`, without vec0; those stay runtime-created). Copy it in P1-5; a test asserts the two files are identical, apart from the header comment.
-- On startup:
-  1. If `alembic_version` exists **and** equals the head → mark sqlx migration 0001 as applied (insert into `_sqlx_migrations` with the correct checksum) and keep `alembic_version` untouched for rollback compatibility.
-  2. If `alembic_version` is older than the head → refuse with a clear error: "upgrade with Omoide ≥ 0.7.7 (Python) first". Alternative: port the 18 migrations (§13, Q2).
-  3. If the DB is new → run all migrations.
-- Then `ensure_vec_tables`.
-- Run in the server process at startup (replaces `alembic upgrade head` in the Docker CMD).
+### 6.3 Migrations (implemented in P1-5, `omoide-db::migrations`)
+- **All 18 Alembic revisions are ported** as Rust functions (`REVISIONS`, oldest first), with SQLAlchemy's exact SQLite DDL text and the inspector checks of the conditional Python migrations (column/index/table presence). No sqlx migrations, no `_sqlx_migrations` table: **`alembic_version` stays the only version record**, written exactly like Alembic (`CREATE TABLE alembic_version …`, `INSERT` for the first revision, `UPDATE … WHERE alembic_version.version_num = <prev>` afterwards). Python and Rust can therefore open each other's databases.
+- `run_migrations(pool, clip_dim)` = `alembic upgrade head`; `run_migrations_to(pool, rev, clip_dim)` = `alembic upgrade <rev>`. The initial revision creates `media/face/person_embeddings` with its own vec0 text and the configured CLIP dimension (like Python).
+- `prepare_database(pool, clip_dim)` = Python's startup: migrate (an error is logged and startup continues, like `run_migrations` in `database.py`), then `ensure_vec_tables`. Call it in the server process at startup (replaces `alembic upgrade head` in the Docker CMD).
+- Unknown revision in `alembic_version` (DB written by a newer Omoide): reported, nothing migrated, startup continues.
+- Each revision runs in its own transaction (F23).
+- **Verified:** fresh DB → `sqlite_master` byte-identical to `docs/rust-port/schema/alembic_head_full.sql` (incl. vec0 + shadow tables); upgrade from each of the 18 revisions (with seeded rows) → identical schema, `remove_broken_status` and the `mediatagfeedback` backfill behave like Python; a copy of the real dev DB (revision `c5d6e7f8a9b0`, with drift) upgraded by Rust equals the copy upgraded by Python in schema text and every row; KNN results on the Python-written DB identical (R6 closed). `baseline.sql` remains a generated reference only.
+- When a Python migration is added before cutover: port it as a new `REVISIONS` entry, regenerate `docs/rust-port/schema/` and the migration fixtures (`dump_migration_fixtures.py`).
 
 ### 6.4 Access layer
 - One repository module per aggregate (`media`, `person`, `face`, `tag`, `album`, `event`, `task`, `duplicates`, `search`). SQL is written by hand. Use `sqlx::query_as!` only for static queries; filter-heavy listing endpoints use `sqlx::QueryBuilder`.
@@ -825,8 +826,8 @@ Columns: **ID · Task · Depends on · Acceptance · Status · Owner/Date**
 | P1-2 | `omoide-config`: AppSettings, YAML load/save round-trip, presets, profiles, paths | P1-1, P0-6 | Loads real config.yaml copies; round-trip leaves the YAML semantically unchanged | ✅ | 2026-12-06 (profile CRUD endpoints' logic stays with P4 `/api/config`) |
 | P1-3 | `omoide-types`: DTOs from openapi.json (hand-written, serde) | P0-2 | Builds for wasm32; deserializes all recorded responses (P0-3) | ⬜ | |
 | P1-4 | `omoide-db`: pool, pragmas, sqlite-vec static registration, `ensure_vec_tables` | P1-2 | `SELECT vec_version()` works | ✅ | 2026-12-06 |
-| P1-5 | Migrations baseline + alembic-head detection; open a **copy** of a real DB read/write | P0-4, P1-4 | Reads media, face embeddings, and KNN results matching Python on the same DB | ⬜ | |
-| P1-6 | Logging (`tracing`) to the same log path; panic hook | P1-2 | Log file appears where Python writes it | ⬜ | |
+| P1-5 | Migrations baseline + alembic-head detection; open a **copy** of a real DB read/write | P0-4, P1-4 | Reads media, face embeddings, and KNN results matching Python on the same DB | ✅ | 2026-12-06 (all 18 Alembic revisions ported, see §6.3) |
+| P1-6 | Logging (`tracing`) to the same log path; panic hook | P1-2 | Log file appears where Python writes it | ✅ | 2026-12-06 (`omoide_config::logging`; the server/desktop call `init_logging` + `configure_file_logging(data_dir/logs)` in P4/P6) |
 
 ### Phase 2: ML (parallel with Phase 1 after P1-1)
 | ID | Task | Deps | Acceptance | Status | Owner |
@@ -902,7 +903,7 @@ Columns: **ID · Task · Depends on · Acceptance · Status · Owner/Date**
 | R3 | MUI replacement effort dominates the schedule | Build the UI kit first; port page groups in order |
 | R4 | Dioxus API churn | Pin the version; upgrade only between phases |
 | R5 | ONNX Runtime GPU packaging (CUDA/cuDNN version matrix) | P2-0 smoke test in week 1 |
-| R6 | sqlite-vec on-disk format compatibility across versions | P1-5 reads a Python-written DB |
+| R6 | sqlite-vec on-disk format compatibility across versions | **Closed (P1-5):** Rust reads a Python-written DB copy with identical KNN ids/distances |
 | R7 | OpenCV vs pure-Rust numerical differences (INTER_LINEAR resize in SCRFD, warpAffine, CLAHE) | Tolerances in §10.2; if they fail, consider the `opencv` crate for those calls only |
 | R8 | WebKitGTK/WebView2 differences in the desktop shell | Test early in P6-3 |
 | R9 | Real DBs drift from the fresh-head schema (tables from `create_all` have no DEFAULTs or cascades) | Rules in §6.1: explicit column values, explicit dependent deletes, column-presence checks |
@@ -914,7 +915,7 @@ Columns: **ID · Task · Depends on · Acceptance · Status · Owner/Date**
 | R15 | Pillow `draft()` JPEG DCT scaling + OpenCV INTER_AREA define the frames every model sees | `turbojpeg` scaled decode + exact INTER_AREA port; frame-parity test against `out/frames` (§5.2) |
 | R16 | Python behavior that is accidental, e.g. HDBSCAN never using DBCV (no pandas), `OMOIDE_SCAN__VIDEO_SUFFIXES` ignored, presets overwriting explicit values | Replicate first (§0.4) and list each case in the decision log; revisit in the optimization phase |
 | Q1 | Keep REST, or move to Dioxus server functions after cutover? | Default: keep REST |
-| Q2 | Port all 18 Alembic migrations, or require upgrading via Python ≥ 0.7.7 first? | Default: require upgrade first (decide in P1-5) |
+| Q2 | Port all 18 Alembic migrations, or require upgrading via Python ≥ 0.7.7 first? | **Decided in P1-5: ported** (the dev DB itself is two revisions behind; requiring Python first would strand users) |
 | Q3 | sqlx or rusqlite? | Default: sqlx; switch if extension registration is a problem |
 | Q4 | Single version source after cutover (Cargo.toml) and `scripts/release.py` changes | Decide in P6-4 |
 | Q5 | Should the InsightFace non-commercial license be addressed? | Product decision, independent of the port |
@@ -943,6 +944,9 @@ Columns: **ID · Task · Depends on · Acceptance · Status · Owner/Date**
 | 2026-12-06 | Known config parse differences accepted: YAML 1.2 (`serde_norway`) vs PyYAML 1.1 (`yes`/`on` in string fields, `1.0e3` as a number) and non-ASCII digits in env ints | Only hand-edited oddities differ; Rust is more lenient, never stricter | P1-2 |
 | 2026-12-06 | No SQLite shared-cache mode (Python's URL has `cache=shared`) | Deprecated by SQLite, table-level `SQLITE_LOCKED` errors; WAL + busy timeout 30 s + `foreign_keys=ON` + 15 connections as in Python | P1-4 |
 | 2026-12-06 | HDBSCAN attempts are scored with the fallback score only | That is what Python actually runs (DBCV needs pandas, which isn't installed) | P0-5 |
+| 2026-12-06 | Port all 18 Alembic revisions in Rust; `alembic_version` stays the version record, no sqlx migrations (resolves Q2) | Old DBs (incl. the dev DB) upgrade like in Python; both apps can open the same DB during the transition | P1-5 |
+| 2026-12-06 | Dropped the sqlx `migrate` feature | No sqlx migrations are used | P1-5 |
+| 2026-12-06 | Logging lives in `omoide_config::logging` (default feature `logging`), with a hand-written size-based rotator | Server and desktop share it; `tracing-appender` only rotates by time, Python rotates at 5 MiB × 5 | P1-6 |
 | 2026-12-06 | `omoide-config` builds for wasm32 too | The web Config page can reuse `AppSettings` instead of a duplicate type | P1-2 |
 
 ---
@@ -952,6 +956,50 @@ _Newest first. One entry per implementation step (see §0.2)._
 
 | Date | Task IDs | Summary | Tests / parity numbers | Follow-ups |
 |---|---|---|---|---|
+| 2026-12-06 | P1-5, P1-6 | **Migrations:** all 18 Alembic revisions ported (`omoide-db::migrations`: exact SQLAlchemy DDL, inspector checks, `alembic_version` bookkeeping, `run_migrations[_to]`, `prepare_database`); §6.3 rewritten, Q2 decided (port), R6 closed. New `scripts/rust_port/dump_migration_fixtures.py` (copy of the dev DB before/after Python's upgrade + row counts + KNN reference, gitignored). **Logging:** `omoide_config::logging` (Python format, stdout + rotating `<data_dir>/logs/omoide.log`, re-targetable, panic hook). New §16 findings log (F1–F33) and rule §0.2.7. Dropped sqlx `migrate`. | Fresh DB schema byte-identical to `alembic_head_full.sql`; 18/18 start revisions upgrade to the identical schema with correct data steps; real dev DB copy (`c5d6e7f8a9b0`, drifted, 9052 rows in 42 tables) upgraded by Rust == by Python (schema text + all rows); 15/15 KNN queries (media/face/person) identical ids and distances (< 1e-6). Logging: format, rotation (size + backup count), re-target, panic and e2e tests pass. Workspace fmt/clippy green. | P1-3 (types); scene KNN unverified (F28) |
 | 2026-12-06 | P1-2, P1-4 | **omoide-config:** 1:1 port of `app/config/` (schema, lax pydantic validation, presets, env overrides, bootstrap/profiles, paths, media-dir checks, legacy model migration) behind a `RuntimeEnv` (no global env reads). New `scripts/rust_port/dump_config_fixtures.py` records the Python behavior for 55 synthetic YAML cases + 39 env-coercion cases into `rust/crates/omoide-config/tests/data/config_cases.json` (committed, no personal data) and the real dev-profile config into the gitignored fixtures. §8.1 corrected (clip fallback only for convnext, preset semantics, env values are persisted, `OMOIDE_SCAN__VIDEO_SUFFIXES` never worked). **omoide-db:** pool with Python's pragmas, static sqlite-vec via `sqlite3_auto_extension`, `ensure_vec_tables` with Python's exact DDL, `vectors` (blob/JSON decode, `distance_to_similarity`). | config: 34 accepted + 21 rejected synthetic cases identical to Python (saved YAML tree, `GET /api/config` body, accept/reject), 39/39 coercions, first-start seed identical, real dev config identical, save/load is a fixed point after one cycle. db: `vec_version()` = v0.1.9 on every pooled connection, pragmas wal/NORMAL/fk/30 s, KNN over LE f32 blobs. Workspace fmt/clippy (native + wasm32) green. | P1-3 (types), P1-5 (migrations + reading a Python DB copy, R6), P1-6 (logging) |
 | 2026-12-06 | P0-3, P0-5, P1-1 | **API recordings:** `record_api.py` (TestClient on a copy of the dev profile, prep/read/write/destructive phases, `{{ROOT}}` scrubbing). **Parity fixtures:** `dump_parity_fixtures.py` over 116 real images + synthetic media (EXIF orientations, GPS, alpha/16-bit/gray, HEIC, blur, faces, GIF) + 5 videos; all CLIP models were downloaded into the shared models dir by the script. Found: HDBSCAN's DBCV scoring never runs in Python (pandas missing), see §5.6. **Workspace:** `rust/` with all crates, pinned toolchain, `.github/workflows/rust.yml` (fmt/clippy/test on 3 OSes + wasm32 clippy). | API: 186 recordings, 121/137 operations (15 skipped by design: pickers/desktop/external; `DELETE /api/media/{id}/scenes/{scene_id}` not recorded), 0 5xx, traversal `/thumbnails/..%2F..%2Fconfig.yaml` → 404. Fixtures (392 MB, gitignored): frames 147, phash 152, blur 147, scenes 5 videos, geocode 734, CLIP 4 models × 147 images × 368 texts, faces buffalo_l 707 / buffalo_s 519 faces on 147 frames, RAM++ 147 × 4585 tags, tagging clip/hybrid 116 media, clustering 4 cases (real 1453 faces → 29 clusters; synthetic 200/2000/10000) + Chinese Whispers labels + 51 person prototypes. bootstrap.yaml unchanged (293 bytes) after every run. | Record `DELETE scenes` once a scene fixture exists; RAW samples (R14) |
 | 2026-12-06 | P0-1, P0-2, P0-4, P0-6 | **Pins:** crates.io check plus `cargo generate-lockfile` resolution of the backend/desktop and web sets in scratch projects (§4.0); inspected ort-sys rc.15's prebuilt matrix (CUDA 13 only, no Intel Mac). **OpenAPI:** added `scripts/rust_port/_isolate.py` (safe import of `app`) and `export_openapi.py` → `docs/rust-port/openapi.json`. **Schema:** `dump_baseline_schema.py` → `docs/rust-port/schema/{baseline.sql, alembic_head_full.sql, HEAD}`; corrected head to `f0a1b2c3d4e5`; found schema drift (§6.1). **Inventory:** env vars → §8.1, localStorage + runtimeConfig → §9.1. Fixed the plan's `/api/person/{id}/media` method (POST). | OpenAPI: 121 paths / 137 operations / 152 schemas, 46 operations untyped. Schema: 90 objects at head, 65 in baseline. Compare: default-profile DB copy 8 differences (older revision + drift), Full-profile DB copy 0 differences. The real `bootstrap.yaml` and DB files were confirmed unmodified (timestamps). | P0-3 (API recordings) and P0-5 (parity fixtures) next; both need a copied profile with real media + models |
+
+---
+
+## 16. Findings log
+_Everything noticed while porting: Python bugs and accidental behavior, Rust/Python differences, plan corrections, cleanups. Append-only; newest at the bottom; IDs are never reused. Kinds: **bug** (Python misbehaves), **quirk** (surprising but working Python behavior), **diff** (Rust intentionally or acceptedly behaves differently), **plan** (plan was wrong), **cleanup** (something tidied up), **hazard** (risk to user data or the dev setup)._
+
+_Rust handling: **replicate** (same behavior, per §0.4), **differs** (see the description), **n/a**. "Later" lists what to reconsider in the optimization phase / after cutover._
+
+| ID | Date | Kind | Finding | Where | Rust handling | Later |
+|---|---|---|---|---|---|---|
+| F1 | 2026-12-06 | plan | Alembic head was wrong in the plan; it is `f0a1b2c3d4e5` | `alembic/versions` | n/a (plan fixed, P0-4) | |
+| F2 | 2026-12-06 | quirk | Schema drift: tables created by `SQLModel.metadata.create_all` in older DBs have no column DEFAULTs and no `ON DELETE CASCADE`; migrated DBs have them | real DB copies vs fresh head (P0-4) | Rules in §6.1: write every column, delete dependents explicitly, check schema by columns | Normalize the schema with a migration after cutover |
+| F3 | 2026-12-06 | plan | `/api/person/{id}/media` is `POST`, the plan said otherwise | `api/person/appearances.py` | n/a (plan fixed, P0-6) | |
+| F4 | 2026-12-06 | bug | `VITE_GROUP_FACES_BY_VIDEO` is read by the frontend but never injected by the backend, so it is always the default `true` | `frontend/src/config.ts`, `main.py` runtimeConfig | replicate (constant `true`) | Drop the flag or inject it |
+| F5 | 2026-12-06 | hazard | Importing `app` (even in a one-liner) with the active profile's drive unmounted makes `get_user_data_path()` fall back and **rewrite `bootstrap.yaml`** (`active_profile` → default) | `config/profiles.py` | replicate (real app behavior); Rust tests/tools use `RuntimeEnv::isolated`, so they can never touch the real file | Ask before rewriting the bootstrap, or don't persist the fallback |
+| F6 | 2026-12-06 | bug | HDBSCAN attempts are meant to be scored with DBCV (`relative_validity_`), but hdbscan needs pandas for it, which Omoide doesn't ship: it always raises and the fallback `mean(prob[non-noise]) - noise_ratio` is used | `tasks/clustering_algorithms.py` ~l.280 | replicate: fallback score only | Decide whether DBCV is wanted (changes which attempt wins) |
+| F7 | 2026-12-06 | bug | `OMOIDE_SCAN__VIDEO_SUFFIXES` (documented in `omoide.env.example`) never works: override keys are lowercased, the fields are `VIDEO_SUFFIXES`/`IMAGE_SUFFIXES` | `config/__init__.py::_apply_env_overrides` | replicate | Accept case-insensitive keys or fix the docs |
+| F8 | 2026-12-06 | quirk | A named face preset (not `custom`) present in config.yaml **overwrites** explicitly set face-recognition values; a missing preset is inferred within `isclose` tolerance, gets saved, and then snaps near-matching values to the exact preset values on the next load | `config/schema.py::FaceRecognitionSettings.model_post_init` | replicate | |
+| F9 | 2026-12-06 | quirk | The declared preset default `loose` never takes effect: the field defaults don't match any preset, so a fresh config infers `custom` | same | replicate | Make defaults equal a preset |
+| F10 | 2026-12-06 | quirk | `media_dirs` coercion uses Python truthiness: `read_only: 'false'` means **read-only**; `{path: '', value: ''}` becomes `.` | `GeneralSettings._coerce_media_dirs` | replicate | Use real bool parsing |
+| F11 | 2026-12-06 | plan | `ai.clip_model`: only `convnext_base_w` falls back to `xlm-roberta-base-ViT-B-32`; any other unknown name is a validation error (plan said all unknown names fall back) | `ClipModel._missing_` | replicate (plan fixed) | |
+| F12 | 2026-12-06 | quirk | `OMOIDE_*` override values are persisted: the first start seeds config.yaml with them and `POST /api/config` saves the overridden values the UI got from `GET` | `config/__init__.py`, `api/config.py` | replicate | Keep env overrides out of the saved file |
+| F13 | 2026-12-06 | quirk | On Windows `os.environ` uppercases names, so lowercase `omoide_*` variables count as overrides there (not on Linux) | `_apply_env_overrides` | replicate (`RuntimeEnv::from_process`) | |
+| F14 | 2026-12-06 | bug | The first `load_settings()` takes `general.data_dir` from config.yaml when present (only `reload_settings` re-anchors it to the active profile), so a config copied from another profile opens that profile's DB until the next reload | `config/__init__.py` | **differs**: Rust always anchors `data_dir` to the active profile | |
+| F15 | 2026-12-06 | quirk | `GeneralSettings.static_dir` defaults to the cwd-relative `dist/assets` and is **created** at import (a stray `dist/assets` dir appears in whatever cwd the app starts from) | `config/profiles.py::get_static_assets_dir` | **differs**: same value, no mkdir (Rust serves its own web bundle) | |
+| F16 | 2026-12-06 | diff | Config parsing: PyYAML is YAML 1.1 (`yes/on` are bools, `1.0e3` is a string), `serde_norway` is YAML 1.2; Python's `int()` accepts non-ASCII digits in env values | config.yaml / env | **differs** for hand-edited oddities only; Rust is more lenient, never stricter | |
+| F17 | 2026-12-06 | diff | The SQLAlchemy URL enables SQLite shared-cache mode (`cache=shared`, deprecated by SQLite, table-level `SQLITE_LOCKED`) | `GeneralSettings.database_url` | **differs**: private caches + WAL; `database_url` is still reported verbatim by `GET /api/config` | |
+| F18 | 2026-12-06 | quirk | vec0 DDL text depends on origin: fresh Python DBs get `media/face/person_embeddings` from the initial migration `07e41014ba49` (dimension = CLIP setting at migration time), `ensure_vec_tables` is then a no-op | `alembic/versions/07e41014ba49`, `database.py` | Rust creates them with `ensure_vec_tables`' exact text; never compare DDL text | Check the CLIP-model-switch path (§6.2) |
+| F19 | 2026-12-06 | quirk | `POST /api/config` validates the payload without resetting `is_binary`, `is_docker`, `data_dir`: the echoed response and the RAM++ preparation use the payload's values | `api/config.py::save_settings_endpoint` | **differs** (planned for P4): Rust's `finalize` always applies the runtime values | |
+| F20 | 2026-12-06 | quirk | Legacy model migration uses `shutil.move`, which copies across drives (profile on another drive than `%APPDATA%`) | `GeneralSettings.model_post_init` | replicate (rename, else copy + delete) | |
+| F21 | 2026-12-06 | cleanup | Port scripts: fixed the RAM++ predict loop and the frame-save line in `dump_parity_fixtures.py`; made its cluster capture tolerate the missing pandas (F6); `record_api.py` traversal check now sends `..%2F` because httpx normalizes `..` | `scripts/rust_port/` | n/a | |
+| F22 | 2026-12-06 | cleanup | Replaced a real media path in a Rust unit test with a generic one (the repo is public) | `omoide-config/src/pypath.rs` | n/a | |
+| F23 | 2026-12-06 | diff | Alembic on SQLite runs with "non-transactional DDL": a revision failing halfway leaves a partially applied schema (and the version unchanged). Rust runs each revision plus its version update in one transaction and rolls back on failure | `alembic/env.py`, `database.py::run_migrations` | **differs** (safer; success path identical) | |
+| F24 | 2026-12-06 | quirk | Migration failures and unknown revisions don't stop Python: `run_migrations` logs a warning and the app starts on the old schema | `database.py::run_migrations` | replicate (`prepare_database` logs and continues) | Refuse to start on a failed migration |
+| F25 | 2026-12-06 | bug | `f0a1b2c3d4e5_add_tagging_feedback` is the only recent revision without inspector checks: if `mediatagfeedback` or `mediataglink.auto_source` already exists the revision fails and the DB stays at `e8f9a0b1c2d3` forever (F24) | `alembic/versions/f0a1b2c3d4e5_*` | replicate | Make it conditional like the others |
+| F26 | 2026-12-06 | quirk | `70b51c6758b2_remove_broken_status` uses double-quoted strings (`"failed"`), which SQLite only accepts as a legacy fallback (works while no such column exists and `SQLITE_DQS` is on, as in both builds) | `alembic/versions/70b51c6758b2_remove_broken_status.py` | replicate (verbatim) | |
+| F27 | 2026-12-06 | quirk | Two migration files share the prefix `70b51c6758b2_` (`add_duplicateignore` = rev `70b51c6758b2`, `remove_broken_status` = rev `71b51c6758b2`), and the initial migration's file is named `07e41014ba49_*` but has revision `92f7ecebc445` | `alembic/versions/` | n/a (Rust keys by revision id) | Rename files after cutover |
+| F28 | 2026-12-06 | quirk | The dev-profile DB has no videos, so `scene_embeddings` is empty and scene KNN has no read-compat check (see R14) | dev profile | n/a | Add a video to the dev profile or a synthetic DB |
+| F29 | 2026-12-06 | plan | §6.3 planned a sqlx baseline migration + refusing old DBs; replaced by the full Alembic port (Q2) | PLAN.md §6.3 | n/a | |
+| F30 | 2026-12-06 | diff | Python's file log only receives the `app` logger (uvicorn's logs go to the console only); Rust writes all enabled targets (Omoide DEBUG, `tower_http` INFO, others WARN) to both console and file | `app/logger.py`, `main.py` | **differs** (more complete file log) | |
+| F31 | 2026-12-06 | diff | Python has no global exception/panic hook; Rust logs panics (ERROR) before the default hook. Rust also honors `RUST_LOG`, Python's levels are fixed | `app/logger.py` | **differs** (additive) | |
+| F32 | 2026-12-06 | quirk | Python's `setup_logger()` runs at import and mutes `PIL.PngImagePlugin`/`PIL.TiffImagePlugin`; third-party loggers (onnxruntime, insightface, …) have no handler and are effectively silent | `app/logger.py` | Rust: non-Omoide crates at WARN | |
+| F33 | 2026-12-06 | cleanup | `dump_migration_fixtures.py` snapshots with SQLite's backup API (folds the WAL into one file) instead of copying `-wal/-shm` side files | `scripts/rust_port/` | n/a | |

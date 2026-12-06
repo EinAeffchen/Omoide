@@ -17,6 +17,13 @@ serde_norway.workspace = true
 indexmap.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+tracing-subscriber = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
+
+[features]
+# Logging setup (tracing-subscriber); the web frontend builds without it.
+default = ["logging"]
+logging = ["dep:tracing-subscriber", "dep:chrono"]
 
 [dev-dependencies]
 tempfile.workspace = true
