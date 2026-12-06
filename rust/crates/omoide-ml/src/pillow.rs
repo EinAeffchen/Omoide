@@ -1,8 +1,9 @@
 //! Bit-exact port of Pillow's `Image.resize` for 8-bit images
-//! (`libImaging/Resample.c`, Pillow 11/12): separable convolution with the
+//! (`libImaging/Resample.c`, Pillow 13): separable convolution with the
 //! filter support widened by the downscale factor (antialiasing), 22-bit
 //! fixed-point coefficients, horizontal pass first (only over the rows the
-//! vertical pass needs), each pass rounded and clipped to `u8`.
+//! vertical pass needs) unless the height shrinks more than twice as much as
+//! the width, each pass rounded and clipped to `u8`.
 //!
 //! CLIP preprocessing resizes with it (`ClipEncoder.preprocess`); later the
 //! thumbnails and other models that call `PIL.Image.resize` reuse it.
@@ -142,53 +143,98 @@ pub fn resize_u8(
     let need_v = out_h != height;
     let horiz = precompute_coeffs(width, 0.0, width as f64, out_w, filter);
     let vert = precompute_coeffs(height, 0.0, height as f64, out_h, filter);
-    let half = 1i32 << (PRECISION_BITS - 1);
+    // "If height is being scaled down more than twice the amount the width
+    // is, run the vertical pass first" (Pillow >= 10.2, PLAN.md §16 F61).
+    let (dh, dw) = (height as i64 - out_h as i64, width as i64 - out_w as i64);
+    let horizontal_first = !(dh > 0 && dh > dw * 2);
 
-    let (mut cur, mut cur_w, mut cur_h) = (std::borrow::Cow::Borrowed(src), width, height);
-    let mut vbounds = vert.bounds.clone();
-    if need_h {
-        // Only the source rows the vertical pass reads.
-        let first = vert.bounds[0].0;
-        let (lmin, ltaps) = vert.bounds[out_h - 1];
-        let last = lmin + ltaps;
-        for b in &mut vbounds {
-            b.0 -= first;
+    if horizontal_first {
+        let mut vbounds = vert.bounds.clone();
+        let mut cur = std::borrow::Cow::Borrowed(src);
+        if need_h {
+            // Only the source rows the vertical pass reads.
+            let first = vert.bounds[0].0;
+            let (lmin, ltaps) = vert.bounds[out_h - 1];
+            for b in &mut vbounds {
+                b.0 -= first;
+            }
+            cur = std::borrow::Cow::Owned(horizontal_pass(
+                src,
+                width,
+                first,
+                lmin + ltaps - first,
+                channels,
+                &horiz,
+            ));
         }
-        let rows = last - first;
-        let mut tmp = vec![0u8; out_w * rows * channels];
-        for y in 0..rows {
-            let row = &src[(y + first) * width * channels..(y + first + 1) * width * channels];
-            for xx in 0..out_w {
-                let (xmin, taps) = horiz.bounds[xx];
-                let k = &horiz.kk[xx * horiz.ksize..xx * horiz.ksize + taps];
-                for c in 0..channels {
-                    let mut ss = half;
-                    for (x, &kx) in k.iter().enumerate() {
-                        ss += i32::from(row[(x + xmin) * channels + c]) * kx;
-                    }
-                    tmp[(y * out_w + xx) * channels + c] = clip8(ss);
+        if !need_v {
+            return cur.into_owned();
+        }
+        let cur_w = if need_h { out_w } else { width };
+        vertical_pass(&cur, cur_w, &vbounds, channels, &vert)
+    } else {
+        let tmp = if need_v {
+            vertical_pass(src, width, &vert.bounds, channels, &vert)
+        } else {
+            src.to_vec()
+        };
+        if !need_h {
+            return tmp;
+        }
+        horizontal_pass(&tmp, width, 0, out_h, channels, &horiz)
+    }
+}
+
+/// `ResampleHorizontal_8bpc` over `rows` source rows starting at `first`.
+fn horizontal_pass(
+    src: &[u8],
+    width: usize,
+    first: usize,
+    rows: usize,
+    channels: usize,
+    horiz: &Coeffs,
+) -> Vec<u8> {
+    let out_w = horiz.bounds.len();
+    let half = 1i32 << (PRECISION_BITS - 1);
+    let mut tmp = vec![0u8; out_w * rows * channels];
+    for y in 0..rows {
+        let row = &src[(y + first) * width * channels..(y + first + 1) * width * channels];
+        for xx in 0..out_w {
+            let (xmin, taps) = horiz.bounds[xx];
+            let k = &horiz.kk[xx * horiz.ksize..xx * horiz.ksize + taps];
+            for c in 0..channels {
+                let mut ss = half;
+                for (x, &kx) in k.iter().enumerate() {
+                    ss += i32::from(row[(x + xmin) * channels + c]) * kx;
                 }
+                tmp[(y * out_w + xx) * channels + c] = clip8(ss);
             }
         }
-        cur = std::borrow::Cow::Owned(tmp);
-        cur_w = out_w;
-        cur_h = rows;
     }
-    if !need_v {
-        return cur.into_owned();
-    }
-    let _ = cur_h;
-    let mut out = vec![0u8; cur_w * out_h * channels];
+    tmp
+}
+
+/// `ResampleVertical_8bpc` with (possibly shifted) row bounds.
+fn vertical_pass(
+    src: &[u8],
+    width: usize,
+    bounds: &[(usize, usize)],
+    channels: usize,
+    vert: &Coeffs,
+) -> Vec<u8> {
+    let out_h = bounds.len();
+    let half = 1i32 << (PRECISION_BITS - 1);
+    let mut out = vec![0u8; width * out_h * channels];
     for yy in 0..out_h {
-        let (ymin, taps) = vbounds[yy];
+        let (ymin, taps) = bounds[yy];
         let k = &vert.kk[yy * vert.ksize..yy * vert.ksize + taps];
-        for xx in 0..cur_w {
+        for xx in 0..width {
             for c in 0..channels {
                 let mut ss = half;
                 for (y, &ky) in k.iter().enumerate() {
-                    ss += i32::from(cur[((y + ymin) * cur_w + xx) * channels + c]) * ky;
+                    ss += i32::from(src[((y + ymin) * width + xx) * channels + c]) * ky;
                 }
-                out[(yy * cur_w + xx) * channels + c] = clip8(ss);
+                out[(yy * width + xx) * channels + c] = clip8(ss);
             }
         }
     }
@@ -250,6 +296,60 @@ pub fn resize_gray(img: &GrayImage, out_w: u32, out_h: u32, filter: Resample) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Height shrinking more than twice as much as the width runs the
+    /// vertical pass first (Pillow 13.0.0 references).
+    #[test]
+    fn vertical_pass_first() {
+        let pattern = |w: usize, h: usize| -> Vec<u8> {
+            (0..h)
+                .flat_map(|y| {
+                    (0..w).flat_map(move |x| {
+                        (0..3).map(move |c| ((x * 7 + y * 13 + c * 29 + (x * y) % 17) % 256) as u8)
+                    })
+                })
+                .collect()
+        };
+        let sha = |v: &[u8]| {
+            use sha2::{Digest, Sha256};
+            Sha256::digest(v)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        for (w, h, ow, oh, f, want) in [
+            (
+                276,
+                438,
+                384,
+                384,
+                Resample::Bilinear,
+                "6e81add3f8039b5d824664924fd0672bdb258c3c0e85f3bf517e35834c253074",
+            ),
+            (
+                661,
+                1006,
+                384,
+                384,
+                Resample::Bilinear,
+                "1d27223f884a7e56795c339e37df24ed7f3bcdbda574992f624f9875f6ca7ebb",
+            ),
+            (
+                37,
+                90,
+                30,
+                20,
+                Resample::Bicubic,
+                "37284bf5b720c9dd09caa7396dc25143b7a1a5c0f3d706211d7fc1c6ae670d7b",
+            ),
+        ] {
+            assert_eq!(
+                sha(&resize_u8(&pattern(w, h), w, h, 3, ow, oh, f)),
+                want,
+                "{w}x{h} -> {ow}x{oh}"
+            );
+        }
+    }
 
     /// References from Pillow 13.0.0 (`Image.frombytes(...).resize(...)`).
     #[test]

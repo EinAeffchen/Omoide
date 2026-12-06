@@ -63,6 +63,8 @@ memmap2 = "0.9.12"
 faer = "0.24.4"
 nalgebra = "0.35.0"
 rustdct = "0.7.1"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+caseless = "0.2.2"
 reverse_geocoder = "4.1.1"
 
 # DB (libsqlite3-sys must stay 0.37.x for sqlx 0.9.1)
@@ -99,7 +101,6 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 tracing-appender = "0.2.5"
 sha2 = "0.11.3"
-html-escape = "0.3.1"
 chrono = { version = "0.4.45", features = ["serde"] }
 thiserror = "2.0.21"
 anyhow = "1.0.105"

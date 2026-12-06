@@ -25,7 +25,23 @@ pub fn http_client() -> &'static reqwest::blocking::Client {
     })
 }
 
-fn http_err(url: &str, err: impl std::fmt::Display) -> MlError {
+/// A client like `urlopen(url, timeout=…)`: `timeout` bounds the connect and
+/// every single read (it restarts with each chunk), not the whole transfer.
+pub fn http_client_with_socket_timeout(
+    timeout: Duration,
+) -> Result<reqwest::blocking::Client, MlError> {
+    reqwest::blocking::ClientBuilder::from(
+        reqwest::Client::builder()
+            .connect_timeout(timeout)
+            .read_timeout(timeout),
+    )
+    .user_agent(concat!("omoide/", env!("CARGO_PKG_VERSION")))
+    .timeout(None)
+    .build()
+    .map_err(|e| MlError::Model(format!("HTTP client: {e}")))
+}
+
+pub(crate) fn http_err(url: &str, err: impl std::fmt::Display) -> MlError {
     MlError::Download {
         url: url.to_owned(),
         message: err.to_string(),

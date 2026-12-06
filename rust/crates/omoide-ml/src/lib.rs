@@ -2,8 +2,12 @@
 //! phash, blur. PLAN.md §5, phase 2.
 
 pub mod clip;
+pub mod cv;
 pub mod download;
+pub mod faces;
+pub mod onnx_proto;
 pub mod pillow;
+pub mod ram;
 pub mod session;
 
 use std::path::PathBuf;

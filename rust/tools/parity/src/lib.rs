@@ -82,3 +82,27 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
         .map(|b| format!("{b:02x}"))
         .collect())
 }
+
+/// The shared model cache: `OMOIDE_TEST_MODELS_DIR`, else the default
+/// profile's `<APPDATA>/omoide/models` (where the fixture dumper ran).
+pub fn models_dir() -> PathBuf {
+    std::env::var_os("OMOIDE_TEST_MODELS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let base = std::env::var_os("APPDATA")
+                .map(PathBuf::from)
+                .expect("APPDATA (set OMOIDE_TEST_MODELS_DIR elsewhere)");
+            base.join("omoide").join("models")
+        })
+}
+
+/// Cosine similarity, accumulated in f64.
+pub fn cosine(a: &[f32], b: &[f32]) -> f64 {
+    let dot: f64 = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| f64::from(*x) * f64::from(*y))
+        .sum();
+    let norm = |v: &[f32]| v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt();
+    dot / (norm(a) * norm(b))
+}

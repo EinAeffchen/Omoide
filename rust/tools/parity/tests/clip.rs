@@ -10,9 +10,9 @@
 use ndarray::{Array2, Array3, Array4, Axis};
 use ndarray_npy::read_npy;
 use omoide_ml::clip::{ClipEncoder, model_dir};
-use parity::fixtures_dir;
+use parity::{fixtures_dir, models_dir};
 use serde::Deserialize;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Deserialize)]
 struct Meta {
@@ -24,17 +24,6 @@ struct Meta {
     texts: Vec<String>,
     cleaned_texts: Vec<String>,
     token_ids: Vec<Vec<u32>>,
-}
-
-fn models_dir() -> PathBuf {
-    std::env::var_os("OMOIDE_TEST_MODELS_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let base = std::env::var_os("APPDATA")
-                .map(PathBuf::from)
-                .expect("APPDATA (set OMOIDE_TEST_MODELS_DIR elsewhere)");
-            base.join("omoide").join("models")
-        })
 }
 
 fn frame(root: &Path, id: &str) -> image::RgbImage {
