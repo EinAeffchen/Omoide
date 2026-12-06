@@ -16,6 +16,8 @@ pub enum Resample {
     Nearest,
     Bilinear,
     Bicubic,
+    /// `LANCZOS` (`ANTIALIAS`): sinc windowed by sinc, support 3.
+    Lanczos,
 }
 
 impl Resample {
@@ -25,6 +27,7 @@ impl Resample {
             "nearest" => Some(Resample::Nearest),
             "bilinear" => Some(Resample::Bilinear),
             "bicubic" => Some(Resample::Bicubic),
+            "lanczos" => Some(Resample::Lanczos),
             _ => None,
         }
     }
@@ -34,10 +37,19 @@ impl Resample {
             Resample::Nearest => 0.0,
             Resample::Bilinear => 1.0,
             Resample::Bicubic => 2.0,
+            Resample::Lanczos => 3.0,
         }
     }
 
     fn filter(self, x: f64) -> f64 {
+        // Pillow's lanczos_filter tests `-3 <= x < 3` on the signed value.
+        if self == Resample::Lanczos {
+            return if (-3.0..3.0).contains(&x) {
+                sinc(x) * sinc(x / 3.0)
+            } else {
+                0.0
+            };
+        }
         let x = x.abs();
         match self {
             Resample::Nearest => 0.0,
@@ -58,8 +70,18 @@ impl Resample {
                     0.0
                 }
             }
+            Resample::Lanczos => unreachable!(),
         }
     }
+}
+
+/// Pillow's `sinc_filter`.
+fn sinc(x: f64) -> f64 {
+    if x == 0.0 {
+        return 1.0;
+    }
+    let x = x * std::f64::consts::PI;
+    x.sin() / x
 }
 
 const PRECISION_BITS: u32 = 32 - 8 - 2;

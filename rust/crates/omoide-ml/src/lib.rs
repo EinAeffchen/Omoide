@@ -6,6 +6,7 @@ pub mod cv;
 pub mod download;
 pub mod faces;
 pub mod onnx_proto;
+pub mod phash;
 pub mod pillow;
 pub mod ram;
 pub mod session;
