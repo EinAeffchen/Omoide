@@ -1,10 +1,15 @@
 //! Face clustering (`app/tasks/clustering_algorithms.py`, PLAN.md §5.6):
-//! the HDBSCAN path with PCA and relaxation attempts. Chinese Whispers,
-//! trimming and prototypes follow in P2-10.
+//! the HDBSCAN path with PCA and relaxation attempts (server/Docker), Chinese
+//! Whispers with the purity pass (desktop build), person prototypes and the
+//! scoring core of matching faces to known persons.
 
+pub mod cw;
 pub mod hdbscan;
 pub mod pca;
+pub mod prototypes;
+pub mod rng;
 
+pub use cw::{CwSettings, chinese_whispers, trim_clusters_by_centroid_similarity};
 pub use hdbscan::{Hdbscan, HdbscanResult, SelectionMethod};
 
 /// The `settings.face_recognition` values `_cluster_embeddings_hdbscan` reads.
@@ -158,6 +163,24 @@ pub fn run_attempts(
 fn np_mean(values: &[f64]) -> f64 {
     let as_f64: Vec<f64> = values.to_vec();
     crate::cv::np_pairwise_sum_f64(&as_f64) / values.len() as f64
+}
+
+/// `group_faces_by_cluster`: per non-noise label (first-seen order), the
+/// face ids and row indices.
+pub fn group_faces_by_cluster(
+    labels: &[i64],
+    face_ids: &[i64],
+) -> indexmap::IndexMap<i64, (Vec<i64>, Vec<usize>)> {
+    let mut groups: indexmap::IndexMap<i64, (Vec<i64>, Vec<usize>)> = indexmap::IndexMap::new();
+    for (i, (label, face)) in labels.iter().zip(face_ids).enumerate() {
+        if *label == -1 {
+            continue;
+        }
+        let entry = groups.entry(*label).or_default();
+        entry.0.push(*face);
+        entry.1.push(i);
+    }
+    groups
 }
 
 /// `_summarize_labels`: distinct non-noise labels and the noise share

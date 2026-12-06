@@ -170,3 +170,173 @@ fn hdbscan_matches_python() {
     }
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
+
+#[derive(Deserialize)]
+struct CwMeta {
+    cw_settings: CwSettingsMeta,
+}
+
+#[derive(Deserialize)]
+struct CwSettingsMeta {
+    cw_k_neighbors: usize,
+    cw_threshold: f64,
+    cw_iterations: usize,
+    cw_min_member_similarity: f64,
+}
+
+#[derive(Deserialize)]
+struct Prototypes {
+    k: usize,
+    persons: std::collections::BTreeMap<String, PersonProtos>,
+}
+
+#[derive(Deserialize)]
+struct PersonProtos {
+    n: usize,
+    prototypes: Vec<Vec<f32>>,
+}
+
+#[derive(Deserialize)]
+struct Ids {
+    person_ids: Vec<Option<i64>>,
+}
+
+/// §10.2 prototype row and the Chinese Whispers labels (P2-10).
+#[test]
+#[ignore = "reads the cluster fixtures; run with --release --ignored"]
+fn chinese_whispers_and_prototypes_match_python() {
+    let Some(root) = fixtures_dir() else { return };
+    let dir = root.join("out/cluster/real_faces");
+    let meta: CwMeta =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).unwrap()).unwrap();
+    let emb: Array2<f32> = read_npy(dir.join("embeddings.npy")).unwrap();
+    let (n, d) = emb.dim();
+    let want: Array1<i64> = read_npy(dir.join("chinese_whispers_labels.npy")).unwrap();
+    let c = &meta.cw_settings;
+    let settings = cluster::CwSettings {
+        k_neighbors: c.cw_k_neighbors,
+        threshold: c.cw_threshold,
+        iterations: c.cw_iterations,
+        mutual_nn: true,
+        min_member_similarity: c.cw_min_member_similarity,
+    };
+    let started = std::time::Instant::now();
+    let got = cluster::chinese_whispers(emb.as_slice().unwrap(), n, d, &settings);
+    let want = want.to_vec();
+    let a = ari(&got, &want);
+    println!(
+        "Chinese Whispers: n={n}, ARI {a:.5}, clusters {} vs {}, noise {:.4} vs {:.4}, {:.2}s",
+        clusters(&got),
+        clusters(&want),
+        noise(&got),
+        noise(&want),
+        started.elapsed().as_secs_f64()
+    );
+
+    // Prototypes per stored person (vectors normalized as the dumper did).
+    let protos: Prototypes = serde_json::from_str(
+        &std::fs::read_to_string(root.join("out/cluster/prototypes.json")).unwrap(),
+    )
+    .unwrap();
+    let ids: Ids =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("ids.json")).unwrap()).unwrap();
+    let (mut min_cos, mut count_mismatch) = (1f64, 0usize);
+    for (pid, want_p) in &protos.persons {
+        let pid: i64 = pid.parse().unwrap();
+        let mut vecs = Vec::new();
+        for (i, p) in ids.person_ids.iter().enumerate() {
+            if *p == Some(pid) {
+                let row = emb.row(i);
+                let norm = row.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-12);
+                vecs.extend(row.iter().map(|v| v / norm));
+            }
+        }
+        assert_eq!(vecs.len() / d, want_p.n);
+        let got_p = cluster::prototypes::compute_person_prototypes(&vecs, d, protos.k);
+        if got_p.len() / d != want_p.prototypes.len() {
+            count_mismatch += 1;
+            continue;
+        }
+        for (j, w) in want_p.prototypes.iter().enumerate() {
+            min_cos = min_cos.min(parity::cosine(&got_p[j * d..(j + 1) * d], w));
+        }
+    }
+    println!(
+        "prototypes: {} persons, count mismatches {count_mismatch}, min cosine {min_cos:.6}",
+        protos.persons.len()
+    );
+    assert!(a >= 0.98, "Chinese Whispers ARI {a}");
+    assert!(
+        count_mismatch == 0 && min_cos >= 0.9999,
+        "prototypes differ"
+    );
+}
+
+#[derive(Deserialize)]
+struct Matching {
+    person_ids: Vec<i64>,
+    assignments: Vec<i64>,
+    threshold: f64,
+    margin: f64,
+}
+
+/// Matching faces to known persons (P2-10): prototype matrix and chunk
+/// scoring against `scripts/rust_port/dump_matching_fixture.py`.
+#[test]
+#[ignore = "reads the cluster fixtures; run with --release --ignored"]
+fn matching_matches_python() {
+    let Some(root) = fixtures_dir() else { return };
+    let dir = root.join("out/cluster/real_faces");
+    let want: Matching =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("matching.json")).unwrap()).unwrap();
+    let emb: Array2<f32> = read_npy(dir.join("embeddings.npy")).unwrap();
+    let (_, d) = emb.dim();
+    let ids: Ids =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("ids.json")).unwrap()).unwrap();
+    let mut grouped: indexmap::IndexMap<i64, Vec<f32>> = indexmap::IndexMap::new();
+    for (i, p) in ids.person_ids.iter().enumerate() {
+        let Some(pid) = p else { continue };
+        let vecs = grouped.entry(*pid).or_default();
+        if vecs.len() / d >= 64 {
+            continue;
+        }
+        let row = emb.row(i);
+        let norm = row
+            .iter()
+            .map(|v| f64::from(*v) * f64::from(*v))
+            .sum::<f64>()
+            .sqrt() as f32;
+        vecs.extend(row.iter().map(|v| v / norm));
+    }
+    let (mut pids, mut matrix) = (Vec::new(), Vec::new());
+    for (pid, vecs) in &grouped {
+        let k = cluster::prototypes::prototype_count(vecs.len() / d, 3);
+        let protos = cluster::prototypes::compute_person_prototypes(vecs, d, k);
+        for _ in 0..protos.len() / d {
+            pids.push(*pid);
+        }
+        matrix.extend(protos);
+    }
+    assert_eq!(pids, want.person_ids, "prototype rows per person");
+    let got: Vec<i64> = emb
+        .as_slice()
+        .unwrap()
+        .chunks(512 * d)
+        .flat_map(|chunk| {
+            cluster::prototypes::match_chunk(chunk, d, &pids, &matrix, want.threshold, want.margin)
+        })
+        .map(|a| a.unwrap_or(-1))
+        .collect();
+    let differ = got
+        .iter()
+        .zip(&want.assignments)
+        .filter(|(a, b)| a != b)
+        .count();
+    println!(
+        "matching: {} faces, {} assigned (Python {}), {differ} differ",
+        got.len(),
+        got.iter().filter(|a| **a > 0).count(),
+        want.assignments.iter().filter(|a| **a > 0).count()
+    );
+    assert_eq!(differ, 0, "assignments differ");
+}
