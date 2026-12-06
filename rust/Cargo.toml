@@ -1,0 +1,130 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/omoide-types",
+    "crates/omoide-config",
+    "crates/omoide-db",
+    "crates/omoide-ml",
+    "crates/omoide-media",
+    "crates/omoide-tasks",
+    "crates/omoide-server",
+    "crates/omoide-web",
+    "crates/omoide-desktop",
+    "tools/parity",
+    "tools/contract",
+]
+# `cargo build/test` without -p skips the web (wasm32) and desktop (webview
+# system libs) crates; CI builds those in dedicated jobs.
+default-members = [
+    "crates/omoide-types",
+    "crates/omoide-config",
+    "crates/omoide-db",
+    "crates/omoide-ml",
+    "crates/omoide-media",
+    "crates/omoide-tasks",
+    "crates/omoide-server",
+    "tools/parity",
+    "tools/contract",
+]
+
+[workspace.package]
+version = "0.7.7"
+edition = "2024"
+rust-version = "1.99"
+license-file = "../LICENSE.md"
+repository = "https://github.com/EinAeffchen/Omoide"
+publish = false
+
+# Version pins: docs/rust-port/PLAN.md §4.0. Change them there first.
+[workspace.dependencies]
+# internal
+omoide-types = { path = "crates/omoide-types" }
+omoide-config = { path = "crates/omoide-config" }
+omoide-db = { path = "crates/omoide-db" }
+omoide-ml = { path = "crates/omoide-ml" }
+omoide-media = { path = "crates/omoide-media" }
+omoide-tasks = { path = "crates/omoide-tasks" }
+omoide-server = { path = "crates/omoide-server" }
+
+# frontend
+dioxus = "0.7.10"
+wasm-bindgen = "0.2.130"
+web-sys = "0.3.107"
+gloo-net = "0.8.0"
+
+# ONNX Runtime (release candidate: pinned exactly)
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "download-binaries", "copy-dylibs", "tls-native", "api-24"] }
+
+# ML / numeric
+tokenizers = { version = "0.23.2", default-features = false, features = ["onig"] }
+ndarray = "0.17.2"
+ndarray-npy = "0.11.0"
+memmap2 = "0.9.12"
+faer = "0.24.4"
+nalgebra = "0.35.0"
+rustdct = "0.7.1"
+reverse_geocoder = "4.1.1"
+
+# DB (libsqlite3-sys must stay 0.37.x for sqlx 0.9.1)
+sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "macros", "migrate", "json", "chrono"] }
+libsqlite3-sys = { version = "0.37", features = ["bundled"] }
+sqlite-vec = "0.1.9"
+
+# HTTP
+axum = { version = "0.8.9", features = ["multipart"] }
+tower = "0.5"
+tower-http = { version = "0.7.1", features = ["fs", "cors", "compression-br", "trace", "normalize-path"] }
+tokio = { version = "1.54.1", features = ["full"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "stream"] }
+
+# media
+turbojpeg = "1.5.1"
+image = "0.25.10"
+fast_image_resize = "6.2.0"
+imageproc = "0.27.0"
+libheif-rs = "3.0.0"
+rawler = "0.8.0"
+kamadak-exif = "0.6.2"
+little_exif = "0.6.23"
+quick-xml = "0.42.0"
+
+# config / serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }  # key order mirrors Python dicts
+indexmap = { version = "2.14.2", features = ["serde"] }
+serde_norway = "0.9.42"
+
+# infra
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
+tracing-appender = "0.2.5"
+sha2 = "0.11.3"
+html-escape = "0.3.1"
+chrono = { version = "0.4.45", features = ["serde"] }
+thiserror = "2.0.21"
+anyhow = "1.0.105"
+
+# desktop
+wry = "0.58.2"
+tao = "0.38.0"
+rfd = "0.18.0"
+opener = "0.9.0"
+
+# test
+insta = "1.49.0"
+approx = "0.7.0"
+tempfile = "3.27.0"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# Numerical crates are unusably slow unoptimized; parity tests need speed.
+[profile.dev.package."*"]
+opt-level = 2

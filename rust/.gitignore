@@ -1,0 +1,4 @@
+/target
+/crates/*/target
+/crates/omoide-web/dist
+*.onnx

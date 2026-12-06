@@ -6,7 +6,7 @@
 > accurate. **Read §0 before you change anything.**
 
 - Created: 2026-12-06, from Python codebase v0.7.7 (commit `26f4e40`)
-- Current phase: **Phase 0: in progress** (P0-1, P0-2, P0-4, P0-6 done; P0-3, P0-5 open)
+- Current phase: **Phase 1: in progress** (Phase 0 done; P1-1, P1-2, P1-4 done; next P1-3 types, P1-5 migrations, P1-6 logging; Phase 2 ML can start)
 - Last updated: 2026-12-06
 
 ---
@@ -36,7 +36,9 @@ Update the following **in the same commit as the code**:
 `⬜` not started · `🚧` in progress · `✅` done (acceptance criteria met) · `⛔` blocked · `➖` dropped (explain in §14)
 
 ### 0.4 Rules
-- Never change user data while testing. **Never use the `M:` profile.** Use copies of the default/Full profile, and prefer temporary databases (see memory `smol-test-data-policy`).
+- Never change user data while testing. **Never use the `M:` profile.** The **default profile (`%APPDATA%\omoide`) is the development profile** (confirmed by the user 2026-12-06). The Full profile may only be used as a copy. Generators work on temp copies via `scripts/rust_port/_isolate.py` (see memory `smol-test-data-policy`).
+- **Never import `app` in Python without isolation**, not even in a one-liner. With `M:` unmounted, the app rewrites `%APPDATA%\omoide\bootstrap.yaml` (`active_profile`). It happened once during P0-5 and was restored byte-exact.
+- **Replicate first, optimize later** (user decision 2026-12-06): the Rust port reproduces everything the Python + React app does, including auto-downloading missing models. Improvements go to §13 as later work.
 - Leave the Python app untouched until cutover (Phase 7). The Rust code goes in the new `rust/` workspace.
 - Every ML component must pass its parity test (§10) before anything depends on it.
 - Pin all crate versions in `rust/Cargo.toml` `[workspace.dependencies]`. Versions
@@ -152,7 +154,7 @@ Checked on crates.io on 2026-12-06. Resolution verified with `cargo generate-loc
 | ML / numeric | `tokenizers = "0.23.2"` (default-features off, `onig`), `ndarray = "0.17.2"`, `ndarray-npy = "0.11.0"`, `memmap2 = "0.9.12"`, `faer = "0.24.4"`, `nalgebra = "0.35.0"`, `rustdct = "0.7.1"`, `reverse_geocoder = "4.1.1"` |
 | DB | `sqlx = "0.9.1"` (default-features off: `sqlite`, `runtime-tokio`, `macros`, `migrate`, `json`, `chrono`), `libsqlite3-sys = "0.37"` with `bundled` (**must stay 0.37.x**: sqlx 0.9.1 requires `^0.37`), `sqlite-vec = "0.1.9"` (same as the Python pin; compiles its C source with `cc`, exposes `sqlite3_vec_init`) |
 | HTTP | `axum = "0.8.9"` (+`multipart`), `tower-http = "0.7.1"` (`fs`, `cors`, `compression-br`, `trace`, `normalize-path`), `tokio = "1.54.1"`, `reqwest = "0.13.5"` (default-features off: `rustls`, `json`, `stream`) |
-| Media | `image = "0.25.10"`, `fast_image_resize = "6.2.0"`, `imageproc = "0.27.0"`, `libheif-rs = "3.0.0"`, `rawler = "0.8.0"`, `kamadak-exif = "0.6.2"`, `little_exif = "0.6.23"`, `quick-xml = "0.42.0"` |
+| Media | `turbojpeg = "1.5.1"` (libjpeg-turbo, scaled JPEG decode to match Pillow `draft()`; added in P0-5), `image = "0.25.10"`, `fast_image_resize = "6.2.0"`, `imageproc = "0.27.0"`, `libheif-rs = "3.0.0"`, `rawler = "0.8.0"`, `kamadak-exif = "0.6.2"`, `little_exif = "0.6.23"`, `quick-xml = "0.42.0"` |
 | Config | `serde`, `serde_json`, **`serde_norway = "0.9.42"`** for YAML (`serde_yaml` is deprecated, `serde_yml` 0.0.x is unmaintained/unsound; serde_norway is a maintained drop-in fork) |
 | Infra | `tracing = "0.1.44"`, `tracing-subscriber = "0.3.23"`, `tracing-appender = "0.2.5"`, `sha2 = "0.11.3"`, `html-escape = "0.3.1"`, `chrono = "0.4.45"`, `thiserror = "2.0.21"`, `anyhow = "1.0.105"` |
 | Desktop | `wry = "0.58.2"`, `tao = "0.38.0"`, `rfd = "0.18.0"`, `opener = "0.9.0"` |
@@ -267,6 +269,15 @@ Port `ClipEncoder` exactly:
 
 **API:** `encode_pixels(&Array4<f32>)`, `encode_images(&[DynamicImage])`, `encode_texts(&[&str])`, `preprocess(&DynamicImage) -> Array3<f32>`. Keep one global encoder behind `RwLock<Option<Arc<ClipEncoder>>>`, with a `reset()` that runs when the configured model changes (`config/__init__.py` calls `reset_clip_encoder`). Prewarm it in the background at startup (`main.py::_prewarm_clip`).
 
+**Photo frame loading (`frames.py::load_photo_scene`), the input of CLIP, faces, RAM and blur. Must match exactly (found in P0-5):**
+1. `open_image(path)` (RAW → embedded preview, HEIF via pillow-heif, else Pillow).
+2. Target = `processing_size()` of the **oriented** size: longest side capped at `PROCESSING_MAX_DIM = 1280`, scale `1280/longest`. *Copy the rounding from `processing_size`.*
+3. **JPEG DCT-domain downscaling:** `image.draft("RGB", (max(ceil(w/2), target_w'), max(ceil(h/2), target_h')))` in **stored** orientation (axes swapped for orientations 5–8). Pillow/libjpeg picks the largest `scale_denom ∈ {1,2,4,8}` that still covers the requested size, so large JPEGs decode at **1/2 scale** (never smaller than half). The Rust decoder must do the same libjpeg scaled decode, because a full decode followed by a resize gives different pixels and shifts blur scores by a few percent. Use **libjpeg-turbo via the `turbojpeg` crate** (scaling factors) for JPEG, not `image`'s pure-Rust decoder. `draft` is a no-op for non-JPEG formats.
+4. `ImageOps.exif_transpose`, then `.convert("RGB")`.
+5. `gray = decoded.convert("L")` at **decode resolution** (Pillow luma, integer ITU-R 601-2), used by the blur processor for photos.
+6. `rgb`: if its size ≠ target → `cv2.resize(..., INTER_AREA)`.
+- Reference frames are dumped losslessly to `fixtures/out/frames/<id>.png`, so each model can be checked independently of decoding. A separate frame-parity test compares Rust-decoded frames against them (target: mean abs diff ≤ 0.5, max ≤ 8 on 8-bit values; record the actual numbers).
+
 **Embedding extractor processor** (`processors/embedding_extractor.py`, order 10): batch with `processors.embedding_batch_size` (16). Images write `media_embeddings(media_id, embedding)`; videos write per-scene `scene_embeddings(scene_id, media_id, embedding)`. Set `Media.embeddings_created = true`.
 
 ### 5.3 Faces (M5–M7), `omoide-ml::faces`
@@ -341,7 +352,7 @@ Reference: `app/tasks/clustering_algorithms.py`, `person_clustering.py`, `face_m
 1. L2-normalize the rows (a zero norm becomes 1).
 2. PCA to `n_components = min(64, n, d)`. Skip it if `d <= n_components`. Use sklearn semantics: centre the data, SVD, project onto the top components. `random_state=42` only affects randomized SVD; sklearn's default `svd_solver='auto'` picks *randomized* for large inputs. Exact SVD via `faer` gives the same subspace up to sign, and HDBSCAN on euclidean distances is invariant to sign flips, so this is fine.
 3. Parameters: `min_cluster_size = clip(hdbscan_min_cluster_size, max(2, person_min_face_count), n)`, `min_samples = clip(hdbscan_min_samples, 1, n)`, then `min_samples = min(min_samples, min_cluster_size)`.
-4. Up to 3 attempts. Each one runs HDBSCAN (euclidean, `cluster_selection_method` = `eom`|`leaf`, `cluster_selection_epsilon`), demotes members with `probability < hdbscan_min_membership_probability` to noise, and scores with **DBCV (`relative_validity_`)**. The fallback score is `mean(prob[non-noise]) - noise_ratio`, or -1. Keep the best-scoring attempt. Relax (halve both parameters, minimum 2/1) when `cluster_count == 0`, or `(cluster_count <= 1 and noise > 0.85 and n >= 3*min_faces)`, or `noise >= 0.95`, and only while `min_cluster_size > min_faces_required`.
+4. Up to 3 attempts. Each one runs HDBSCAN (euclidean, `cluster_selection_method` = `eom`|`leaf`, `cluster_selection_epsilon`), demotes members with `probability < hdbscan_min_membership_probability` to noise, and scores the attempt. **In every shipped build the score is the fallback `mean(prob[non-noise]) - noise_ratio` (or -1 with no clusters):** the code tries DBCV (`relative_validity_`) first, but hdbscan needs pandas for it and Omoide doesn't depend on pandas, so it always raises and the `except` takes the fallback (found in P0-5; fixtures record `relative_validity: null`). Keep the best-scoring attempt. Relax (halve both parameters, minimum 2/1) when `cluster_count == 0`, or `(cluster_count <= 1 and noise > 0.85 and n >= 3*min_faces)`, or `noise >= 0.95`, and only while `min_cluster_size > min_faces_required`.
 
 **HDBSCAN implementation (our own module, ~600–800 lines; follow the `hdbscan` Python library's semantics, not sklearn's):**
 - Core distances = distance to the `min_samples`-th nearest neighbour. **Check whether the point itself counts**: in the hdbscan library, `min_samples` includes the point itself (k = min_samples, self at index 0). Verify against fixtures.
@@ -349,10 +360,13 @@ Reference: `app/tasks/clustering_algorithms.py`, `person_clustering.py`, `face_m
 - MST: Prim's on the dense mutual-reachability graph, O(n²) in memory-light form. With `cluster_batch_size = 15000` and dimension 64 this costs about 225M distance evaluations per batch. Parallelize with rayon; a Borůvka k-d tree is optional later.
 - Single-linkage tree → condensed tree (`min_cluster_size`) → stability (λ = 1/distance) → selection: **EOM** with `cluster_selection_epsilon` (merge clusters whose λ-birth is below 1/ε, as in the `hdbscan` library's `epsilon_search`), or **leaf**. `allow_single_cluster = false` (library default).
 - Labels (noise = -1). **Probabilities:** per point `min(λ_point, λ_max_cluster) / λ_max_cluster` (hdbscan `get_probabilities`).
-- **relative_validity_:** the hdbscan library's fast DBCV approximation, built from the MST (`gen_min_span_tree=True`), using per-cluster density sparseness and separation. Port `hdbscan/hdbscan_.py::HDBSCAN.relative_validity_` exactly.
+- **relative_validity_:** not needed for parity (see step 4: it never runs in Python). Port only the fallback score. `gen_min_span_tree=True` has no effect on labels. If DBCV scoring is wanted later, that's an optimization-phase change (it would alter which attempt wins).
 - Reference crates `hdbscan` (tom-whitehead) and `petal-clustering` are useful for structure, but neither provides probabilities and DBCV with these semantics.
 
-**Chinese Whispers path (`_cluster_embeddings_chinese_whispers`):** brute-force cosine k-NN (`cw_k_neighbors`, 10), edges where similarity ≥ `cw_threshold`, `cw_iterations` label propagation rounds, then trim members below `cw_min_member_similarity` to the centroid. **Check the Python node visiting order and RNG use**; seed it deterministically and document the choice. Use plain adjacency lists (no networkx/petgraph needed).
+**Chinese Whispers path (`_cluster_embeddings_chinese_whispers`):** brute-force cosine k-NN (`cw_k_neighbors`, 10), edges where similarity ≥ `cw_threshold`, `cw_iterations` label propagation rounds, then trim members below `cw_min_member_similarity` to the centroid. Use plain adjacency lists (no networkx/petgraph needed).
+- **When each algorithm is used (found in P0-5):** `_cluster_embeddings` picks **Chinese Whispers when `settings.general.is_binary`** (the frozen desktop build) and **HDBSCAN otherwise** (Docker/dev). The Rust port replicates this: the `omoide-desktop` binary uses CW, `omoide-server` uses HDBSCAN (an `is_binary`-equivalent flag set by the desktop entry point).
+- **RNG:** each iteration shuffles the node order with `np.random.default_rng(42)` (numpy PCG64 + `Generator.shuffle`). Labels are visited in networkx insertion order; ties in `max(label_scores)` go to the first label inserted; final labels are numbered by iterating a Python `set`. Exact label equality would require reimplementing numpy's PCG64 and shuffle. **Parity target: ARI ≥ 0.98 against the Python labels** (fixture `out/cluster/real_faces/chinese_whispers_labels.npy`), with a fixed seed in Rust. Upgrade to an exact port only if ARI falls short.
+- `cw_mutual_nn` (default `True`, read via `getattr`, not in the schema): only mutual k-NN pairs become edges.
 
 **`_trim_clusters_by_centroid_similarity`**, **`group_faces_by_cluster`**, **`run_clustering`** (dispatch on algorithm/preset): port 1:1.
 
@@ -450,6 +464,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS scene_embeddings  USING vec0(scene_id integer
 - Blob = raw little-endian f32 (`vector_to_blob`). `vector_from_stored` also accepts JSON text and lists. Keep that tolerance when reading.
 - KNN: `WHERE embedding MATCH ? AND k = ?` (*copy the exact queries from `api/search.py`, `face_matching.py`, `clustering_queries.py`*). vec0 can't combine distance conditions, so the Python code breaks ties by `media_id` in application code (`search.py` lines 365, 528). Keep that.
 - Changing the CLIP model changes `clip_dim`. Check what Python does on a model switch (recreate tables and re-embed) in `config/__init__.py` and copy it.
+- **DDL origin differs (P1-4):** in a fresh Python DB, `media/face/person_embeddings` come from the initial Alembic migration (`07e41014ba49`, different whitespace, dimension = the CLIP setting at migration time) and `ensure_vec_tables` is then a no-op. Rust creates them with `ensure_vec_tables`' exact statements. Functionally identical; never compare DDL text.
 - sqlite-vec version: Python pins `0.1.9`. Use the same or a compatible version of the Rust crate; the on-disk vec0 format must match. **Verify that a Rust build can read a Python-written DB** (P1-5).
 
 ### 6.3 Migrations
@@ -501,14 +516,16 @@ CREATE VIRTUAL TABLE IF NOT EXISTS scene_embeddings  USING vec0(scene_id integer
 ### 8.1 Config (`omoide-config`)
 - Sections and fields from `app/config/schema.py`: `general`, `scan`, `ai`, `tagging`, `face_recognition`, `duplicates`, `events`, `video`, `processors`. Copy every field, default, and constraint (`ge`/`le`).
 - Special cases:
-  - `ai.clip_model` is serialized as the model **name** (`xlm-roberta-base-ViT-B-32`, …). Parsing is case-insensitive and unknown values fall back to `xlm-roberta-base-ViT-B-32` with a warning.
-  - `face_recognition.preset` applies the preset dict values (*check whether presets override explicit user values; read `schema.py` around lines 436–520 and `config/__init__.py`*).
-  - Paths: `general.data_dir` (`get_user_data_path()`, per OS), derived `thumb_dir`, `models_dir`, DB path, `static_dir`. *Copy the derivations from `schema.py` and `config/__init__.py`.*
+  - `ai.clip_model` is serialized as the model **name** (`xlm-roberta-base-ViT-B-32`, …). Parsing is case-insensitive. Only the retired `convnext_base_w` falls back to `xlm-roberta-base-ViT-B-32` (with a warning); any other unknown name is a validation error (verified in P1-2).
+  - `face_recognition.preset` (verified in P1-2): if the key is **present** and not `custom`, the preset's values **overwrite** the explicit fields. If the key is **absent**, the preset is inferred from the values (`math.isclose`, rel/abs 1e-4; NORMAL's radius is the int `1` and compares exactly); no match gives `custom`. The field defaults infer `custom`, not `loose`. Because a saved file always contains the key, an inferred preset can snap near-matching values to the exact preset values on the next load (Python does the same).
+  - Paths: `general.data_dir` = active profile (`get_user_data_path()`); derived `database_dir` (`<data>/database`), `omoide_dir` (`<data>/.omoide`), `thumb_dir` (`<omoide_dir>/thumbnails`), `models_dir` (Docker `<omoide_dir>/models`, desktop shared `<config>/models`), `database_url` (Python's SQLAlchemy URL string, reported verbatim by `GET /api/config`), `static_dir` (default `dist/assets` cwd-relative, `/app/static` in Docker, `<bundle>/dist` frozen). Never saved: `data_dir static_dir is_binary is_docker` plus the computed ones (`_sanitize_for_save`).
+  - Validation is pydantic **lax mode** (bools from `yes/on/1/…`, ints from `"15"`/`15.0`/bools, floats from strings/bools; strings stay strict). Validators: RAW suffixes always appended to `IMAGE_SUFFIXES`; `calibrated_thresholds` finite in [-1, 1] with keys stripped+lowercased; ranges `similarity_threshold` 0–1, `target_precision` 0.5–1, `rerun_face_iou_dedupe_threshold` 0–1; a section that is `null` or not a mapping is an error; unknown keys are ignored (and so dropped on the next save). `media_dirs` accepts strings or `{path|dir|value, read_only}` dicts with Python truthiness (`read_only: 'false'` is **true**), items without a path are skipped. Paths are normalized like `pathlib` (`C:/a/` → `C:` on Windows).
+  - Runtime adjustments on every validation (`model_post_init`): outside Docker `presentation_mode` is forced off; in Docker `media_dirs` is forced to `[/app/media]`; profile dirs are created and legacy `<data>/.omoide/models/*` moved into the shared models dir.
   - `media_dirs: [{path, read_only}]`, `resolved_media_dirs()`, `ReadOnlyMediaError`, `MediaPathNotMountedError`.
   - `IS_DOCKER` env → `general.is_docker`. Presentation mode is enabled through the Docker environment as `OMOIDE_GENERAL__PRESENTATION_MODE=true` (generic override, see below).
   - Profiles (`config/profiles.py`): list/add/create/remove/switch plus a health check. Switching changes the active data directory **at runtime**: close the pool, reload settings, reset the CLIP encoder and processors, re-arm the scheduler.
 - **Environment variables (inventory from P0-6):**
-  - **Generic overrides** (`config/__init__.py::_apply_env_overrides`): any `OMOIDE_<SECTION>__<KEY>=value` overrides `config.yaml` (`__` separates nesting levels, names are lowercased, values coerced by `_coerce_env_value` based on the current value's type, e.g. bools/ints/floats/comma lists). Examples in `omoide.env.example`: `OMOIDE_GENERAL__PRESENTATION_MODE`, `OMOIDE_SCAN__VIDEO_SUFFIXES=.mp4,.mov,…`, `OMOIDE_AI__CLIP_MODEL`, `OMOIDE_FACE_RECOGNITION__PRESET`. Port `_coerce_env_value` exactly. **Check how env overrides interact with persisting config** (are overridden values written back?).
+  - **Generic overrides** (`config/__init__.py::_apply_env_overrides`): any `OMOIDE_<SECTION>__<KEY>=value` overrides `config.yaml` (`__` separates nesting levels, names are lowercased, values coerced by `_coerce_env_value` based on the current value's type, e.g. bools/ints/floats/comma lists). Examples in `omoide.env.example`: `OMOIDE_GENERAL__PRESENTATION_MODE`, `OMOIDE_SCAN__VIDEO_SUFFIXES=.mp4,.mov,…`, `OMOIDE_AI__CLIP_MODEL`, `OMOIDE_FACE_RECOGNITION__PRESET`. Port `_coerce_env_value` exactly (ported and fixture-tested in P1-2). Overridden values **are** written back: the first start seeds `config.yaml` with them, and `POST /api/config` saves whatever the UI sends, which includes the overridden values it got from `GET`. Path segments are lowercased, so `OMOIDE_SCAN__VIDEO_SUFFIXES` (documented in `omoide.env.example`) never matched the uppercase `VIDEO_SUFFIXES` field and is silently ignored; Rust keeps that behavior. On Windows, Python's `os.environ` uppercases names, so lowercase `omoide_*` variables also count there.
   - Specific: `IS_DOCKER` (truthy: 1/true/yes/on; fixes the data dir to `/app/data`, models in `<data>/.omoide/models`), `APPDATA` (Windows) / `XDG_CONFIG_HOME` (Linux, and macOS before `~/Library/Application Support`) → config dir `<base>/omoide` (bootstrap.yaml, default profile, **desktop models dir `<config>/models`**), `OMOIDE_VERSION` (app version), `OMOIDE_GPU_BUILD` / `OMOIDE_FFMPEG_VARIANT` (ffmpeg variant selection in `ffmpeg.py`), `FFMPEG_PATH`, `DOMAIN` (added to the CORS origins along with `http://localhost:5173`), `CUSTOM_TAGS` (comma list appended to the auto-tagger tags), `WINDIR` (explorer path for open-folder), `PATH` (ffmpeg bin prepended).
   - Obsolete in Rust: `SQLITE_VEC_PATH` (static linking), `QT_API`, `QTWEBENGINE_CHROMIUM_FLAGS`, `OMOIDE_WEBVIEW_GUI`, `OMOIDE_USE_BUNDLED_WEBVIEW2`, `OMOIDE_WEBVIEW_DISABLE_GPU` (pywebview/Qt). The desktop shell may keep an equivalent of `OMOIDE_WEBVIEW_DISABLE_GPU` if WebView2 needs it.
   - Docker compose level (`.env.template`): `PORT`, `HOST_MEDIA_DIR`, `HOST_DATA_DIR`, `ENV_FILE`.
@@ -579,7 +596,7 @@ Injected before `</head>`: `<script>window.runtimeConfig = {...};</script>` with
 
 ### 8.5 Media layer (`omoide-media`)
 - `ffmpeg.rs`: find ffmpeg (`general.ffmpeg_path`, bundled, then PATH; `ensure_ffmpeg_available`). Probe JSON (`_ffprobe_json`). Hardware encoders (`get_ffmpeg_accel_config`: test-encode with h264_nvenc/cuda, h264_qsv/qsv, h264_videotoolbox, h264_amf/d3d11va using `color=c=black:s=16x16:d=0.1` and an 8 s timeout).
-- `decode.rs`: `open_image` (RAW preview, HEIF, everything else via `image`). EXIF orientation applied where Python calls `ImageOps.exif_transpose` (thumbnails, processing frames) and **not** for phash.
+- `decode.rs`: `open_image` (RAW preview, HEIF, everything else via `image`; **JPEG via `turbojpeg` with DCT scaling** to replicate Pillow `draft()`, see §5.2 "Photo frame loading"). EXIF orientation applied where Python calls `ImageOps.exif_transpose` (thumbnails, processing frames) and **not** for phash.
 - `thumbnails.rs`: folder rotation state (`_load_thumb_folder_state`, `thumb_dir_folder_size`), `<media_id>.jpg`. Copy the size and quality from `save_thumbnail_image`/`generate_thumbnail`. Video thumbnails come from an ffmpeg frame.
 - `exif.rs`: port `processors/exif.py` (`_to_decimal`, `_parse_iso6709` for video `location` tags, make/model/iso/exposure/aperture/focal/timestamp). Order 0.
 - `xmp.rs`: port `app/xmp.py` (sidecar and embedded read/write, `xmp_state`, rating/label/title/description) and its test `tests/test_xmp.py`.
@@ -659,19 +676,37 @@ Frontend tests: port `frontend/tests/tagging.test.tsx` to `wasm-bindgen-test`, o
 ## 10. Parity and contract testing
 
 ### 10.1 Python fixture dumper (`scripts/rust_port/dump_parity_fixtures.py`)
-- Runs in the existing `uv` environment and **only reads** a copy of a default/Full profile (never `M:`).
-- Input set (about 300 files, listed in `docs/rust-port/fixtures/manifest.json`; the media itself is not committed): JPEG (many EXIF orientations), PNG with alpha, HEIC, 3+ RAW brands, portraits with many faces, tight face crops (padded-retry case), blurry/dark/sharp images, 5 videos (phone h264/h265, mkv, very short, long with cuts).
-- Writes to `docs/rust-port/fixtures/out/` (gitignored, or Git LFS). Use `.npy` for arrays and JSON for the rest:
-  - `clip/<model>/image_<id>.npy` (pre-normalization preprocess tensor **and** final embedding), `clip/<model>/text.json` (prompts → token ids) + `text_emb.npy`
-  - `faces/<id>.json` (bboxes, kps, det_scores, frontality, padded-retry used?) + `faces/<id>_emb.npy`, plus the intermediate `aligned_<i>.png`
-  - `ram/<id>.json` (scores for the full label set)
-  - `phash/images.json`, `phash/videos.json`
-  - `blur/scores.json`
-  - `scenes/<video>.json` (keyframe timestamps, cuts, fallback used?)
-  - `cluster/<case>/embeddings.npy` + `labels.json` + `probabilities.npy` + `dbcv.json` (cases: 200 faces, 2k, 10k synthetic + real), `cluster/prototypes.json`
-  - `tagging/predictions.json` (per media, per tag score and threshold)
-  - `geocode/coords.json`
-- Records the Python package versions (onnxruntime, insightface, opencv, pillow, imagehash, hdbscan, sklearn, scenedetect) in `fixtures/out/versions.json`.
+**Implemented in P0-5; `docs/rust-port/fixtures/README.md` is the usage doc.** It runs on a copy of the default dev profile (`_isolate.isolate_with_profile_copy`). Every inference runs on the **CPU EP** (`prefer_gpu=False`). Sections can run alone: `--sections media,frames,clip,faces,ram,tagging,phash,blur,scenes,cluster,geocode`.
+- **Input set (`fixtures/manifest.json`, 152 items):** each item has `id`, `kind` (image|video), `path`, `source`, `sha256`.
+  - **116 real images** from the profile (the 30 most face-rich, all PNG/GIF, plus an even spread; 27 DB rows point to moved files and are skipped).
+  - **31 synthetic images** in `fixtures/media/synthetic/`, derived from a face-rich photo:
+    - EXIF orientation 1–8 (pixels stored rotated)
+    - GPS-tagged JPEG
+    - RGBA alpha gradient, palette PNG, 16-bit gray PNG, gray JPEG
+    - **HEIC** (pillow-heif/x265)
+    - Gaussian-blurred and gamma-darkened variants
+    - 40×30 tiny image and extreme panorama
+    - 12 tight face crops (padded-retry case)
+    - animated GIF
+  - **5 videos**, slideshows of real photos at 30 fps with hard cuts:
+    - `cuts_h264.mp4`: 4×20 s, GOP 30, with AAC audio
+    - `cuts_hevc.mkv`
+    - `short_h264.mp4`: 300 frames, so scene detection is skipped
+    - `sparse_keyframes.mp4`: GOP 900, so the keyframe pass gives up and the full-decode fallback runs
+    - `cuts_vp9.webm`
+  - **No RAW files yet** (none on this machine; see §13 R14).
+- **Outputs in `fixtures/out/`:**
+  - `frames/<id>.png` + `frames.json`: `PhotoScene.rgb` reference frames (lossless), plus rgb/gray shapes, source size and orientation.
+  - `clip/<model>/`: `meta.json` (image ids, texts, cleaned texts, **token ids**, input names/shapes/types), `image_embeddings.npy` (N×D, order = `meta.image_ids`), `preprocess/<id>.npy` (first 20 images, CHW float32), `text_embeddings.npy` (tag prompts for the default tags, plus multilingual/HTML-entity/whitespace/emoji/over-long/empty texts).
+  - `faces/<buffalo_l|buffalo_s>/faces.json`: per frame, (a) **raw SCRFD output** (`det_model.detect`: boxes, scores, kps); (b) per raw face, ArcFace `feat`, `feat_flip` (unnormalized) and `final` (normalized sum), plus frontality; (c) the **full processor flow**: `_analyze`, padded retry used?, merged faces, crop shape, conf/min-pixel filter results, 64F Laplacian variance, normalized embedding. Also the model constants actually used (input mean/std, nms thresh, strides, anchors). `faces/buffalo_l/aligned/<id>_<i>.npy` holds the `norm_crop` output (112×112 BGR uint8).
+  - `ram/scores.npy` (images × all 4585 labels) + `meta.json` (signature, label input rank).
+  - `tagging/tag_matrix.npy` + `tagging.json`: tags, per-backend (`clip`, `hybrid`) signature, thresholds and per-media predictions (score, threshold, source, matched), plus `make_tag_views` sizes per mode.
+  - `phash/phash.json` (all images and videos).
+  - `blur/blur.json` (`_laplacian_score` on `PhotoScene.gray` and on the frame) + `blur/gray/<id>.npy` (8 gray arrays for CLAHE unit tests).
+  - `scenes/scenes.json`: per video, frame count, fps, keyframe-path scenes, full-decode (`frame_skip=2`) scenes, and the `_detect_video_scenes` result.
+  - `cluster/<case>/`, cases `real_faces` (all face embeddings of the profile) and `synthetic_{200,2000,10000}` (seeded 64-d blobs): `embeddings.npy`, `pca_input.npy` (what HDBSCAN received, so PCA and HDBSCAN can be checked separately), `attempt<i>_labels.npy`/`attempt<i>_probabilities.npy` (raw HDBSCAN output before weak-member demotion), `final_labels.npy`, `meta.json` (params per attempt, **relative_validity** per attempt, settings, timings); `real_faces/chinese_whispers_labels.npy` + `ids.json`. Plus `cluster/prototypes.json` (per person, k = 3).
+  - `geocode/geocode.json` (734 coordinates: profile GPS points, a world grid, landmarks, edge cases).
+  - `versions.json` (package versions + full effective settings) and `timings_*.json`.
 
 ### 10.2 Tolerances (`rust/tools/parity`, run as `cargo test -p parity -- --ignored`)
 | Check | Pass |
@@ -696,7 +731,10 @@ Frontend tests: port `frontend/tests/tagging.test.tsx` to `wasm-bindgen-test`, o
 **End-to-end accuracy gate:** run `scripts/evaluate_tagging.py`-equivalent metrics and the face identification error count (Python reference: 103 errors on 11k named faces with flip-TTA, per the `faces.py` docstring) on the same labelled set. The Rust results must not be worse.
 
 ### 10.3 API contract tests (`rust/tools/contract`)
-- `scripts/rust_port/record_api.py` runs the Python server on a **copied** profile and records `(method, path, query, body) → (status, json)` for every route in §8.3, with representative parameters, into `fixtures/api/*.json`.
+- **Implemented (P0-3):** `scripts/rust_port/record_api.py` runs the FastAPI app in-process (TestClient, no lifespan; it runs migrations, `ensure_vec_tables`, `load_processors` and startup task cleanup itself) on a copy of the default profile, with `static_dir` set to `frontend/dist`, and writes `fixtures/api/NNN_<method>_<slug>.json` plus `index.json`.
+  - Each recording holds `request{method, path, template, query, json, files, tasks_executed}` and `response{status, headers subset, body{kind: json|text|binary(len+sha256)}}`. The temp-root path is replaced by `{{ROOT}}`.
+  - **Phases, replayed in file order:** `prep` (really runs build_events, geocode_places, find_duplicates and compute_blur_scores so events/places/duplicates exist) → `read` (all GETs, cursor page 2 where a `next_cursor` is returned, sort/filter variants, deliberate 404/422 cases, thumbnails/originals/SPA) → `write` (mutations that mostly restore state: favorites, geo, album/tag/timeline/scene lifecycles, face detach/assign, create person, config save; task launches are recorded **without** running the work, via a patched `_run_task_guarded`) → `destructive` (merges, deletes, resolve actions).
+  - Coverage: 121/137 operations. 15 are skipped on purpose (native dialogs, desktop launchers, file-modifying endpoints, profile switching, long library-wide tasks; the list with reasons is `SKIPPED` in the script and in `index.json`). Not recordable with this profile: `DELETE /api/media/{id}/scenes/{scene_id}` (manual scenes need a video). No 5xx responses.
 - The contract tool replays them against the Rust server on another copy of the same profile and diffs the JSON. Ignore volatile fields (timestamps of new rows, task ids) through a per-route ignore list in `contract/ignore.toml`.
 - `scripts/rust_port/export_openapi.py` writes `docs/rust-port/openapi.json` from FastAPI (`app.openapi()`). It's the reference for `omoide-types`.
 
@@ -775,18 +813,18 @@ Columns: **ID · Task · Depends on · Acceptance · Status · Owner/Date**
 |---|---|---|---|---|---|
 | P0-1 | Pin toolchain, Dioxus, ort, sqlx, sqlite-vec versions; record them | – | Versions in §4.0 | ✅ | 2026-12-06 |
 | P0-2 | `scripts/rust_port/export_openapi.py` → `docs/rust-port/openapi.json` | – | File committed; covers all routes in §8.3 | ✅ | 2026-12-06 |
-| P0-3 | `scripts/rust_port/record_api.py` + recorded fixtures on a copied profile | – | ≥ 1 recording per route | ⬜ | |
+| P0-3 | `scripts/rust_port/record_api.py` + recorded fixtures on a copied profile | – | ≥ 1 recording per route | ✅ | 2026-12-06 |
 | P0-4 | Generate baseline DDL from a fresh Alembic-head DB | – | `docs/rust-port/schema/baseline.sql` generated from a migrated fresh DB; drift check against copies of real DBs | ✅ | 2026-12-06 |
-| P0-5 | `dump_parity_fixtures.py` + manifest + versions.json | – | All §10.1 outputs generated | ⬜ | |
+| P0-5 | `dump_parity_fixtures.py` + manifest + versions.json | – | All §10.1 outputs generated | ✅ | 2026-12-06 |
 | P0-6 | Inventory every env var read in `app/` and every `window.runtimeConfig` / localStorage use in `frontend/src`; add them to §8.1 / §9.1 | – | Lists in plan | ✅ | 2026-12-06 |
 
 ### Phase 1: Foundations
 | ID | Task | Deps | Acceptance | Status | Owner |
 |---|---|---|---|---|---|
-| P1-1 | Create `rust/` workspace, toolchain, CI skeleton (fmt/clippy/test) | P0-1 | CI green on an empty workspace | ⬜ | |
-| P1-2 | `omoide-config`: AppSettings, YAML load/save round-trip, presets, profiles, paths | P1-1, P0-6 | Loads real config.yaml copies; round-trip leaves the YAML semantically unchanged | ⬜ | |
+| P1-1 | Create `rust/` workspace, toolchain, CI skeleton (fmt/clippy/test) | P0-1 | CI green on an empty workspace | ✅ | 2026-12-06 (local fmt/clippy/test + wasm32 clippy green; GitHub run pending the first push) |
+| P1-2 | `omoide-config`: AppSettings, YAML load/save round-trip, presets, profiles, paths | P1-1, P0-6 | Loads real config.yaml copies; round-trip leaves the YAML semantically unchanged | ✅ | 2026-12-06 (profile CRUD endpoints' logic stays with P4 `/api/config`) |
 | P1-3 | `omoide-types`: DTOs from openapi.json (hand-written, serde) | P0-2 | Builds for wasm32; deserializes all recorded responses (P0-3) | ⬜ | |
-| P1-4 | `omoide-db`: pool, pragmas, sqlite-vec static registration, `ensure_vec_tables` | P1-2 | `SELECT vec_version()` works | ⬜ | |
+| P1-4 | `omoide-db`: pool, pragmas, sqlite-vec static registration, `ensure_vec_tables` | P1-2 | `SELECT vec_version()` works | ✅ | 2026-12-06 |
 | P1-5 | Migrations baseline + alembic-head detection; open a **copy** of a real DB read/write | P0-4, P1-4 | Reads media, face embeddings, and KNN results matching Python on the same DB | ⬜ | |
 | P1-6 | Logging (`tracing`) to the same log path; panic hook | P1-2 | Log file appears where Python writes it | ⬜ | |
 
@@ -872,6 +910,9 @@ Columns: **ID · Task · Depends on · Acceptance · Status · Owner/Date**
 | R11 | `ort` 2.x is still a release candidate (rc.15) | Pinned exactly; review the changelog before each bump |
 | R12 | GPU Docker moves from CUDA 12 to CUDA 13 (driver requirement goes up) | Document it; fall back to `load-dynamic` with a CUDA 12 ORT build if users need it |
 | R13 | 46 of 137 API operations have no response schema in OpenAPI (untyped dict responses) | Write their Rust types from the recorded responses (P0-3) |
+| R14 | No RAW (and no real phone video/HEIC) samples in the dev profile, so RAW preview extraction has no parity fixture | Add a few CC0 samples (e.g. raw.pixls.us) or user-provided files to the manifest before P3-2. Synthetic HEIC/videos cover the rest |
+| R15 | Pillow `draft()` JPEG DCT scaling + OpenCV INTER_AREA define the frames every model sees | `turbojpeg` scaled decode + exact INTER_AREA port; frame-parity test against `out/frames` (§5.2) |
+| R16 | Python behavior that is accidental, e.g. HDBSCAN never using DBCV (no pandas), `OMOIDE_SCAN__VIDEO_SUFFIXES` ignored, presets overwriting explicit values | Replicate first (§0.4) and list each case in the decision log; revisit in the optimization phase |
 | Q1 | Keep REST, or move to Dioxus server functions after cutover? | Default: keep REST |
 | Q2 | Port all 18 Alembic migrations, or require upgrading via Python ≥ 0.7.7 first? | Default: require upgrade first (decide in P1-5) |
 | Q3 | sqlx or rusqlite? | Default: sqlx; switch if extension registration is a problem |
@@ -893,6 +934,16 @@ Columns: **ID · Task · Depends on · Acceptance · Status · Owner/Date**
 | 2026-12-06 | GPU Docker on CUDA 13 + cuDNN 9 using ort prebuilts | Only CUDA 13 prebuilts exist for ORT 1.31 | P0-1 |
 | 2026-12-06 | Baseline schema lives in `docs/rust-port/schema/baseline.sql`, copied into the omoide-db crate in P1-5 | The crate doesn't exist yet; keeps one generated source | P0-4 |
 | 2026-12-06 | Python helper scripts for the port must import `_isolate.py` first | Importing `app` otherwise touches real profiles (memory `smol-environment-facts`) | P0-2 |
+| 2026-12-06 | Dioxus with default features (not `default-features = false`) | Without them the `rsx!`/`launch` macros and the web renderer are missing; the web target is selected by `dx` | P1-1 |
+| 2026-12-06 | `default-members` exclude `omoide-web` and `omoide-desktop`; CI has a separate wasm32 clippy job | Plain `cargo test` must not need the wasm target or webview system libs | P1-1 |
+| 2026-12-06 | `serde_json` with `preserve_order` workspace-wide | JSON key order mirrors Python dict order (API responses, saved settings) | P1-2 |
+| 2026-12-06 | Settings code takes a `RuntimeEnv` (config dir, IS_DOCKER, is_binary, OMOIDE_* vars) instead of reading the process env | Tests and tools run against throwaway dirs; the real bootstrap.yaml can't be touched by accident | P1-2 |
+| 2026-12-06 | `is_binary` is decided by the executable (desktop `true`, server/Docker `false`) | Rust has no `sys.frozen`; it keeps selecting CW vs HDBSCAN like the PyInstaller build | P1-2 |
+| 2026-12-06 | `general.data_dir` is always anchored to the active profile, also on the first load | Python's first load would use a stale `data_dir` from config.yaml (only reloads re-anchor), opening another profile's DB; Python never writes the key | P1-2 |
+| 2026-12-06 | Known config parse differences accepted: YAML 1.2 (`serde_norway`) vs PyYAML 1.1 (`yes`/`on` in string fields, `1.0e3` as a number) and non-ASCII digits in env ints | Only hand-edited oddities differ; Rust is more lenient, never stricter | P1-2 |
+| 2026-12-06 | No SQLite shared-cache mode (Python's URL has `cache=shared`) | Deprecated by SQLite, table-level `SQLITE_LOCKED` errors; WAL + busy timeout 30 s + `foreign_keys=ON` + 15 connections as in Python | P1-4 |
+| 2026-12-06 | HDBSCAN attempts are scored with the fallback score only | That is what Python actually runs (DBCV needs pandas, which isn't installed) | P0-5 |
+| 2026-12-06 | `omoide-config` builds for wasm32 too | The web Config page can reuse `AppSettings` instead of a duplicate type | P1-2 |
 
 ---
 
@@ -901,4 +952,6 @@ _Newest first. One entry per implementation step (see §0.2)._
 
 | Date | Task IDs | Summary | Tests / parity numbers | Follow-ups |
 |---|---|---|---|---|
+| 2026-12-06 | P1-2, P1-4 | **omoide-config:** 1:1 port of `app/config/` (schema, lax pydantic validation, presets, env overrides, bootstrap/profiles, paths, media-dir checks, legacy model migration) behind a `RuntimeEnv` (no global env reads). New `scripts/rust_port/dump_config_fixtures.py` records the Python behavior for 55 synthetic YAML cases + 39 env-coercion cases into `rust/crates/omoide-config/tests/data/config_cases.json` (committed, no personal data) and the real dev-profile config into the gitignored fixtures. §8.1 corrected (clip fallback only for convnext, preset semantics, env values are persisted, `OMOIDE_SCAN__VIDEO_SUFFIXES` never worked). **omoide-db:** pool with Python's pragmas, static sqlite-vec via `sqlite3_auto_extension`, `ensure_vec_tables` with Python's exact DDL, `vectors` (blob/JSON decode, `distance_to_similarity`). | config: 34 accepted + 21 rejected synthetic cases identical to Python (saved YAML tree, `GET /api/config` body, accept/reject), 39/39 coercions, first-start seed identical, real dev config identical, save/load is a fixed point after one cycle. db: `vec_version()` = v0.1.9 on every pooled connection, pragmas wal/NORMAL/fk/30 s, KNN over LE f32 blobs. Workspace fmt/clippy (native + wasm32) green. | P1-3 (types), P1-5 (migrations + reading a Python DB copy, R6), P1-6 (logging) |
+| 2026-12-06 | P0-3, P0-5, P1-1 | **API recordings:** `record_api.py` (TestClient on a copy of the dev profile, prep/read/write/destructive phases, `{{ROOT}}` scrubbing). **Parity fixtures:** `dump_parity_fixtures.py` over 116 real images + synthetic media (EXIF orientations, GPS, alpha/16-bit/gray, HEIC, blur, faces, GIF) + 5 videos; all CLIP models were downloaded into the shared models dir by the script. Found: HDBSCAN's DBCV scoring never runs in Python (pandas missing), see §5.6. **Workspace:** `rust/` with all crates, pinned toolchain, `.github/workflows/rust.yml` (fmt/clippy/test on 3 OSes + wasm32 clippy). | API: 186 recordings, 121/137 operations (15 skipped by design: pickers/desktop/external; `DELETE /api/media/{id}/scenes/{scene_id}` not recorded), 0 5xx, traversal `/thumbnails/..%2F..%2Fconfig.yaml` → 404. Fixtures (392 MB, gitignored): frames 147, phash 152, blur 147, scenes 5 videos, geocode 734, CLIP 4 models × 147 images × 368 texts, faces buffalo_l 707 / buffalo_s 519 faces on 147 frames, RAM++ 147 × 4585 tags, tagging clip/hybrid 116 media, clustering 4 cases (real 1453 faces → 29 clusters; synthetic 200/2000/10000) + Chinese Whispers labels + 51 person prototypes. bootstrap.yaml unchanged (293 bytes) after every run. | Record `DELETE scenes` once a scene fixture exists; RAW samples (R14) |
 | 2026-12-06 | P0-1, P0-2, P0-4, P0-6 | **Pins:** crates.io check plus `cargo generate-lockfile` resolution of the backend/desktop and web sets in scratch projects (§4.0); inspected ort-sys rc.15's prebuilt matrix (CUDA 13 only, no Intel Mac). **OpenAPI:** added `scripts/rust_port/_isolate.py` (safe import of `app`) and `export_openapi.py` → `docs/rust-port/openapi.json`. **Schema:** `dump_baseline_schema.py` → `docs/rust-port/schema/{baseline.sql, alembic_head_full.sql, HEAD}`; corrected head to `f0a1b2c3d4e5`; found schema drift (§6.1). **Inventory:** env vars → §8.1, localStorage + runtimeConfig → §9.1. Fixed the plan's `/api/person/{id}/media` method (POST). | OpenAPI: 121 paths / 137 operations / 152 schemas, 46 operations untyped. Schema: 90 objects at head, 65 in baseline. Compare: default-profile DB copy 8 differences (older revision + drift), Full-profile DB copy 0 differences. The real `bootstrap.yaml` and DB files were confirmed unmodified (timestamps). | P0-3 (API recordings) and P0-5 (parity fixtures) next; both need a copied profile with real media + models |

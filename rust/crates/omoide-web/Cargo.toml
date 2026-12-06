@@ -1,0 +1,16 @@
+[package]
+name = "omoide-web"
+description = "Dioxus web frontend, compiled to WASM and served by omoide-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+dioxus = { workspace = true, features = ["web", "router"] }
+web-sys = { workspace = true, features = ["Window"] }
+wasm-bindgen = { workspace = true }
