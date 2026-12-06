@@ -1,0 +1,904 @@
+# Omoide → Rust Port: Master Plan
+
+> **Living document.** It is the single source of truth for porting Omoide from
+> Python/FastAPI + React to Rust (axum backend) + Dioxus (WASM web frontend),
+> shipped through Docker. Several chats/agents work from it, so it must be kept
+> accurate. **Read §0 before you change anything.**
+
+- Created: 2026-12-06, from Python codebase v0.7.7 (commit `26f4e40`)
+- Current phase: **Phase 0: in progress** (P0-1, P0-2, P0-4, P0-6 done; P0-3, P0-5 open)
+- Last updated: 2026-12-06
+
+---
+
+## 0. How to use and update this document
+
+### 0.1 Before starting work
+1. Read §1 (constraints), then the section for the task you're taking.
+2. Choose a task from §12 (Task Board) whose dependencies are `✅`. Set its status to `🚧`
+   and put your chat/date in the *Owner* column **before** you start, so two chats don't take the same task.
+3. Python is the reference implementation. When this plan and the Python code
+   disagree, the **Python code wins**. Fix the plan in the same step and record the
+   correction in §14 (Decision Log).
+
+### 0.2 After every implementation step (required)
+Update the following **in the same commit as the code**:
+1. Task status in §12 (`⬜ → 🚧 → ✅`, or `⛔ blocked` with a reason).
+2. A dated entry in §15 (Progress Log): what was done, files/crates touched, test
+   results (parity numbers when relevant), and anything left over.
+3. When a design choice was made or changed, an entry in §14 (Decision Log).
+4. When an API route, page, or model was ported, its row in the inventory tables
+   (§8.3, §9.3, §5).
+5. "Current phase" and "Last updated" at the top of this file.
+6. New risks or open questions go in §13.
+
+### 0.3 Status legend
+`⬜` not started · `🚧` in progress · `✅` done (acceptance criteria met) · `⛔` blocked · `➖` dropped (explain in §14)
+
+### 0.4 Rules
+- Never change user data while testing. **Never use the `M:` profile.** Use copies of the default/Full profile, and prefer temporary databases (see memory `smol-test-data-policy`).
+- Leave the Python app untouched until cutover (Phase 7). The Rust code goes in the new `rust/` workspace.
+- Every ML component must pass its parity test (§10) before anything depends on it.
+- Pin all crate versions in `rust/Cargo.toml` `[workspace.dependencies]`. Versions
+  named in this plan are what was *expected at planning time*. Check them at kickoff
+  and record the pins in §14.
+- User-facing changes go in `CHANGELOG.md` → Unreleased (see memory `smol-release-changelog`).
+
+---
+
+## 1. Hard constraints (compatibility requirements)
+
+An existing Omoide user must be able to point the Rust build at their data directory and keep **everything**, without reprocessing.
+
+| # | Constraint | Why |
+|---|---|---|
+| C1 | Read and write the **existing SQLite DB** (schema at Alembic head **`f0a1b2c3d4e5`** (`add_tagging_feedback`), verified in P0-4; see `docs/rust-port/schema/HEAD`). Real DBs can **drift** from the fresh-head schema (§6.1) | No re-import |
+| C2 | Keep the **embeddings in sqlite-vec tables** byte-compatible: little-endian `float32` blobs, L2-normalized, same dimensions | No re-embedding (hours to days of GPU time) |
+| C3 | Make **CLIP preprocessing and inference** numerically match (cosine ≥ 0.999) | New embeddings must be comparable with stored ones |
+| C4 | Make **ArcFace embeddings** match (cosine ≥ 0.995) and keep the **same recognition model** (`w600k_r50` from buffalo_l) | Existing persons and clusters stay valid |
+| C5 | Make **phash** bit-identical for images | `Media.phash` is stored and used for duplicate grouping |
+| C6 | Keep the same **`config.yaml`** keys and semantics, plus the profiles mechanism | Settings carry over. Configuration-page settings live in `AppSettings`/`config.yaml`, **never** in `localStorage` (memory `smol-settings-page-persistence`) |
+| C7 | Keep the same **models directory layout** (`<models_dir>/clip/<repo-name>/…`, InsightFace `models/buffalo_l/…`, `ram/recognize-anything-plus-model-ONNX/…`) | No re-download (H-14 alone is several GB) |
+| C8 | Keep the same **thumbnail layout** (`thumb_dir`, numbered sub-folders of `thumb_dir_folder_size`, `<media_id>.jpg`, face thumbs `<stem>_ins_<i>_<ts>.jpg`) | Thumbnails reused |
+| C9 | Keep the same **HTTP API contract** (paths, query params, JSON shapes) until both halves are ported | Lets frontend and backend be ported independently |
+| C10 | **Presentation mode**: only `GET/HEAD/OPTIONS` pass, plus endpoints explicitly marked read-only (e.g. search by image). **Auto-scan must keep importing** in presentation mode (memory `smol-presentation-mode-intent`) | Existing behaviour |
+| C11 | Keep the same Docker interface: port 8123, `/app/data`, `/app/media`, env-file, uid/gid 1000, CPU/GPU flavors, amd64 + arm64 | Drop-in image replacement |
+| C12 | Inject runtime config into `index.html` as `window.runtimeConfig` (keys in §8.4) | The frontend reads its feature flags from there |
+
+---
+
+## 2. Current system inventory (reference)
+
+| Area | Python files | Size |
+|---|---|---|
+| API routers | `app/api/**` (22 + 8 media + 6 person files) | ~6k lines |
+| Tasks / pipeline | `app/tasks/*` (21 files) | ~5k lines |
+| Processors | `app/processors/*` (exif 0, blur 5, embedding 10, faces 20, auto_tagger 30; duplicates is task-only) | ~2k lines |
+| ML glue | `clip_onnx.py`, `ram_onnx.py`, `ram_models.py`, `tagging*.py`, `tasks/clustering_algorithms.py`, `tasks/face_matching.py`, `phash.py`, `accelerators.py` | ~2.5k lines |
+| Media | `frames.py`, `thumbnails.py`, `media_files.py`, `conversion.py`, `ffmpeg.py`, `raw.py`, `xmp.py` | ~2.5k lines |
+| Config / DB | `config/*`, `database.py`, `models.py`, `alembic/*` (18 migrations) | ~1.7k lines |
+| Desktop | `binary_launcher.py`, `main.py` (pywebview + PySide6) | ~1.2k lines |
+| **Backend total** | | **~22k lines of Python** |
+| Frontend | `frontend/src` (31 pages, 64 components + `configuration/` 18 + `home/` 5, 25 services, 9 hooks, 2 stores) | **~28.5k lines of TSX** |
+| Tests | `tests/test_ram_models.py`, `test_tag_detection.py`, `test_tagging.py`, `test_xmp.py`; `frontend/tests/tagging.test.tsx` | small |
+
+Third-party Python packages and their Rust replacements: §7.
+
+---
+
+## 3. Target architecture
+
+### 3.1 Decision: CSR Dioxus + REST, not Dioxus fullstack
+- The Dioxus app is built with `dx bundle --platform web --release` into static files (`index.html`, `.wasm`, JS glue, assets).
+- `omoide-server` (axum) serves `/api/**`, `/thumbnails/**`, `/originals/**`, plus the static bundle and an SPA fallback that injects `window.runtimeConfig`.
+- **Why:** it keeps C9. The Dioxus frontend can be developed against the running Python backend, and the Rust backend can be tested with the existing React frontend. Each half can ship separately, and contract tests compare both backends.
+- Request and response types live in `omoide-types`, which compiles for both `x86_64/aarch64` and `wasm32-unknown-unknown`.
+
+### 3.2 Workspace layout (`rust/`)
+
+```
+rust/
+  Cargo.toml                 # [workspace], [workspace.dependencies] pins, profiles
+  rust-toolchain.toml        # pinned stable + wasm32-unknown-unknown target
+  crates/
+    omoide-types/            # serde DTOs (wasm-safe: no tokio/sqlx), enums, query structs
+    omoide-config/           # AppSettings ⇄ config.yaml, profiles, env overrides, paths
+    omoide-db/               # sqlx pool, migrations, sqlite-vec registration, repositories
+    omoide-ml/               # ort session factory, clip, faces, ram, tagging, cluster, phash, blur, scenes
+    omoide-media/            # ffmpeg/ffprobe, decode (image/heif/raw), thumbnails, exif, xmp, conversion
+    omoide-tasks/            # processor trait + registry, pipeline, task state, scheduler, all task fns
+    omoide-server/           # axum app, routes, presentation guard, static/SPA, file serving (bin)
+    omoide-web/              # Dioxus web app (bin, wasm32)
+    omoide-desktop/          # tao/wry window + in-process server (bin, replaces pywebview/Qt)
+  tools/
+    parity/                  # Rust side of the parity harness (reads fixtures, asserts tolerances)
+    contract/                # replays recorded HTTP requests against two backends and diffs JSON
+docs/rust-port/
+  PLAN.md                    # this file
+  openapi.json               # GENERATED (P0-2) FastAPI contract, reference for omoide-types
+  schema/                    # GENERATED (P0-4) baseline.sql, alembic_head_full.sql, HEAD
+  fixtures/                  # (gitignored large files) parity fixtures; README describes generation
+scripts/rust_port/
+  _isolate.py                # REQUIRED first import: points APPDATA/XDG_CONFIG_HOME at a temp
+                             # profile and strips OMOIDE_*/IS_DOCKER env, so importing `app` never
+                             # touches real profiles. assert_isolated(root) double-checks the paths
+  export_openapi.py          # ✅ dumps FastAPI OpenAPI JSON (P0-2)
+  dump_baseline_schema.py    # ✅ fresh DB → alembic head → schema files; --compare <db> diffs a COPY (P0-4)
+  dump_parity_fixtures.py    # Python reference dumper (P0-5)
+  record_api.py              # records request/response pairs from a copy profile (P0-3)
+```
+All scripts run with `uv run python -W ignore scripts/rust_port/<script>.py` from the repo root.
+
+Dependency direction: `types ← config ← db ← ml/media ← tasks ← server ← desktop`. `web` depends only on `types`.
+
+### 3.3 Runtime model
+- `tokio` multi-threaded runtime for HTTP.
+- **Inference runs off the async runtime.** A dedicated `InferencePool` (std threads or `rayon` pool) owns the `ort::Session`s. Async code submits jobs over channels (`tokio::sync::oneshot`).
+- **DB writes:** SQLite allows one writer. Keep an app-level `heavy_writer` mutex (see `app/concurrency.py`) for long batch writers. Use WAL mode and a busy timeout (copy the values from `database.py::_make_engine`).
+- Background tasks are rows in `processingtask` plus in-memory progress state (`app/tasks/state.py`: `current_item`, `current_step`, `failure_count`, merge counters). Cancellation sets `status='cancelled'` in the DB, and workers poll it.
+
+---
+
+## 4. Crate selection
+
+### 4.0 Pinned versions (P0-1, 2026-12-06)
+Checked on crates.io on 2026-12-06. Resolution verified with `cargo generate-lockfile` for the backend+desktop set (744 packages) and the web set. Nothing has been compiled yet; build problems go into §14. Use these as `[workspace.dependencies]` in `rust/Cargo.toml` (P1-1).
+
+| Group | Pins |
+|---|---|
+| Toolchain | Rust **1.99.1** stable (`rust-toolchain.toml`), edition **2024**, targets `x86_64-pc-windows-msvc` (dev box) + `wasm32-unknown-unknown` (install in P1-1) |
+| Frontend | `dioxus = "0.7.10"` (features `web`, `router`), `dioxus-cli` **0.7.11** (`cargo install dioxus-cli --locked --version 0.7.11`), `wasm-bindgen = "0.2.130"` (dx installs the matching wasm-bindgen-cli), `web-sys = "0.3.107"`, `gloo-net = "0.8.0"`, `chrono` with `wasmbind` |
+| ONNX | `ort = "=2.0.0-rc.15"` (**release candidate**, no stable 2.x yet; pin exactly) → ONNX Runtime **1.31.0** (Python app: 1.27.0 / DirectML 1.24.4). Default features off; enable `ndarray`, `download-binaries`, `copy-dylibs`, `tls-native` (+ EP features per build: `directml` on Windows, `coreml` on macOS, `cuda`+`tensorrt` for GPU Docker) |
+| ML / numeric | `tokenizers = "0.23.2"` (default-features off, `onig`), `ndarray = "0.17.2"`, `ndarray-npy = "0.11.0"`, `memmap2 = "0.9.12"`, `faer = "0.24.4"`, `nalgebra = "0.35.0"`, `rustdct = "0.7.1"`, `reverse_geocoder = "4.1.1"` |
+| DB | `sqlx = "0.9.1"` (default-features off: `sqlite`, `runtime-tokio`, `macros`, `migrate`, `json`, `chrono`), `libsqlite3-sys = "0.37"` with `bundled` (**must stay 0.37.x**: sqlx 0.9.1 requires `^0.37`), `sqlite-vec = "0.1.9"` (same as the Python pin; compiles its C source with `cc`, exposes `sqlite3_vec_init`) |
+| HTTP | `axum = "0.8.9"` (+`multipart`), `tower-http = "0.7.1"` (`fs`, `cors`, `compression-br`, `trace`, `normalize-path`), `tokio = "1.54.1"`, `reqwest = "0.13.5"` (default-features off: `rustls`, `json`, `stream`) |
+| Media | `image = "0.25.10"`, `fast_image_resize = "6.2.0"`, `imageproc = "0.27.0"`, `libheif-rs = "3.0.0"`, `rawler = "0.8.0"`, `kamadak-exif = "0.6.2"`, `little_exif = "0.6.23"`, `quick-xml = "0.42.0"` |
+| Config | `serde`, `serde_json`, **`serde_norway = "0.9.42"`** for YAML (`serde_yaml` is deprecated, `serde_yml` 0.0.x is unmaintained/unsound; serde_norway is a maintained drop-in fork) |
+| Infra | `tracing = "0.1.44"`, `tracing-subscriber = "0.3.23"`, `tracing-appender = "0.2.5"`, `sha2 = "0.11.3"`, `html-escape = "0.3.1"`, `chrono = "0.4.45"`, `thiserror = "2.0.21"`, `anyhow = "1.0.105"` |
+| Desktop | `wry = "0.58.2"`, `tao = "0.38.0"`, `rfd = "0.18.0"`, `opener = "0.9.0"` |
+| Test / build | `insta = "1.49.0"`, `approx = "0.7.0"`, `cargo-chef` **0.1.78** |
+
+**ort prebuilt binaries** (`download-binaries`, from `ort-sys` `build/download/dist.tsv`), which decide the GPU strategy:
+| Target | Prebuilt feature sets |
+|---|---|
+| x86_64-unknown-linux-gnu | none (CPU), `cuda13,tensorrt,nvrtx`, `migraphx`, `openvino`, `webgpu`, `nvrtx` |
+| aarch64-unknown-linux-gnu | none (CPU), `cuda13,tensorrt,nvrtx` |
+| x86_64-pc-windows-msvc | `directml`, `cuda13,tensorrt,nvrtx,directml`, `openvino`, `webgpu` |
+| aarch64-apple-darwin | `coreml`, `coreml,webgpu` |
+| **x86_64-apple-darwin (Intel Mac)** | **none**: requires a self-built ONNX Runtime or `load-dynamic` (§13 R10) |
+
+CUDA prebuilts are **CUDA 13 only** (no CUDA 12); ROCm has no prebuilt.
+
+### 4.1 Crate roles
+
+| Purpose | Crate | Notes |
+|---|---|---|
+| HTTP | `axum`, `tower`, `tower-http` (`fs`, `cors`, `compression-br`, `trace`) | `ServeDir`/`ServeFile` support Range requests (video seeking) |
+| Async | `tokio` (full) | |
+| DB | `sqlx` (`sqlite`, `runtime-tokio`, `macros`, `migrate`, `json`, `chrono`) | Alternative: `rusqlite` + `deadpool-sqlite` if extension registration with sqlx is a problem. Record the choice in §14 |
+| Vector search | `sqlite-vec` (Rust crate, statically compiled) | Register via `libsqlite3_sys::sqlite3_auto_extension(sqlite3_vec_init)` before opening the pool. **Removes all vec0 `.so/.dll/.dylib` loading code** |
+| ONNX | `ort` (pyke, 2.x) | Features: `download-binaries` (CPU builds), `load-dynamic` (GPU builds), `cuda`, `tensorrt`, `directml`, `coreml`, `rocm` |
+| Tensors | `ndarray`, `ndarray-npy`, `memmap2` | |
+| Linear algebra | `faer` (SVD/PCA) or `nalgebra` (Umeyama 2×2 SVD); `linfa-reduction` optional | |
+| Tokenizer | `tokenizers` (HF, Rust) | Same library the Python package wraps, so parity is exact |
+| Images | `image`, `fast_image_resize`, `imageproc` | `fast_image_resize` is designed to match Pillow's convolution filters |
+| HEIF | `libheif-rs` | Needs system `libheif` (Docker: `libheif1`; desktop: bundle it) |
+| RAW | `rawler` | Only **embedded preview extraction** is needed (see `app/raw.py`) |
+| EXIF | `kamadak-exif` (read), `little_exif` (write GPS) | Check `little_exif` write support per format; fall back to XMP sidecar |
+| XMP | `quick-xml` | Port `app/xmp.py` 1:1 |
+| DCT | `rustdct` | phash |
+| Geocoding | `reverse_geocoder` (GeoNames cities1000 + k-d tree) | Same dataset as the Python `reverse_geocoder` (*verify* output on fixtures) |
+| Config | `serde`, `serde_yaml` (or `serde_yml`), `serde_json`, `validator` optional | |
+| Scheduling | `tokio::time::interval` (enough for the auto-scan job), `tokio-cron-scheduler` optional | |
+| Logging | `tracing`, `tracing-subscriber`, `tracing-appender` | Same log path as now (memory `smol-environment-facts`) |
+| Errors | `thiserror` (libs), `anyhow` (bins) | |
+| HTTP client | `reqwest` (`rustls`) | Model downloads, GitHub release check |
+| Hashing | `sha2` | RAM++ file verification |
+| Frontend | `dioxus` (`web`, `router`), `dioxus-free-icons` or SVG icons, `web-sys`, `wasm-bindgen`, `gloo-net` or `reqwest` (wasm) | Pin one Dioxus version for the whole port |
+| Desktop | `tao` + `wry` (or `dioxus-desktop` webview) | Point the webview at `http://127.0.0.1:<port>`. Folder picker via `rfd` |
+| Testing | `insta` (snapshot), `approx`, `proptest` optional, `assert_cmd` | |
+
+---
+
+## 5. AI / ML components: detailed specifications
+
+**Summary:** every inference model is already ONNX, so **no model needs replacing**. What has to be rebuilt is the pre- and post-processing code around the models (InsightFace glue, HDBSCAN extras, imagehash).
+
+### 5.0 Model inventory and status
+
+| ID | Model | Files | Python source | Rust status | Parity |
+|---|---|---|---|---|---|
+| M1 | OpenCLIP ViT-B-32 (`immich-app/ViT-B-32__laion2b-s34b-b79k`) | `visual/model.onnx`, `textual/model.onnx`, `config.json`, `visual/preprocess_cfg.json`, `textual/tokenizer.json`, `textual/tokenizer_config.json` | `app/clip_onnx.py` | ⬜ | ⬜ |
+| M2 | OpenCLIP ViT-L-14 (`immich-app/ViT-L-14__laion2b-s32b-b82k`) | same | same | ⬜ | ⬜ |
+| M3 | XLM-R Base ViT-B-32 (`immich-app/XLM-Roberta-Base-ViT-B-32__laion5b_s13b_b90k`), **default** | same | same | ⬜ | ⬜ |
+| M4 | XLM-R Large ViT-H-14 (`immich-app/XLM-Roberta-Large-ViT-H-14__frozen_laion5b_s13b_b90k`) | same + **external weight files** (>2 GB) | same | ⬜ | ⬜ |
+| M5 | SCRFD-10G detector (buffalo_l `det_10g.onnx`) | InsightFace pack zip | `app/processors/faces.py` + insightface pkg | ⬜ | ⬜ |
+| M6 | SCRFD-500M detector (buffalo_s `det_500m.onnx`) | InsightFace pack zip | same | ⬜ | ⬜ |
+| M7 | ArcFace R50 WebFace600K (buffalo_l `w600k_r50.onnx`) | InsightFace pack zip | same | ⬜ | ⬜ |
+| M8 | RAM++ Swin-L 384 (`AX1Y2JP/recognize-anything-plus-model-ONNX@aa4ee9c6…`, `onnx/vision_model_fp16.onnx`) | + `tag_embeddings.npy`, `ram_tag_list.txt`, `ram_tag_list_threshold.txt`, `LICENSE` (SHA-256 pinned in `app/ram_models.py`) | `app/ram_onnx.py`, `app/ram_models.py` | ⬜ | ⬜ |
+| A1 | HDBSCAN + PCA(64) | algorithm | `app/tasks/clustering_algorithms.py` | ⬜ | ⬜ |
+| A2 | Chinese Whispers (k-NN graph) | algorithm | same | ⬜ | ⬜ |
+| A3 | Person prototypes + matching | algorithm | `clustering_algorithms.py::compute_person_prototypes`, `face_matching.py` | ⬜ | ⬜ |
+| A4 | pHash (image + video majority) | algorithm | `app/phash.py` | ⬜ | ⬜ |
+| A5 | Blur score (CLAHE + Laplacian variance) | algorithm | `app/processors/blur.py` | ⬜ | ⬜ |
+| A6 | Scene cut detection (keyframe histogram correlation) | algorithm | `app/frames.py` | ⬜ | ⬜ |
+| A7 | Reverse geocoding | dataset | `app/tasks/organize.py::run_geocode_places` | ⬜ | ⬜ |
+| A8 | Tag scoring, threshold fitting, hybrid RAM | algorithm | `app/tagging.py`, `tagging_service.py`, `tagging_features.py`, `tagging_presets.py` | ⬜ | ⬜ |
+
+**License note (unchanged by the port):** the InsightFace buffalo_l/buffalo_s weights are licensed for non-commercial research only. Swapping the recognition model would break C4, so treat any change as a separate product decision.
+
+### 5.1 ONNX session factory (`omoide-ml::session`)
+Port `app/accelerators.py::resolve_onnx_providers` / `create_onnx_session`:
+- If `prefer_gpu`, try execution providers in this order: CUDA → ROCm → TensorRT → MIGraphX → DirectML → CoreML, then CPU. Only add an EP when it's compiled in and available.
+- DirectML: `with_memory_pattern(false)` and `with_parallel_execution(false)` (sequential).
+- If GPU session creation fails, log a warning and **fall back to a CPU session** (same as Python).
+- Log `"Loaded <parent>/<file> with providers [...]"`.
+- **Always load from a file path** (`commit_from_file`). Models above 2 GB (M4) keep their weights in external files next to `model.onnx`, which ONNX Runtime resolves relative to the model path.
+- `ort` (load-dynamic builds) and CUDA: make sure `libonnxruntime*.so` and the CUDA/cuDNN libraries can be found (Docker GPU image §11.2).
+- Expose `fn input_meta(&self) -> (name, shape, elem_type)` so callers can handle fixed batch size 1 and int32/int64 token inputs (see 5.2).
+
+### 5.2 CLIP (M1–M4), `omoide-ml::clip`
+Port `ClipEncoder` exactly:
+
+**Model download** (`ensure_model_files`):
+- Target directory: `<models_dir>/clip/<hf_repo.split('/')[-1]>`. If `.complete` exists there, skip everything.
+- List the files via `GET https://huggingface.co/api/models/<repo>` → `siblings[].rfilename`. Keep paths whose first segment is `visual` or `textual` and that contain **none** of the segments `rknpu`, `armnn`, `fp16`. Add the `REQUIRED_FILES` (§5.0 M1).
+- Download the missing files from `https://huggingface.co/<repo>/resolve/main/<path>` with 8 in parallel, writing `*.part` and then renaming. Touch `.complete` at the end.
+
+**Config:**
+- `embed_dim` from `config.json` → embedding size (ViT-B-32: 512; ViT-L-14: 768; XLM-R-Base-B-32: 512; XLM-R-Large-H-14: 1024, *verify against config.json*).
+- `visual/preprocess_cfg.json`: `size[0]`, `interpolation` (`bicubic`|`bilinear`|`nearest`, default bicubic), `mean[3]`, `std[3]`.
+- `text_cfg.context_length` (default 77). `is_hf_text = "hf_tokenizer_name" in text_cfg` (true for XLM-R models).
+
+**Image preprocessing** (must match Pillow):
+1. Convert to RGB (the input arrives already decoded and EXIF-oriented by the caller, same as Python).
+2. Resize so the **shortest side** = `size`: if `w <= h` → `(size, int(size*h/w))`, else `(int(size*w/h), size)`. `int()` truncates.
+3. Resample with Pillow BICUBIC **with antialias** (Pillow widens the filter support when downscaling). Use `fast_image_resize` `ResizeAlg::Convolution(FilterType::CatmullRom)`, which is Pillow's bicubic with a = -0.5. **Parity test required.**
+4. Center crop: `left = round((new_w - size)/2)`, `top = round((new_h - size)/2)`. Python `round` rounds half to even, so use `f64::round_ties_even`.
+5. Convert to CHW float32, `/255`, then `(x - mean)/std`.
+
+**Text preprocessing:**
+1. `html.unescape` twice (`html-escape::decode_html_entities`, called twice), then collapse whitespace: `" ".join(text.split())`.
+2. If **not** `is_hf_text`, lowercase.
+3. `Tokenizer::from_file(textual/tokenizer.json)`, truncation `max_length=context_length`, padding to fixed length `context_length` with `pad_id` = `token_to_id(tokenizer_config.pad_token)` if `is_hf_text` and `pad_token` is a string, else `0`. The pad token string is `pad_token` or `""`.
+4. Token IDs as `int32`; cast to `int64` if the model input type is `tensor(int64)`.
+
+**Inference:** if the model input's batch dimension is fixed at 1 and the batch is larger than 1, run the items one at a time and concatenate. Output → L2-normalize each row (`max(norm, 1e-12)`).
+
+**API:** `encode_pixels(&Array4<f32>)`, `encode_images(&[DynamicImage])`, `encode_texts(&[&str])`, `preprocess(&DynamicImage) -> Array3<f32>`. Keep one global encoder behind `RwLock<Option<Arc<ClipEncoder>>>`, with a `reset()` that runs when the configured model changes (`config/__init__.py` calls `reset_clip_encoder`). Prewarm it in the background at startup (`main.py::_prewarm_clip`).
+
+**Embedding extractor processor** (`processors/embedding_extractor.py`, order 10): batch with `processors.embedding_batch_size` (16). Images write `media_embeddings(media_id, embedding)`; videos write per-scene `scene_embeddings(scene_id, media_id, embedding)`. Set `Media.embeddings_created = true`.
+
+### 5.3 Faces (M5–M7), `omoide-ml::faces`
+This replaces the `insightface` Python package. Reference the insightface sources `model_zoo/scrfd.py`, `model_zoo/arcface_onnx.py`, `utils/face_align.py`, and `app/face_analysis.py`, and keep Omoide's own logic from `app/processors/faces.py`.
+
+**Model download:** InsightFace keeps model packs at `<models_dir>/models/<pack>/` (*verify* the exact root: `FaceAnalysis(root=models_dir)` → `<root>/models/<name>`). It downloads `buffalo_l.zip` / `buffalo_s.zip` from the InsightFace GitHub releases (`https://github.com/deepinsight/insightface/releases/download/v0.7/<pack>.zip`, *verify the URL in insightface `utils/storage.py`*) and extracts it. Only `det_10g.onnx` and `w600k_r50.onnx` (buffalo_l) and `det_500m.onnx` (buffalo_s) are used. The landmark and genderage models are not loaded (`allowed_modules=["detection","recognition"]`).
+
+**Frame input:** Omoide hands over RGB frames, already downscaled to `PROCESSING_MAX_DIM = 1280` (`app/frames.py`), and converts them to **BGR** before calling InsightFace. InsightFace's `blobFromImage(swapRB=True)` swaps back to RGB, so the net tensor input is **RGB**. In Rust, feed RGB directly and skip both swaps.
+
+**SCRFD detection** (`det_size=(640,640)`, `det_thresh = face_recognition_min_confidence` (0.5), `nms_thresh = 0.4`):
+1. `im_ratio = h/w`, `model_ratio = 640/640 = 1`. If `im_ratio > 1`: `new_h = 640, new_w = int(640/im_ratio)`; else `new_w = 640, new_h = int(640*im_ratio)`. `det_scale = new_h / h`.
+2. Resize with `cv2.resize` default **INTER_LINEAR** (no antialias) to `(new_w, new_h)`, then paste top-left into a zero 640×640×3 canvas.
+3. Blob: `(pixel - 127.5) / 128.0`, NCHW, RGB.
+4. Outputs (`fmc = 3`, strides `[8, 16, 32]`, `num_anchors = 2`, `use_kps = true`): `net_outs[idx]` = scores, `net_outs[idx+3]` = bbox distances (×stride), `net_outs[idx+6]` = kps distances (×stride). **Map outputs by order, as the Python does**, and assert there are 9 outputs.
+5. Anchor centres per stride: `H = 640/stride`, `W = 640/stride`. Grid of `(x*stride, y*stride)` in row-major order over (y, x), each repeated `num_anchors` times **consecutively** (`np.stack([anchor_centers]*2, axis=1).reshape(-1,2)`).
+6. Keep entries with `score >= det_thresh`. `distance2bbox`: `x1 = cx - d0, y1 = cy - d1, x2 = cx + d2, y2 = cy + d3`. kps: `(cx + d[2i], cy + d[2i+1])` for i in 0..5.
+7. Concatenate across strides, divide boxes and kps by `det_scale`, sort by score descending, then NMS with **+1 pixel area convention**: `area = (x2-x1+1)*(y2-y1+1)`, `w = max(0, xx2-xx1+1)`; drop where `IoU > 0.4`. `max_num = 0`, so there's no top-k cut.
+8. Output per face: `bbox[4]` (float), `kps[5][2]`, `det_score`.
+
+**Alignment (`norm_crop`, image_size 112):**
+- ArcFace template (112×112):
+  ```
+  [[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366],
+   [41.5493, 92.3655], [70.7299, 92.2041]]
+  ```
+  For image_size 112 the ratio is 1.0 and diff_x is 0.
+- Estimate the similarity transform (scale + rotation + translation) from kps to the template with **Umeyama**, as skimage `SimilarityTransform.estimate` does. Take the 2×3 matrix.
+- Warp with `cv2.warpAffine(img, M, (112,112), borderValue=0)`: **bilinear**, constant 0 border. Implement in Rust: invert M and sample each destination pixel with bilinear interpolation (OpenCV's fixed-point rounding will cause tiny differences, which is fine for the cosine ≥ 0.995 target).
+
+**ArcFace recognition (`w600k_r50`):**
+- `input_mean`/`input_std`: insightface's `ArcFaceONNX` checks whether the graph begins with `Sub`/`Mul` nodes. If it does, mean = 0 and std = 1, otherwise mean = std = 127.5. **Replicate that check** by inspecting the first nodes (`ort` exposes metadata only, so either parse the ONNX graph with the `onnx-protobuf`/`prost` model proto, or hard-code the value per known model SHA and verify it in the parity test). For w600k_r50 the expected value is 127.5/127.5. *Verify.*
+- Blob: `(pixel - mean)/std`, RGB, NCHW, 1×3×112×112. Output: 512-d, **not normalized**.
+- **Flip test-time augmentation (Omoide-specific):** `embedding = feat(aligned) + feat(horizontally flipped aligned)`. Run **one face per call**, because some exports fail on batches under DirectML.
+- Then L2-normalize before storing (`faces.py` normalizes `f.embedding`).
+
+**Omoide logic around detection** (`FaceProcessor`, order 20):
+- `_analyze(rgb)`: detect, then embed with flip-TTA.
+- **Padded retry:** when no faces are found, or any face covers more than `PADDED_RETRY_AREA_FRACTION = 0.3` of the frame, pad by `PADDED_RETRY_PAD_PCT = 0.3` on each side with constant `(114,114,114)`, re-detect, shift boxes and kps back by `(pad_x, pad_y)`, and merge with `_merge_faces` (add faces whose IoU with every existing face is ≤ 0.45; this IoU has no +1).
+- `_estimate_frontality(kps)`: project the nose onto the eye line, `t = ((nose-le)·(re-le))/|re-le|²`, frontality = `clip(1 - 2|t-0.5|, 0, 1)`. `denom <= 1e-6` → 0.0.
+- `_parse_faces`: skip `det_score < min_confidence`. Crop with 20% margin (`_crop_with_margin`, clamped). Skip when `crop_w*crop_h < face_recognition_min_face_pixels`. Optional sharpness filter: Laplacian variance (`CV_64F`, no CLAHE) on the grayscale crop `< face_sharpness_min_variance` → skip.
+- Face thumbnail: PIL `thumbnail((320, -1), LANCZOS)`, saved as JPEG at `get_thumb_folder(...) / f"{stem}_ins_{i}_{ts}.jpg"` (copy the quality setting from `faces.py`).
+- Stored `Face.bbox` is `[x, y, w, h]` (ints). Also store `det_score`, `frontality`, and `timestamp` (seconds, video only).
+- Videos: at most `face_detection_max_video_frames` (15) frames, sampled evenly across scenes.
+- Re-runs: dedupe against existing faces where IoU > `rerun_face_iou_dedupe_threshold` (0.70). `reset_for_media` deletes orphan faces (`person_id IS NULL`), their `face_embeddings` rows, and their thumbnails, then reselects profile faces (`persons.py::auto_select_profile_face`).
+- Detector choice: `face_detection_model` = `buffalo_l` (det_10g) or `buffalo_s` (det_500m). **Recognition is always buffalo_l's w600k_r50.**
+- Keep the model loaded between runs (`unload()` does nothing).
+
+### 5.4 RAM++ (M8), `omoide-ml::ram`
+- **Download and verify** (`app/ram_models.py`): repo `AX1Y2JP/recognize-anything-plus-model-ONNX`, revision `aa4ee9c6e449e9dd8b20580a938d24b38dd5fcfb`. Files, sizes, and SHA-256 hashes are in `REQUIRED_FILES`; copy them exactly. URL `https://huggingface.co/<repo>/resolve/<rev>/<file>`, 60 s timeout. Directory `<models_dir>/ram/recognize-anything-plus-model-ONNX`. A marker JSON `{"revision", "files"}` is written atomically. Background preparation with a status endpoint (`GET /api/config/ram-model` → `ram_model_status`: `ready`/`downloading`/`missing`/`error`, *copy the exact shape*). `tagging.ram_model_path` can override the location.
+- **Load:** tags = lines of `ram_tag_list.txt`, lowercased with `casefold`. Thresholds = `ram_tag_list_threshold.txt` (float32 per line). Embeddings = `tag_embeddings.npy` **memory-mapped** (read the npy header and `memmap2` the data; `ndarray-npy` can parse the header). If 2-D and `len % n_tags == 0`, reshape to `(n_tags, k, d)`. Assert the three counts agree.
+- `label_input_rank` = rank of the `label_embed` input. If it's 2, flatten the selected embeddings to `(-1, d)`.
+- **Predict:** RGB → resize to 384×384 with Pillow **BILINEAR** (with antialias; use `fast_image_resize` `FilterType::Bilinear`) → `/255` CHW `[1,3,384,384]`, **no mean/std normalization**. Inputs `pixel_values`, `label_embed`; output `tag_scores[0]`. Assert the length matches and every value is finite.
+- `signature = f"ram++:{file_name}:{file_size}"`. It's stored in `TaggingFeature.ram_model`, so keep the format.
+
+### 5.5 Tagging (A8), `omoide-ml::tagging` + `omoide-tasks::auto_tagging`
+Port `app/tagging.py`, `tagging_service.py`, `tagging_features.py`, and `tagging_presets.py` (threshold presets, 65 lines: copy them as Rust `phf` maps or static arrays).
+- `TAG_DESCRIPTIONS` table: copy verbatim. `tag_descriptions(tag, overrides)`: a custom override (cleaned by `sanitize_custom_tag_list`) wins; else the table entry; else split on `\s+/\s+`.
+- `build_tag_vector_map`: for each description, three prompts: `d`, `"a photo of {d}"`, `"a photograph showing {d}"`. Encode, take the mean per tag, L2-normalize.
+- `aggregate_tag_scores`: `max over views/scenes of (tag_matrix @ vectors.T)`. With no vectors, every score is -1.
+- `fit_tag_threshold(scores, labels, default, target_precision=0.9, min_examples=4)`: copy exactly. Candidates are `values[0]-1e-5` plus the midpoints of the sorted unique values. Choose the highest `(recall, precision)` with precision ≥ target, using strict `>` for predictions.
+- `TagDetector`: signature `"{recipe}:prompts-v2"` where `recipe = f"{model_name}:views-v1:{photo_views}"`. Threshold precedence: default `similarity_threshold` → preset (unless the user has custom descriptions) → `calibrated_thresholds[signature]` → learned from feedback (`learn_from_feedback`).
+- `make_tag_views(image, mode)`: `center` gives the image only. `full`, or an aspect ratio < 1.05, gives the image padded to 448 with `ImageOps.pad` (BICUBIC; pad colour = the 1×1 resize of the image). `multi` gives `[full, image]`, plus left/top and right/bottom square crops when the aspect ratio is ≥ 1.25.
+- Hybrid backend (`tagging.backend == "hybrid"`): RAM scores for **images only** (`media.duration is None`), cached in `TaggingFeature.ram_scores` (JSON) under `ram_model == signature`. Per-tag aliases map onto the RAM label set. The RAM threshold comes from `RAM_THRESHOLDS[signature]`, then calibrated thresholds, then learned thresholds.
+- `TaggingFeature` rows store the tag-view vectors (`vectors` blob, `dimension`, `recipe`, `source_mtime_ns`, `source_size`), separate from the search embedding.
+- `apply_tag_predictions`: writes `MediaTagLink(auto_score, auto_source)` and respects `MediaTagFeedback`, where explicit rejections are never re-added. *Read `tagging_service.py::apply_tag_predictions` fully when implementing.*
+- The existing Python tests `tests/test_tagging.py` and `tests/test_tag_detection.py` must be ported as Rust unit tests with the same assertions.
+
+### 5.6 Clustering (A1–A3), `omoide-ml::cluster`
+Reference: `app/tasks/clustering_algorithms.py`, `person_clustering.py`, `face_matching.py`, `person_merging.py`, and the config presets in `config/schema.py` (`FaceClusteringPreset`; the preset dict values at around lines 440–520 override the field defaults, so copy the presets verbatim).
+
+**HDBSCAN path (`_cluster_embeddings_hdbscan`):**
+1. L2-normalize the rows (a zero norm becomes 1).
+2. PCA to `n_components = min(64, n, d)`. Skip it if `d <= n_components`. Use sklearn semantics: centre the data, SVD, project onto the top components. `random_state=42` only affects randomized SVD; sklearn's default `svd_solver='auto'` picks *randomized* for large inputs. Exact SVD via `faer` gives the same subspace up to sign, and HDBSCAN on euclidean distances is invariant to sign flips, so this is fine.
+3. Parameters: `min_cluster_size = clip(hdbscan_min_cluster_size, max(2, person_min_face_count), n)`, `min_samples = clip(hdbscan_min_samples, 1, n)`, then `min_samples = min(min_samples, min_cluster_size)`.
+4. Up to 3 attempts. Each one runs HDBSCAN (euclidean, `cluster_selection_method` = `eom`|`leaf`, `cluster_selection_epsilon`), demotes members with `probability < hdbscan_min_membership_probability` to noise, and scores with **DBCV (`relative_validity_`)**. The fallback score is `mean(prob[non-noise]) - noise_ratio`, or -1. Keep the best-scoring attempt. Relax (halve both parameters, minimum 2/1) when `cluster_count == 0`, or `(cluster_count <= 1 and noise > 0.85 and n >= 3*min_faces)`, or `noise >= 0.95`, and only while `min_cluster_size > min_faces_required`.
+
+**HDBSCAN implementation (our own module, ~600–800 lines; follow the `hdbscan` Python library's semantics, not sklearn's):**
+- Core distances = distance to the `min_samples`-th nearest neighbour. **Check whether the point itself counts**: in the hdbscan library, `min_samples` includes the point itself (k = min_samples, self at index 0). Verify against fixtures.
+- Mutual reachability = `max(core_a, core_b, d(a,b))`.
+- MST: Prim's on the dense mutual-reachability graph, O(n²) in memory-light form. With `cluster_batch_size = 15000` and dimension 64 this costs about 225M distance evaluations per batch. Parallelize with rayon; a Borůvka k-d tree is optional later.
+- Single-linkage tree → condensed tree (`min_cluster_size`) → stability (λ = 1/distance) → selection: **EOM** with `cluster_selection_epsilon` (merge clusters whose λ-birth is below 1/ε, as in the `hdbscan` library's `epsilon_search`), or **leaf**. `allow_single_cluster = false` (library default).
+- Labels (noise = -1). **Probabilities:** per point `min(λ_point, λ_max_cluster) / λ_max_cluster` (hdbscan `get_probabilities`).
+- **relative_validity_:** the hdbscan library's fast DBCV approximation, built from the MST (`gen_min_span_tree=True`), using per-cluster density sparseness and separation. Port `hdbscan/hdbscan_.py::HDBSCAN.relative_validity_` exactly.
+- Reference crates `hdbscan` (tom-whitehead) and `petal-clustering` are useful for structure, but neither provides probabilities and DBCV with these semantics.
+
+**Chinese Whispers path (`_cluster_embeddings_chinese_whispers`):** brute-force cosine k-NN (`cw_k_neighbors`, 10), edges where similarity ≥ `cw_threshold`, `cw_iterations` label propagation rounds, then trim members below `cw_min_member_similarity` to the centroid. **Check the Python node visiting order and RNG use**; seed it deterministically and document the choice. Use plain adjacency lists (no networkx/petgraph needed).
+
+**`_trim_clusters_by_centroid_similarity`**, **`group_faces_by_cluster`**, **`run_clustering`** (dispatch on algorithm/preset): port 1:1.
+
+**Seeds:** only faces with `det_score >= cluster_seed_min_det_score` (0.55) and `frontality >= cluster_seed_min_frontality` (0.25) seed clusters. The other faces are matched afterwards (*verify in `person_clustering.py`*).
+
+**Prototypes (`compute_person_prototypes`, k = `person_matching_max_prototypes`, 3):** normalized centroid, then farthest-point seeding (pick the vector with the lowest maximum similarity to the existing centres), then 4 rounds of spherical k-means (argmax assignment, mean, normalize). Copy exactly.
+
+**Matching (`_match_unassigned_to_existing`):** pool video tracks (`_pool_video_tracks`), score faces in chunks of 512 against the person prototype matrix, best person by max prototype cosine. Accept when `best ≥ existing_person_cosine_threshold` (0.62; when it's ≤ 0 or > 1, fall back to `person_merge_percent_similarity/100`) **and** `best - second_best ≥ existing_person_min_cosine_margin` (0.05). Check for cancellation every `matching_cancel_check_every` chunks.
+
+**Merging (`person_merging.py`)**, **relationships (`relationships.py`: co-appearance counts into `person_relationship`)**, and **`persons.py`** (profile face auto-select, appearance counts, `PersonMediaLink` maintenance): port 1:1.
+
+**Distances in vec0:** `face_embeddings` and `person_embeddings` use L2 distance on normalized vectors. `vectors.distance_to_similarity(d) = clamp((1 - d²/2)*100, 0, 100)` rounded to 2 decimals. `person_cluster_max_l2_radius` (1.04) is in L2 space.
+
+### 5.7 pHash (A4), `omoide-ml::phash`
+**Image (must be bit-identical, C5):** `imagehash.phash(img, hash_size=8, highfreq_factor=4)`:
+1. `img.convert("L")`. Pillow's luma uses ITU-R 601-2 in **integer** arithmetic: `L = (R*19595 + G*38470 + B*7471 + 0x8000) >> 16`. Implement it exactly. Palette/alpha images go through Pillow's convert rules: RGBA drops alpha (no compositing). *Verify on fixtures with PNG alpha.*
+2. Resize to 32×32 with Pillow **LANCZOS** (antialias, support 3), using `fast_image_resize` Lanczos3 on a single `U8` channel. Watch the rounding/clamping to u8.
+3. `scipy.fftpack.dct(dct(pixels, axis=0), axis=1)`: unnormalized DCT-II on float64. `rustdct` DCT2 differs by a constant scale, which doesn't change a median comparison.
+4. `low = dct[:8,:8]`, `med = median(low)` (numpy median of 64 values = mean of the two middle values), `bits = low > med`.
+5. String: imagehash `_binary_array_to_hex`: flatten row-major, read as a binary number, print as **16-char zero-padded lowercase hex**.
+- Input: `open_image(path)` (`app/raw.py`): RAW files use their embedded preview, everything else is opened as-is with **no EXIF transpose**. HEIF goes through the pillow-heif opener.
+
+**Video (`_generate_video_perceptual_hash`):** 8 samples at `linspace(0, max(duration - 1/max(fps,1), 0), n, endpoint=False)`. Python seeks with `cv2.VideoCapture` (`CAP_PROP_POS_MSEC`). In Rust, use `ffmpeg -ss <t> -i <file> -frames:v 1 -f rawvideo -pix_fmt rgb24`. The seek semantics differ, so **video hashes may differ slightly**. Accept Hamming distance ≤ 2 and document it in §14. Combine with a per-bit majority vote (`mean >= 0.5`).
+
+**Duplicate grouping** (`app/processors/duplicates.py`): Hamming threshold (default 4), union-find groups, `DuplicateIgnore` pairs, master selection by `duplicate_auto_keep_rule` (BIGGEST/SMALLEST/HIGHEST_RES/LOWEST_RES/NEWEST/OLDEST, ties broken by id), `duplicate_auto_handling` (KEEP/REMOVE/BLACKLIST/DELETE; DELETE respects read-only media directories). Port 1:1.
+
+### 5.8 Blur score (A5), `omoide-ml::blur`
+`_laplacian_score(arr)` (processor order 5):
+1. If `max(h,w) > 512`: resize to `(int(w*s), int(h*s))` with **INTER_AREA** (box averaging for downscaling; implement or use `fast_image_resize` `ResizeAlg::Convolution(Box)` and check parity).
+2. RGB → gray (OpenCV `COLOR_RGB2GRAY`: `0.299R + 0.587G + 0.114B`, fixed-point rounding, **not** the same as Pillow's L).
+3. **CLAHE** with `clipLimit = 2.0`, `tileGridSize = (8,8)`, implemented as OpenCV does: per-tile 256-bin histogram, clip limit `= max(1, clipLimit * tileArea / 256)`, redistribute the excess evenly (with the residual step), build the CDF LUT scaled `255/tileArea`, and **bilinear interpolation between tile LUTs**. When the image size isn't divisible by 8, OpenCV pads with BORDER_REFLECT_101. Copy that.
+4. Laplacian `CV_32F`, ksize 1 → kernel `[[0,1,0],[1,-4,1],[0,1,0]]`, border `BORDER_REFLECT_101`. Return the population **variance** of all pixels.
+- Stored in `Media.laplacian_score`; the Blurry review page thresholds on it. Tolerance: relative difference ≤ 1%.
+
+### 5.9 Scene detection (A6), `omoide-media::scenes`
+Port `app/frames.py`:
+- `_SCENE_MIN_LEN_FRAMES = 500`, `_SCENE_MIN_USEFUL_SCENES = 3`, `_SCENE_HIST_MIN_CORRELATION = 0.8`, `_KEYFRAME_SAMPLE_SIZE = (160, 90)`.
+- Frame count and fps: Python uses `cv2.VideoCapture` properties. Rust uses `ffprobe -show_streams`: `nb_frames` (fall back to `duration * avg_frame_rate`) and `avg_frame_rate`/`r_frame_rate`. If total frames < 3 × 500, return no scenes.
+- **Keyframe pass:** `ffmpeg -hide_banner -nostats -loglevel info -skip_frame nokey -discard nokey -an -sn -dn -i <f> -vf scale=160:90,showinfo -fps_mode passthrough -pix_fmt gray -f rawvideo -`. Read 14,400-byte frames from stdout and send stderr to a temp file. Parse `pts_time:\s*(-?[\d.]+)` from stderr. Kill after `120 + duration` seconds. Unusable when the exit code ≠ 0 or the frame count ≠ the timestamp count. Too sparse when there are fewer than 2 timestamps or `median(diff(ts)) > (500/fps)/2`. In both cases fall back.
+- Histogram: 256 bins of luma, **L2-normalized** (`cv2.normalize` default `NORM_L2`, alpha 1). Correlation = OpenCV `HISTCMP_CORREL` (Pearson correlation of the two histograms).
+- Cut when `corr <= 0.8` and `t - last_cut >= 500/fps`. Scenes are `[0, cut1, …, max(duration, ts[-1])]`.
+- **Full-decode fallback** (PySceneDetect `HistogramDetector(threshold=0.2, min_scene_len=500)` with `frame_skip = video.scene_detection_frame_skip`): implement the same histogram rule over every `(frame_skip+1)`-th decoded frame, piped from ffmpeg (`-vf select` or decode all and drop). *PySceneDetect's HistogramDetector works on the YUV Y channel with 256 bins and `threshold` maps to correlation `1 - threshold`. Verify against the library source.*
+- `split_video`: if `auto_scene_detection` is on and there are ≥ 3 scenes (after `_limit_scene_results` against `max_frames_per_video` = 30), take frames by scene, else by evenly sampled frames (`_split_by_frames`). Scene thumbnails go into `Scene.thumbnail_path`. Port `_split_by_scenes`, `_split_by_frames`, `_limit_scene_results`, `load_photo_scene`, and `PhotoScene` 1:1.
+
+### 5.10 Reverse geocoding (A7)
+`run_geocode_places`: batch `(lat, lon)` → `rg.search(coords, mode=1)` → `ExifData.city` (`name`) and `country` (`cc` → country name? *verify the mapping in organize.py*). Rust `reverse_geocoder` crate: compare city names and country codes on a fixture of at least 500 coordinates. Expected agreement 100% when the dataset versions match; otherwise document the difference.
+
+### 5.11 Events (non-ML, but algorithmic)
+`run_build_events`: sort media by taken date (`ExifData.timestamp`, falling back to `created_at`; *verify*), start a new event when the gap exceeds `event_gap_hours` (6.0), drop events with fewer than `event_min_media` (3) items, and preserve custom titles when `preserve_renamed_on_rebuild`. The title comes from the most common city and country (`_event_title`).
+
+---
+
+## 6. Database (`omoide-db`)
+
+### 6.1 Tables (from `app/models.py`; table names are SQLModel defaults, i.e. lowercase class names, except `person_relationship`)
+| Table | Columns (type, constraints) |
+|---|---|
+| `timelineevent` | id PK, title idx, description?, event_date DATE, recurrence?, person_id FK→person idx |
+| `mediataglink` | (media_id FK, tag_id FK idx) PK, auto_score REAL?, auto_source TEXT? |
+| `mediatagfeedback` | (media_id, tag_id idx) PK, accepted BOOL, updated_at DATETIME |
+| `taggingfeature` | media_id PK FK, recipe, source_mtime_ns INT, source_size INT, dimension INT, vectors BLOB, ram_model?, ram_scores JSON? |
+| `personmedialink` | (person_id, media_id idx) PK, created_at |
+| `blacklist` | id PK, path UNIQUE idx |
+| `persontaglink` | (person_id, tag_id idx) PK |
+| `tag` | id PK, name UNIQUE idx |
+| `face` | id PK, media_id FK idx, person_id FK? idx, thumbnail_path?, bbox JSON `[x,y,w,h]`, timestamp REAL?, det_score REAL?, frontality REAL? |
+| `media` | id PK, path UNIQUE, filename idx, thumbnail_path?, size INT, duration REAL?, width?, height?, views idx, inserted_at idx, created_at idx, faces_extracted idx, embeddings_created idx, ran_auto_tagging, extracted_scenes, missing_since? idx, missing_confirmed idx, processing_error?, is_favorite, rating?, label?, title?, description?, xmp_state JSON?, derived_from_id? idx, phash? idx, laplacian_score? idx |
+| `scene` | id PK, media_id FK idx, start_time, end_time, thumbnail_path?, description? |
+| `person` | id PK, name?, age?, gender?, views idx, is_favorite, profile_face_id FK→face? idx, appearance_count idx |
+| `processingtask` | id TEXT (uuid4) PK, task_type, status ENUM(pending,running,cancelled,completed,failed) idx, total, processed, created_at, started_at?, finished_at? |
+| `exifdata` | id PK, media_id FK idx, make idx, model idx, timestamp idx, iso idx, exposure_time, aperture, focal_length REAL, lat idx, lon idx, location_set_manually, extracted, city idx, country idx |
+| `duplicategroup` | id PK, created_at |
+| `duplicateignore` | (media_id_a, media_id_b idx) PK, created_at |
+| `duplicatemedia` | (group_id, media_id idx) PK |
+| `person_relationship` | (person_a_id, person_b_id idx) PK, coappearance_count idx, last_media_id FK?, updated_at |
+| `album` | id PK, name idx, description?, created_at, cover_media_id FK? |
+| `albummedialink` | (album_id, media_id idx) PK, created_at |
+| `event` | id PK, title?, title_is_custom, start_at idx, end_at idx, media_count, cover_media_id FK? |
+| `eventmedialink` | (event_id, media_id idx) PK |
+| `alembic_version` | version_num |
+
+Extra indexes come from migrations `a3b4c5d6e7f8_add_face_media_id_index` and `c5d6e7f8a9b0_add_link_table_reverse_indexes`. **The authoritative DDL is generated** (P0-4): `docs/rust-port/schema/baseline.sql` (65 objects: tables + indexes, no vec0, no `alembic_version`) and `alembic_head_full.sql` (90 objects incl. vec0 virtual and shadow tables). Regenerate with `scripts/rust_port/dump_baseline_schema.py` whenever a Python migration is added before cutover.
+
+**Schema drift in real DBs (found in P0-4):** a copy of the default profile DB (`alembic_version = c5d6e7f8a9b0`, two revisions behind) differs from fresh head as expected for the missing migrations (no `mediatagfeedback`/`taggingfeature`, missing columns). It **also** has `person_relationship` with **no column DEFAULTs and no `ON DELETE CASCADE`**, while a migrated head DB has `DEFAULT '0'`, `DEFAULT CURRENT_TIMESTAMP` and cascades. So older tables were created by `SQLModel.metadata.create_all`, not by migrations. A copy of the Full profile DB (at head) matched fresh head with 0 differences. **Rules for the Rust code:** (1) always write every column explicitly, never rely on SQL `DEFAULT`s; (2) never rely on `ON DELETE CASCADE`: delete dependent rows explicitly, as the Python code does; (3) validate the schema at startup by column presence (`PRAGMA table_info`), not by comparing DDL text.
+
+**Value encodings (SQLAlchemy defaults; match them exactly):** DATETIME as ISO text `YYYY-MM-DD HH:MM:SS.ffffff` (no `T`, naive local time; some columns use `utcnow`). BOOL as 0/1. JSON as text. Enum as text value. Write the same formats so Python and Rust can read each other's rows during the transition. Use `chrono::NaiveDateTime` with custom sqlx encode/decode.
+
+### 6.2 vec0 virtual tables (created at runtime, `database.py::ensure_vec_tables`)
+```sql
+CREATE VIRTUAL TABLE IF NOT EXISTS media_embeddings  USING vec0(media_id integer primary key, embedding float[{clip_dim}]);
+CREATE VIRTUAL TABLE IF NOT EXISTS face_embeddings   USING vec0(face_id integer primary key, person_id integer, embedding float[512]);
+CREATE VIRTUAL TABLE IF NOT EXISTS person_embeddings USING vec0(person_id integer, embedding float[512]);
+CREATE VIRTUAL TABLE IF NOT EXISTS scene_embeddings  USING vec0(scene_id integer primary key, media_id integer, embedding float[{clip_dim}]);
+```
+- Blob = raw little-endian f32 (`vector_to_blob`). `vector_from_stored` also accepts JSON text and lists. Keep that tolerance when reading.
+- KNN: `WHERE embedding MATCH ? AND k = ?` (*copy the exact queries from `api/search.py`, `face_matching.py`, `clustering_queries.py`*). vec0 can't combine distance conditions, so the Python code breaks ties by `media_id` in application code (`search.py` lines 365, 528). Keep that.
+- Changing the CLIP model changes `clip_dim`. Check what Python does on a model switch (recreate tables and re-embed) in `config/__init__.py` and copy it.
+- sqlite-vec version: Python pins `0.1.9`. Use the same or a compatible version of the Rust crate; the on-disk vec0 format must match. **Verify that a Rust build can read a Python-written DB** (P1-5).
+
+### 6.3 Migrations
+- `rust/crates/omoide-db/migrations/0001_baseline.sql` = a copy of `docs/rust-port/schema/baseline.sql` (schema at Alembic head `f0a1b2c3d4e5`, without vec0; those stay runtime-created). Copy it in P1-5; a test asserts the two files are identical, apart from the header comment.
+- On startup:
+  1. If `alembic_version` exists **and** equals the head → mark sqlx migration 0001 as applied (insert into `_sqlx_migrations` with the correct checksum) and keep `alembic_version` untouched for rollback compatibility.
+  2. If `alembic_version` is older than the head → refuse with a clear error: "upgrade with Omoide ≥ 0.7.7 (Python) first". Alternative: port the 18 migrations (§13, Q2).
+  3. If the DB is new → run all migrations.
+- Then `ensure_vec_tables`.
+- Run in the server process at startup (replaces `alembic upgrade head` in the Docker CMD).
+
+### 6.4 Access layer
+- One repository module per aggregate (`media`, `person`, `face`, `tag`, `album`, `event`, `task`, `duplicates`, `search`). SQL is written by hand. Use `sqlx::query_as!` only for static queries; filter-heavy listing endpoints use `sqlx::QueryBuilder`.
+- **Cursor pagination:** port `app/pagination.py` exactly, including the cursor encoding format (the frontend sends cursors back opaquely, but contract tests compare them).
+
+---
+
+## 7. Library mapping (backend, non-ML)
+
+| Python | Used for | Rust |
+|---|---|---|
+| fastapi, uvicorn, python-multipart | HTTP, uploads (search by image) | axum (+ `axum::extract::Multipart`), tower-http |
+| sqlmodel, sqlalchemy, alembic | ORM, migrations | sqlx + migrations (§6) |
+| sqlite-vec | vector index | `sqlite-vec` crate (static) |
+| apscheduler | auto-scan interval job | tokio interval task, re-armed when the config changes |
+| pydantic | settings + schemas | serde (+ `#[serde(default)]` everywhere so partial YAML works) |
+| ffmpeg-python | ffmpeg command builder | `tokio::process::Command` / `std::process::Command` (port `app/ffmpeg.py`, `subprocess_helpers.py`: hide the console window on Windows with `CREATE_NO_WINDOW`) |
+| opencv-python | resize, cvtColor, Laplacian, CLAHE, calcHist/compareHist, warpAffine, copyMakeBorder, **VideoCapture** | pure Rust (`image`, `fast_image_resize`, `imageproc`, own code). Replace VideoCapture with ffprobe/ffmpeg |
+| pillow | decode, EXIF transpose, resize, JPEG save | `image` (+ `kamadak-exif` orientation), `fast_image_resize`. JPEG encoding with `image::codecs::jpeg` or `mozjpeg`; match the quality settings |
+| pillow-heif | HEIC/HEIF decode | `libheif-rs` |
+| rawpy | RAW embedded preview | `rawler` |
+| piexif | EXIF read/write | `kamadak-exif` / `little_exif` |
+| imagehash | phash | own code (§5.7) |
+| scenedetect | scene cuts | own code (§5.9) |
+| hdbscan, scikit-learn, networkx | clustering | own code (§5.6) + `faer` |
+| insightface | face pipeline | own code (§5.3) + `ort` |
+| onnxruntime(-directml/-gpu) | inference | `ort` |
+| tokenizers | CLIP text | `tokenizers` |
+| reverse-geocoder | places | `reverse_geocoder` |
+| python-dateutil | date parsing (EXIF, filenames) | `chrono` + own parsers (port the patterns in `media_files.py`/`exif.py`) |
+| pyyaml | config | serde_yaml |
+| pywebview, pyside6, qtpy | desktop shell | tao + wry, `rfd` (folder picker, `GET /api/config/pick-directory`) |
+| pyinstaller | packaging | `cargo build --release` + `cargo-packager` / `cargo-bundle` (desktop) |
+
+---
+
+## 8. Backend (`omoide-server`, `omoide-tasks`, `omoide-media`, `omoide-config`)
+
+### 8.1 Config (`omoide-config`)
+- Sections and fields from `app/config/schema.py`: `general`, `scan`, `ai`, `tagging`, `face_recognition`, `duplicates`, `events`, `video`, `processors`. Copy every field, default, and constraint (`ge`/`le`).
+- Special cases:
+  - `ai.clip_model` is serialized as the model **name** (`xlm-roberta-base-ViT-B-32`, …). Parsing is case-insensitive and unknown values fall back to `xlm-roberta-base-ViT-B-32` with a warning.
+  - `face_recognition.preset` applies the preset dict values (*check whether presets override explicit user values; read `schema.py` around lines 436–520 and `config/__init__.py`*).
+  - Paths: `general.data_dir` (`get_user_data_path()`, per OS), derived `thumb_dir`, `models_dir`, DB path, `static_dir`. *Copy the derivations from `schema.py` and `config/__init__.py`.*
+  - `media_dirs: [{path, read_only}]`, `resolved_media_dirs()`, `ReadOnlyMediaError`, `MediaPathNotMountedError`.
+  - `IS_DOCKER` env → `general.is_docker`. Presentation mode is enabled through the Docker environment as `OMOIDE_GENERAL__PRESENTATION_MODE=true` (generic override, see below).
+  - Profiles (`config/profiles.py`): list/add/create/remove/switch plus a health check. Switching changes the active data directory **at runtime**: close the pool, reload settings, reset the CLIP encoder and processors, re-arm the scheduler.
+- **Environment variables (inventory from P0-6):**
+  - **Generic overrides** (`config/__init__.py::_apply_env_overrides`): any `OMOIDE_<SECTION>__<KEY>=value` overrides `config.yaml` (`__` separates nesting levels, names are lowercased, values coerced by `_coerce_env_value` based on the current value's type, e.g. bools/ints/floats/comma lists). Examples in `omoide.env.example`: `OMOIDE_GENERAL__PRESENTATION_MODE`, `OMOIDE_SCAN__VIDEO_SUFFIXES=.mp4,.mov,…`, `OMOIDE_AI__CLIP_MODEL`, `OMOIDE_FACE_RECOGNITION__PRESET`. Port `_coerce_env_value` exactly. **Check how env overrides interact with persisting config** (are overridden values written back?).
+  - Specific: `IS_DOCKER` (truthy: 1/true/yes/on; fixes the data dir to `/app/data`, models in `<data>/.omoide/models`), `APPDATA` (Windows) / `XDG_CONFIG_HOME` (Linux, and macOS before `~/Library/Application Support`) → config dir `<base>/omoide` (bootstrap.yaml, default profile, **desktop models dir `<config>/models`**), `OMOIDE_VERSION` (app version), `OMOIDE_GPU_BUILD` / `OMOIDE_FFMPEG_VARIANT` (ffmpeg variant selection in `ffmpeg.py`), `FFMPEG_PATH`, `DOMAIN` (added to the CORS origins along with `http://localhost:5173`), `CUSTOM_TAGS` (comma list appended to the auto-tagger tags), `WINDIR` (explorer path for open-folder), `PATH` (ffmpeg bin prepended).
+  - Obsolete in Rust: `SQLITE_VEC_PATH` (static linking), `QT_API`, `QTWEBENGINE_CHROMIUM_FLAGS`, `OMOIDE_WEBVIEW_GUI`, `OMOIDE_USE_BUNDLED_WEBVIEW2`, `OMOIDE_WEBVIEW_DISABLE_GPU` (pywebview/Qt). The desktop shell may keep an equivalent of `OMOIDE_WEBVIEW_DISABLE_GPU` if WebView2 needs it.
+  - Docker compose level (`.env.template`): `PORT`, `HOST_MEDIA_DIR`, `HOST_DATA_DIR`, `ENV_FILE`.
+- Write back: `POST /api/config/` persists to `config.yaml` (C6). Hot reload: `POST /api/config/reload`.
+
+### 8.2 Tasks and pipeline (`omoide-tasks`)
+- `trait MediaProcessor { name(); order(); load_model(); unload(); process(media, scenes) -> Result<bool>; get_results(media_id); pending_condition() -> Option<SqlFragment>; reset_for_media(media); handles_empty_scenes() -> bool }`.
+- Registry (`processor_registry.py`): enable each processor by its `processors.*_active` flag and sort by `order`: exif (0), blur (5), embedding_extractor (10), faces (20; also needs `general.enable_people`, *verify*), auto_tagger (30; needs `tagging.auto_tagging`).
+- Chains (`pipeline.py`): `cleanup → scan → process_media → (auto cluster if scan.auto_cluster_on_scan) …`. Each step creates a new `processingtask` row.
+- `media_processing.py`: batches of `processors.media_batch_size` (125). Per media: snapshot, scenes (`_get_or_extract_scenes`), apply processors in order, record failures (`processing_error`, failure count), poll for cancellation. Port in full, including the `_media_processing_conditions` SQL.
+- Task types and endpoints (§8.3): `process_media`, `cluster_persons`, `scan`, `find_duplicates`, `clean_missing_files`, `compute_blur_scores`, `build_events`, `geocode_places`, `run_processor/{name}`, `run_processors_for_media`, `convert_videos`, `backfill_face_timestamps`, `backfill_face_quality`, `auto_tagging` (*verify*), `export`, `organize`.
+- Startup: mark stale `running` tasks as failed or cancelled (`_cleanup_tasks_on_startup`). Shutdown: the same (`_cleanup_tasks_on_shutdown`).
+- Scheduler: when `scan.auto_scan` is on, run cleanup+scan every `scan_interval_minutes`. Respect `file_settle_seconds`, `auto_cleanup_grace_hours`, and `auto_cleanup_without_review`. **It must also run in presentation mode** (C10), because internal tasks don't go through the HTTP guard.
+- Scan (`tasks/scan.py`): walk `media_dirs`, skip blacklisted paths, detect new, changed, and missing files (`missing_since`), honour the settle time, extract metadata via `media_files.py` (ffprobe for video), and create thumbnails unless `skip_thumbnails_on_scan`.
+
+### 8.3 API route inventory (port status)
+All routes are under the prefixes shown. *Copy the request params and response models from `app/schemas/*` and the route functions.* Mark each row ✅ when it's implemented **and** passes the contract test.
+
+| Prefix | Method & path | Python source | Rust | Contract |
+|---|---|---|---|---|
+| `/api` | GET `/media/{media_id}/processors/{processor_name}` · POST `/media/{media_id}/converter` | api/processors.py | ⬜ | ⬜ |
+| `/api/media` | GET `/` · `/favorites` · `/images` · `/videos` · `/locations` | media/listing.py | ⬜ | ⬜ |
+| `/api/media` | GET `/folders` | media/folders.py | ⬜ | ⬜ |
+| `/api/media` | GET `/missing-geo` · `/missing-geo/folders` | media/geotagging.py | ⬜ | ⬜ |
+| `/api/media` | GET `/{id}` · DELETE `/{id}` · DELETE `/{id}/file` · GET `/{id}/get-similar` · PATCH `/{id}/geolocation` · PATCH `/{id}/favorite` · POST `/{id}/xmp` | media/core.py | ⬜ | ⬜ |
+| `/api/media` | GET `/{id}/converted` · GET `/{id}/stream` (Range) | media/playback.py | ⬜ | ⬜ |
+| `/api/media` | GET `/{id}/scenes` · GET `/{id}/scenes.vtt` · POST `/{id}/scenes` · DELETE `/{id}/scenes/{scene_id}` | media/scenes.py | ⬜ | ⬜ |
+| `/api/media` | POST `/{id}/open-file` · `/open-folder` · `/open-tinge` (desktop only) | media/desktop.py | ⬜ | ⬜ |
+| `/api/person` | GET `/` · GET `/{id}` · PATCH `/{id}` · PATCH `/{id}/favorite` · POST `/{id}/profile_face/auto` · POST `/bulk-delete` · DELETE `/{id}` | person/core.py | ⬜ | ⬜ |
+| `/api/person` | GET `/{id}/faces` · GET `/{id}/media-appearances` · GET `/{id}/suggest-faces` · POST `/{id}/media` · POST `/{id}/export-media` · POST `/{id}/media/{media_id}/detach` | person/appearances.py | ⬜ | ⬜ |
+| `/api/person` | POST `/merge` · POST `/{id}/merge-multiple` · GET `/{id}/similarities` · POST `/{id}/merge-similar` | person/merging.py | ⬜ | ⬜ |
+| `/api/person` | GET `/{id}/relationships` | person/relationships.py | ⬜ | ⬜ |
+| `/api/person` | GET `/{id}/timeline` · POST `/{id}/events` · PUT/DELETE `/{id}/events/{event_id}` | person/timeline.py | ⬜ | ⬜ |
+| `/api/tasks` | POST `/process_media` `/cluster_persons` `/scan` `/find_duplicates` `/clean_missing_files` `/compute_blur_scores` `/build_events` `/geocode_places` `/run_processor/{name}` `/run_processors_for_media` `/convert_videos` `/backfill_face_timestamps` `/backfill_face_quality` `/{id}/cancel` · GET `/active` `/completed` `/{id}/failures` `/{id}` | api/tasks.py | ⬜ | ⬜ |
+| `/api/faces` | POST `/assign` · POST `/detach` · DELETE `/` · GET `/orphans` · POST `/create_person` | api/face.py | ⬜ | ⬜ |
+| `/api/tags` | GET `/` · GET `/{id}` · POST `/` · DELETE `/{id}` · POST/DELETE `/media/{media_id}/{tag_id}` · POST/DELETE `/person/{person_id}/{tag_id}` | api/tags.py | ⬜ | ⬜ |
+| `/api/search` | POST `/by-image` (read-only in presentation mode) · GET `/combined` · `/scenes` · `/person` · `/tags` | api/search.py | ⬜ | ⬜ |
+| `/api/blur` | GET `` · POST `/resolve` | api/blur.py | ⬜ | ⬜ |
+| `/api/duplicates` | GET `` · GET `/stats` · POST `/resolve` | api/duplicates.py | ⬜ | ⬜ |
+| `/api/config` | GET `/` · POST `/` · GET `/pick-directory` · GET `/profile-health` · GET `/profiles` · GET `/ram-model` · POST `/profiles/add` `/profiles/create` `/profiles/remove` `/profiles/switch` · POST `/reload` | api/config.py | ⬜ | ⬜ |
+| `/api/missing` | GET `/` · POST `/confirm` · POST `/reset` | api/missing.py | ⬜ | ⬜ |
+| `/api/nopersons` | GET `` · POST `/resolve` | api/nopersons.py | ⬜ | ⬜ |
+| `/api/untagged` | GET `` · POST `/resolve` | api/untagged.py | ⬜ | ⬜ |
+| `/api/shortvideos` | GET `` · POST `/resolve` | api/shortvideos.py | ⬜ | ⬜ |
+| `/api/lowresolution` | GET `` · POST `/resolve` | api/lowresolution.py | ⬜ | ⬜ |
+| `/api/noexifdate` | GET `` · POST `/resolve` | api/noexifdate.py | ⬜ | ⬜ |
+| `/api/broken` | GET `` · POST `/resolve` · POST `/retry` | api/broken.py | ⬜ | ⬜ |
+| `/api/memories` | GET `` · GET `/highlights` · GET `/highlights/years` | api/memories.py | ⬜ | ⬜ |
+| `/api/stats` | GET `` · GET `/cameras` | api/stats.py | ⬜ | ⬜ |
+| `/api/albums` | GET `` · POST `` · GET/PATCH/DELETE `/{id}` · GET/POST/DELETE `/{id}/media` | api/albums.py | ⬜ | ⬜ |
+| `/api/events` | GET `` · GET/PATCH `/{id}` · GET `/{id}/media` · POST `/{id}/convert-to-album` | api/events.py | ⬜ | ⬜ |
+| `/api/places` | GET `` · GET `/media` | api/places.py | ⬜ | ⬜ |
+| root | GET `/api/version/update` (GitHub release check, cached `update_check_cache_minutes`) | main.py, services/releases.py | ⬜ | ⬜ |
+| root | GET `/thumbnails/{path}` (path-traversal check, `Accept-Ranges`) | main.py | ⬜ | ⬜ |
+| root | GET `/originals/{path}` (resolves against media_dirs; converts unsupported images to JPEG on the fly; *read main.py ~430–515*) | main.py | ⬜ | ⬜ |
+| root | GET `/{path}` SPA fallback + runtimeConfig injection, `Cache-Control: no-cache` | main.py | ⬜ | ⬜ |
+
+Notes:
+- Route **order** matters wherever FastAPI matches the first route registered (e.g. `/api/media/folders` before `/{media_id}`). axum's matching is static-first, so check conflicts like `/favorites` against `/{id}`.
+- Trailing slashes: FastAPI routes are registered both with and without them (`""` vs `"/"`). Keep both, as the frontend may call either. Use the `tower-http` `NormalizePath` layer or register both.
+- Error shape: FastAPI `HTTPException` → `{"detail": "..."}` with the status code. Validation errors → 422 `{"detail":[...]}`. The frontend may parse `detail`, so keep the shape.
+- CORS: copy the `CORSMiddleware` configuration from `main.py`.
+- Presentation guard (C10): an axum middleware rejects non-GET/HEAD/OPTIONS with 403 `{"detail":"Not allowed in presentation mode."}` unless the route is on a read-only allowlist. `ensure_writable()` is also called in helpers and task launchers.
+
+### 8.4 SPA runtime config (C12)
+Injected before `</head>`: `<script>window.runtimeConfig = {...};</script>` with these string values:
+`VITE_API_PRESENTATION_MODE`, `VITE_API_ENABLE_PEOPLE`, `VITE_API_MEME_MODE`, `VIDEO_CONVERT_ON_THE_FLY`, `VITE_API_EVENTS_ENABLED` (`"true"`/`"false"`), `PERSON_RELATIONSHIP_MAX_NODES` (number as a string), `APP_VERSION`. Dioxus reads them with `web_sys::window().get("runtimeConfig")` at boot. Keep the names, so either frontend works with either backend during the transition.
+
+### 8.5 Media layer (`omoide-media`)
+- `ffmpeg.rs`: find ffmpeg (`general.ffmpeg_path`, bundled, then PATH; `ensure_ffmpeg_available`). Probe JSON (`_ffprobe_json`). Hardware encoders (`get_ffmpeg_accel_config`: test-encode with h264_nvenc/cuda, h264_qsv/qsv, h264_videotoolbox, h264_amf/d3d11va using `color=c=black:s=16x16:d=0.1` and an 8 s timeout).
+- `decode.rs`: `open_image` (RAW preview, HEIF, everything else via `image`). EXIF orientation applied where Python calls `ImageOps.exif_transpose` (thumbnails, processing frames) and **not** for phash.
+- `thumbnails.rs`: folder rotation state (`_load_thumb_folder_state`, `thumb_dir_folder_size`), `<media_id>.jpg`. Copy the size and quality from `save_thumbnail_image`/`generate_thumbnail`. Video thumbnails come from an ffmpeg frame.
+- `exif.rs`: port `processors/exif.py` (`_to_decimal`, `_parse_iso6709` for video `location` tags, make/model/iso/exposure/aperture/focal/timestamp). Order 0.
+- `xmp.rs`: port `app/xmp.py` (sidecar and embedded read/write, `xmp_state`, rating/label/title/description) and its test `tests/test_xmp.py`.
+- `geotag write`: `write_location_to_files`, `write_xmp_sidecars`, `_write_block_reason` checks (read-only dir, OS write permission, RAW → sidecar).
+- `conversion.rs`: port `app/conversion.py` and `tasks/conversion.py` (`video.auto_convert`, `convert_on_the_fly`, derived media via `derived_from_id`).
+- `playback`: `/stream` serves the file with Range support (`tower_http::services::ServeFile`). `/converted` serves the transcoded file.
+
+---
+
+## 9. Frontend (`omoide-web`, Dioxus → WASM)
+
+### 9.1 Foundations
+- Pin one Dioxus version for the whole port. Use `dioxus-router` with the same URL paths as `frontend/src` (copy the route table from `App.tsx`/the router file) so bookmarks keep working.
+- **Styling:** Tailwind via `dx`'s built-in Tailwind support (or plain CSS modules). Recreate the MUI theme as CSS variables (palette, typography, spacing, light and dark).
+- **Browser storage (inventory from P0-6), UI-only preferences, keep the same keys:** `themeMode` (ThemeContext), `omoide.profile.onboarding.v1` (ProfileSetupDialog, value `"done"`), `smol.video.volume` (VideoPlayer), `home_widgets_v1` and `otd_enabled` (legacy keys, read only for migration in `homeWidgets.ts`; current widgets live in `general.home_widgets` in config), plus the `useLocalStorageBoolean`/`useLocalStoragePreference`/`useLocalStorageNumber` hooks used by MemoriesRail (collapsed), DuplicatesPage (sort, media type) and SearchResultPage (order by). Check each call site for its key string. Anything shown on the Configuration page must **not** go to localStorage (C6).
+- **Runtime flags (inventory from P0-6):** `config.ts` reads `window.runtimeConfig.X` and falls back to `import.meta.env.VITE_*` in dev. The Rust frontend reads only `window.runtimeConfig`; in dev, `dx serve` proxies to a backend that injects it. Keys: those in §8.4, plus **`VITE_GROUP_FACES_BY_VIDEO`**, which the frontend reads but the backend never injects, so it is always the default `true`. Keep that default. `VITE_API_BASE_URL` (dev only) becomes a `dx serve` proxy setting.
+- **Component kit (build first, `src/ui/`):** Button, IconButton, Dialog/ConfirmDialog, Drawer (Sidebar), AppBar (Header), Menu, Tabs, Chip, TextField, Select, Autocomplete (TagAdder), Switch, Slider, Snackbar/Toast, Tooltip, Skeleton, Card, Badge, LinearProgress (TasksPanel), Pagination-free infinite list. Use the Dioxus component primitives where they exist.
+- **Data layer:** `services/` → `src/api/*.rs` with typed functions returning `omoide-types` DTOs (fetch via `gloo-net` or wasm `reqwest`). Stores (`stores/`, zustand) → global signals in context providers. Hooks → `use_resource`/custom hooks.
+- **Infinite scroll:** an IntersectionObserver hook (`web-sys`) + cursor pagination (replaces `react-intersection-observer`, `CursorMediaGrid`).
+- **Masonry / grid:** CSS columns, or a JS-free justified layout computed in Rust with a `use_resize` hook (replaces `react-masonry-css` and `use-resize-observer`).
+- **Video:** native `<video>` with WebVTT scene track (`/scenes.vtt`) (replaces `react-player`). Keep the behaviour of `StreamingVideo.tsx` and `VideoPlayer.tsx` (conversion fallback).
+- **Map:** Leaflet 1.9.4 plus marker clustering via `wasm-bindgen` externs (small hand-written binding module `src/interop/leaflet.rs` + JS shim), for `MapPage`, `MapEditorPage`, and `ClusterMarker`.
+- **Graph:** AntV G6 5.x via a JS shim (`src/interop/g6.rs`) for `PersonRelationshipGraph`, capped at `PERSON_RELATIONSHIP_MAX_NODES`.
+- **Dates:** `<input type="date">` (replaces `@mui/x-date-pickers`), formatting with `chrono` (replaces `date-fns`).
+- **Read-only handling:** port `ReadOnlyBoundary` so mutating controls are hidden when `VITE_API_PRESENTATION_MODE == "true"`.
+- **Bundle:** release profile for wasm with `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, plus `wasm-opt -Oz`. Serve brotli-compressed. Target ≤ 3 MB compressed; record actual sizes in §15.
+
+### 9.2 Port order
+1. Shell: `Layout`, `Header`, `Sidebar`, `ThemeToggleButton`, `ScrollToTop`, `TasksPanel`, runtime config, router.
+2. Library: `IndexPage` (home widgets: `components/home/*`, `MemoriesRail`), `ImagesPage`, `VideosPage`, `FavoritesPage`, `MediaCard`, `CursorMediaGrid`, `MediaListPage`, `SelectionActionBar`, `SelectableMediaTile`.
+3. Media detail: `MediaDetailPage`, `MediaDisplay`, `ImageLightbox`, `VideoPlayer`, `StreamingVideo`, `MediaHeader`, `MediaExif`, `MediaContentTabs`, `DetectedFaces`, `MediaAppearances`, `MediaRelatedContent`, `MediaProcessorsTab`, `RerunProcessorsDialog`, `SceneManager`, `Tags`/`TagAdder`, `AddToAlbumDialog`, `BinaryNavigationControls`, `SwipeHint`.
+4. Search: `SearchResultPage`, `SceneResultCard`.
+5. People: `PeoplePage`, `PersonDetailPage`, `PersonHero`, `PersonEditForm`, `PersonContentTabs`, `PeopleTabContent`, `PeopleSection`, `PersonCard`, `PersonThumbSize`, `SimilarPersonCard`, `FaceGrid`, `FaceCard`, `FaceMediaGroup`, `FaceAppearanceStrip`, `TimelineTab`, `OrphanFaces`, `PersonRelationshipGraph`.
+6. Organize: `AlbumsPage`, `AlbumDetailPage`, `EventsPage`, `EventDetailPage`, `EventCard`, `EventFormDialog`, `PlacesPage`, `PlaceMediaPage`, `MapPage`, `MapEditorPage`, `ClusterMarker`, `HighlightsPage`, `TagPage`, `TagDetailPage`, `TagCard`, `TagsSection`, `FolderCard`.
+7. Review: `ReviewPage`, `ReviewMediaGrid`, `MaintenanceShell`, `BulkResolveToolbar`, `ActionDialogs`, `DuplicatesPage`, `DuplicateGroup`, `DuplicateMediaCard`, `BlurryPage`, `BrokenMediaPage`, `MissingFilesPage`, `NoExifDatePage`, `NopersonsPage`, `UntaggedPage`, `ShortVideosPage`, `LowResolutionPage`.
+8. Settings and stats: `ConfigurationPage` + `components/configuration/*` (18), `ProfileSetupDialog`, `StatisticsPage`.
+
+### 9.3 Page inventory (status)
+| Page (`frontend/src/pages`) | Rust | Verified against Python backend | Verified against Rust backend |
+|---|---|---|---|
+| IndexPage | ⬜ | ⬜ | ⬜ |
+| ImagesPage | ⬜ | ⬜ | ⬜ |
+| VideosPage | ⬜ | ⬜ | ⬜ |
+| FavoritesPage | ⬜ | ⬜ | ⬜ |
+| HighlightsPage | ⬜ | ⬜ | ⬜ |
+| MediaDetailPage | ⬜ | ⬜ | ⬜ |
+| SearchResultPage | ⬜ | ⬜ | ⬜ |
+| PeoplePage | ⬜ | ⬜ | ⬜ |
+| PersonDetailPage | ⬜ | ⬜ | ⬜ |
+| OrphanFaces | ⬜ | ⬜ | ⬜ |
+| AlbumsPage | ⬜ | ⬜ | ⬜ |
+| AlbumDetailPage | ⬜ | ⬜ | ⬜ |
+| EventsPage | ⬜ | ⬜ | ⬜ |
+| EventDetailPage | ⬜ | ⬜ | ⬜ |
+| PlacesPage | ⬜ | ⬜ | ⬜ |
+| PlaceMediaPage | ⬜ | ⬜ | ⬜ |
+| MapPage | ⬜ | ⬜ | ⬜ |
+| MapEditorPage | ⬜ | ⬜ | ⬜ |
+| TagPage | ⬜ | ⬜ | ⬜ |
+| TagDetailPage | ⬜ | ⬜ | ⬜ |
+| DuplicatesPage | ⬜ | ⬜ | ⬜ |
+| BlurryPage | ⬜ | ⬜ | ⬜ |
+| BrokenMediaPage | ⬜ | ⬜ | ⬜ |
+| MissingFilesPage | ⬜ | ⬜ | ⬜ |
+| NoExifDatePage | ⬜ | ⬜ | ⬜ |
+| NopersonsPage | ⬜ | ⬜ | ⬜ |
+| UntaggedPage | ⬜ | ⬜ | ⬜ |
+| ShortVideosPage | ⬜ | ⬜ | ⬜ |
+| LowResolutionPage | ⬜ | ⬜ | ⬜ |
+| ConfigurationPage | ⬜ | ⬜ | ⬜ |
+| StatisticsPage | ⬜ | ⬜ | ⬜ |
+
+Frontend tests: port `frontend/tests/tagging.test.tsx` to `wasm-bindgen-test`, or to plain `cargo test` for its logic.
+
+---
+
+## 10. Parity and contract testing
+
+### 10.1 Python fixture dumper (`scripts/rust_port/dump_parity_fixtures.py`)
+- Runs in the existing `uv` environment and **only reads** a copy of a default/Full profile (never `M:`).
+- Input set (about 300 files, listed in `docs/rust-port/fixtures/manifest.json`; the media itself is not committed): JPEG (many EXIF orientations), PNG with alpha, HEIC, 3+ RAW brands, portraits with many faces, tight face crops (padded-retry case), blurry/dark/sharp images, 5 videos (phone h264/h265, mkv, very short, long with cuts).
+- Writes to `docs/rust-port/fixtures/out/` (gitignored, or Git LFS). Use `.npy` for arrays and JSON for the rest:
+  - `clip/<model>/image_<id>.npy` (pre-normalization preprocess tensor **and** final embedding), `clip/<model>/text.json` (prompts → token ids) + `text_emb.npy`
+  - `faces/<id>.json` (bboxes, kps, det_scores, frontality, padded-retry used?) + `faces/<id>_emb.npy`, plus the intermediate `aligned_<i>.png`
+  - `ram/<id>.json` (scores for the full label set)
+  - `phash/images.json`, `phash/videos.json`
+  - `blur/scores.json`
+  - `scenes/<video>.json` (keyframe timestamps, cuts, fallback used?)
+  - `cluster/<case>/embeddings.npy` + `labels.json` + `probabilities.npy` + `dbcv.json` (cases: 200 faces, 2k, 10k synthetic + real), `cluster/prototypes.json`
+  - `tagging/predictions.json` (per media, per tag score and threshold)
+  - `geocode/coords.json`
+- Records the Python package versions (onnxruntime, insightface, opencv, pillow, imagehash, hdbscan, sklearn, scenedetect) in `fixtures/out/versions.json`.
+
+### 10.2 Tolerances (`rust/tools/parity`, run as `cargo test -p parity -- --ignored`)
+| Check | Pass |
+|---|---|
+| CLIP preprocess tensor | max abs diff ≤ 2/255 after normalization (resampler); mean abs ≤ 0.002 |
+| CLIP image embedding | cosine ≥ 0.999 (all four models; H-14 may need `--features big-models`) |
+| CLIP text tokens | **identical** ids |
+| CLIP text embedding | cosine ≥ 0.9999 |
+| Face detection | same face count on ≥ 99% of images; matched box IoU ≥ 0.98; kps within 1.0 px |
+| ArcFace embedding (flip-TTA, normalized) | cosine ≥ 0.995 |
+| Frontality | abs diff ≤ 0.01 |
+| RAM++ scores | abs diff ≤ 0.01; same thresholded tag set on ≥ 99% of images |
+| Image phash | identical on ≥ 99.5% of images, Hamming ≤ 2 for the rest |
+| Video phash | Hamming ≤ 2 |
+| Blur score | relative diff ≤ 1% |
+| Scene cuts (keyframe path) | identical cut timestamps |
+| HDBSCAN | ARI ≥ 0.98 vs Python labels; noise ratio within ±1 pt; DBCV abs diff ≤ 0.02 |
+| Prototypes | cosine ≥ 0.999 per prototype (same order) |
+| Tag predictions | same matched tag set on ≥ 99% of media |
+| Geocoding | identical city and country on ≥ 99% |
+
+**End-to-end accuracy gate:** run `scripts/evaluate_tagging.py`-equivalent metrics and the face identification error count (Python reference: 103 errors on 11k named faces with flip-TTA, per the `faces.py` docstring) on the same labelled set. The Rust results must not be worse.
+
+### 10.3 API contract tests (`rust/tools/contract`)
+- `scripts/rust_port/record_api.py` runs the Python server on a **copied** profile and records `(method, path, query, body) → (status, json)` for every route in §8.3, with representative parameters, into `fixtures/api/*.json`.
+- The contract tool replays them against the Rust server on another copy of the same profile and diffs the JSON. Ignore volatile fields (timestamps of new rows, task ids) through a per-route ignore list in `contract/ignore.toml`.
+- `scripts/rust_port/export_openapi.py` writes `docs/rust-port/openapi.json` from FastAPI (`app.openapi()`). It's the reference for `omoide-types`.
+
+---
+
+## 11. Docker, desktop, CI
+
+### 11.1 Dockerfile (CPU flavor)
+```dockerfile
+# syntax=docker/dockerfile:1.7
+ARG RUST_VERSION=<pin>
+FROM rust:${RUST_VERSION}-bookworm AS chef
+RUN cargo install cargo-chef --locked && cargo install dioxus-cli --locked --version <pin> \
+ && rustup target add wasm32-unknown-unknown
+WORKDIR /src
+
+FROM chef AS planner
+COPY rust/ .
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS builder
+ARG OMOIDE_BUILD_FLAVOR=cpu
+RUN apt-get update && apt-get install -y --no-install-recommends libheif-dev clang pkg-config && rm -rf /var/lib/apt/lists/*
+COPY --from=planner /src/recipe.json recipe.json
+RUN cargo chef cook --release --recipe-path recipe.json -p omoide-server
+COPY rust/ .
+RUN dx bundle --release --platform web -p omoide-web --out-dir /out/web
+RUN if [ "$OMOIDE_BUILD_FLAVOR" = "gpu" ]; then F="--features gpu"; fi; \
+    cargo build --release -p omoide-server $F && cp target/release/omoide-server /out/
+
+FROM debian:bookworm-slim                # gpu: nvidia/cuda:<ver>-cudnn-runtime-ubuntu22.04
+ARG APP_UID=1000 APP_GID=1000 APP_VERSION=0.0.0-dev OMOIDE_BUILD_FLAVOR=cpu
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libheif1 ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd -g ${APP_GID} appgroup && useradd -u ${APP_UID} -g appgroup -m -s /bin/sh appuser
+ENV DATA_DIR=/app/data IS_DOCKER=true OMOIDE_VERSION=${APP_VERSION} OMOIDE_BUILD_FLAVOR=${OMOIDE_BUILD_FLAVOR}
+COPY --from=builder --chown=appuser:appgroup /out/omoide-server /usr/local/bin/omoide-server
+COPY --from=builder --chown=appuser:appgroup /out/web/public /app/static
+RUN mkdir -p /app/data && chown appuser:appgroup /app/data
+USER appuser
+EXPOSE 8123
+CMD ["omoide-server", "--host", "0.0.0.0", "--port", "8123"]
+```
+- The `dx` output dir layout (`public/`) depends on the version, so check it at kickoff.
+- arm64: `docker buildx build --platform linux/arm64`. `ort` download-binaries ships aarch64 Linux builds (*verify*). sqlite-vec is compiled from source, so the special arm64 version pin goes away.
+- Keep `docker-compose.yml`, `.env.template`, `omoide.env.example`, and the Makefile targets (`build-image`, `build-image-arm64`) working with the new Dockerfile.
+
+### 11.2 GPU flavor
+- Base: **`nvidia/cuda:13.x-cudnn-runtime`** (cuDNN 9). The pinned `ort` prebuilts (§4.0) ship CUDA **13** only, so the CUDA 12 images used by the Python GPU flavor don't work.
+- Preferred: `ort` features `download-binaries,copy-dylibs,cuda,tensorrt` on x86_64/aarch64 Linux. The build downloads the `cuda13,tensorrt,nvrtx` package, and `copy-dylibs` places the provider `.so` files next to the binary; copy them into the runtime image. Fallback: `load-dynamic` with the official ONNX Runtime 1.31 GPU tarball and `ORT_DYLIB_PATH`.
+- Host requirement: an NVIDIA driver that supports CUDA 13. Document it in the README, since it's stricter than the current CUDA 12 image.
+- Write `/app/GPU_BUILD` marker equivalent: an env var `OMOIDE_BUILD_FLAVOR=gpu` exposed via `/api/config`. *Check how the frontend uses `GPU_BUILD`.*
+- Smoke test early (task P2-0): CLIP image embedding on the CUDA execution provider inside the container.
+
+### 11.3 Desktop (`omoide-desktop`)
+- One binary starts the axum server on `127.0.0.1:<free port>` in-process, then opens a tao/wry window at that URL. Static files are embedded with `include_dir!` or shipped next to the binary.
+- Windows uses WebView2 (`wry` default; bundle the fixed runtime the way `binary_launcher.py` does with `WEBVIEW2_RUNTIME_PATH` if needed). macOS uses WKWebView. Linux uses WebKitGTK (`libwebkit2gtk-4.1`).
+- Folder picker (`/api/config/pick-directory`) via `rfd`. Open file/folder via the `opener` crate.
+- ONNX Runtime: DirectML on Windows (`ort` `directml` feature, ship `DirectML.dll`), CoreML on macOS, CPU on Linux.
+- Port the boot log, single-instance check, and window icon from `binary_launcher.py` (*read it in full when implementing*).
+- Packaging: `cargo-packager` (msi/nsis, dmg/.app ad-hoc signed, AppImage/deb). Keep the README's macOS Gatekeeper instructions.
+
+### 11.4 CI (`.github/workflows/`)
+- Add `rust.yml`: fmt, clippy (`-D warnings`), `cargo test --workspace`, `dx build --platform web` check, and parity tests on a small fixture subset (the full set runs only locally or on a manual trigger).
+- Matrix: ubuntu, windows, macos (desktop binary), plus docker buildx amd64/arm64 on tags.
+- Keep the PyInstaller workflow until cutover. `scripts/release.py` / `make release` take a Rust version source: the workspace `version` in `rust/Cargo.toml`, kept in sync with `pyproject.toml` until cutover (§13 Q4).
+
+---
+
+## 12. Task board
+
+Columns: **ID · Task · Depends on · Acceptance · Status · Owner/Date**
+
+### Phase 0: Contract and reference fixtures
+| ID | Task | Deps | Acceptance | Status | Owner |
+|---|---|---|---|---|---|
+| P0-1 | Pin toolchain, Dioxus, ort, sqlx, sqlite-vec versions; record them | – | Versions in §4.0 | ✅ | 2026-12-06 |
+| P0-2 | `scripts/rust_port/export_openapi.py` → `docs/rust-port/openapi.json` | – | File committed; covers all routes in §8.3 | ✅ | 2026-12-06 |
+| P0-3 | `scripts/rust_port/record_api.py` + recorded fixtures on a copied profile | – | ≥ 1 recording per route | ⬜ | |
+| P0-4 | Generate baseline DDL from a fresh Alembic-head DB | – | `docs/rust-port/schema/baseline.sql` generated from a migrated fresh DB; drift check against copies of real DBs | ✅ | 2026-12-06 |
+| P0-5 | `dump_parity_fixtures.py` + manifest + versions.json | – | All §10.1 outputs generated | ⬜ | |
+| P0-6 | Inventory every env var read in `app/` and every `window.runtimeConfig` / localStorage use in `frontend/src`; add them to §8.1 / §9.1 | – | Lists in plan | ✅ | 2026-12-06 |
+
+### Phase 1: Foundations
+| ID | Task | Deps | Acceptance | Status | Owner |
+|---|---|---|---|---|---|
+| P1-1 | Create `rust/` workspace, toolchain, CI skeleton (fmt/clippy/test) | P0-1 | CI green on an empty workspace | ⬜ | |
+| P1-2 | `omoide-config`: AppSettings, YAML load/save round-trip, presets, profiles, paths | P1-1, P0-6 | Loads real config.yaml copies; round-trip leaves the YAML semantically unchanged | ⬜ | |
+| P1-3 | `omoide-types`: DTOs from openapi.json (hand-written, serde) | P0-2 | Builds for wasm32; deserializes all recorded responses (P0-3) | ⬜ | |
+| P1-4 | `omoide-db`: pool, pragmas, sqlite-vec static registration, `ensure_vec_tables` | P1-2 | `SELECT vec_version()` works | ⬜ | |
+| P1-5 | Migrations baseline + alembic-head detection; open a **copy** of a real DB read/write | P0-4, P1-4 | Reads media, face embeddings, and KNN results matching Python on the same DB | ⬜ | |
+| P1-6 | Logging (`tracing`) to the same log path; panic hook | P1-2 | Log file appears where Python writes it | ⬜ | |
+
+### Phase 2: ML (parallel with Phase 1 after P1-1)
+| ID | Task | Deps | Acceptance | Status | Owner |
+|---|---|---|---|---|---|
+| P2-0 | ort session factory + EP fallback; **GPU Docker smoke test** | P1-1 | CPU + CUDA (Docker) + DirectML (Win) sessions load CLIP | ⬜ | |
+| P2-1 | CLIP: download, preprocess, tokenizer, encode (M1–M4) | P2-0, P0-5 | §10.2 CLIP rows pass for all four models | ⬜ | |
+| P2-2 | SCRFD detector (M5, M6) + NMS | P2-0, P0-5 | Detection rows pass | ⬜ | |
+| P2-3 | norm_crop + ArcFace + flip-TTA (M7) | P2-2 | Embedding row passes | ⬜ | |
+| P2-4 | Face processor logic (padding retry, frontality, filters, thumbnails) | P2-3, P3-1 | Fixture face sets match | ⬜ | |
+| P2-5 | RAM++ (M8): download/verify, mmap npy, predict | P2-0 | RAM rows pass | ⬜ | |
+| P2-6 | Tagging (A8) + ported Python tagging tests | P2-1, P2-5 | Tests pass; tag predictions row passes | ⬜ | |
+| P2-7 | pHash image + video (A4) | P0-5 | phash rows pass | ⬜ | |
+| P2-8 | Blur score with CLAHE (A5) | P0-5 | blur row passes | ⬜ | |
+| P2-9 | PCA + HDBSCAN (probabilities, DBCV, eom/leaf, epsilon) (A1) | P0-5 | HDBSCAN row passes on all cluster cases; 15k batch < 60 s on 8 cores | ⬜ | |
+| P2-10 | Chinese Whispers, trimming, prototypes, matching (A2, A3) | P2-9 | prototype row passes; matching assigns identically on fixtures | ⬜ | |
+| P2-11 | Reverse geocoding (A7) | – | geocode row passes | ⬜ | |
+| P2-12 | End-to-end accuracy gate (tagging eval + face identification errors) | P2-1…P2-10 | Not worse than Python | ⬜ | |
+
+### Phase 3: Media and tasks
+| ID | Task | Deps | Acceptance | Status | Owner |
+|---|---|---|---|---|---|
+| P3-1 | ffmpeg discovery, ffprobe JSON, hw-accel probing | P1-2 | Same accel choice as Python on the dev box | ⬜ | |
+| P3-2 | Image decode (RAW preview, HEIF, orientation) | P1-1 | Decodes all fixture formats | ⬜ | |
+| P3-3 | Thumbnails (folder rotation, sizes, JPEG quality) | P3-2 | Output path and dimensions identical | ⬜ | |
+| P3-4 | Scene detection keyframe + fallback (A6), `split_video`, frame sampling | P3-1 | scene row passes | ⬜ | |
+| P3-5 | EXIF processor + XMP read/write (+ port `test_xmp.py`) | P3-2 | Tests pass; EXIF rows equal Python on fixtures | ⬜ | |
+| P3-6 | Processor trait, registry, `media_processing` batch loop, failures, cancellation | P1-5 | Processes a fixture library end-to-end | ⬜ | |
+| P3-7 | Scan (+ blacklist, settle, missing detection), cleanup, pipeline chaining | P3-6 | Same media rows as a Python scan of the same folder | ⬜ | |
+| P3-8 | Person clustering task, merging, relationships, persons helpers | P2-10, P1-5 | Same persons on a fixture library (ARI ≥ 0.98) | ⬜ | |
+| P3-9 | Duplicates task, blur task, events, geocode places, conversion, backfills, export, organize | P3-6 | Each task matches Python on fixtures | ⬜ | |
+| P3-10 | Task state/progress, startup/shutdown cleanup, scheduler (auto-scan; runs in presentation mode) | P3-7 | Auto-scan imports while presentation mode is on | ⬜ | |
+
+### Phase 4: API server
+| ID | Task | Deps | Acceptance | Status | Owner |
+|---|---|---|---|---|---|
+| P4-1 | axum skeleton: error shape, CORS, trailing-slash handling, presentation guard, static + SPA runtimeConfig, thumbnails/originals/stream | P1-5 | React frontend loads against Rust server | ⬜ | |
+| P4-2 | Contract tool (`rust/tools/contract`) | P0-3 | Runs and reports per-route diffs | ⬜ | |
+| P4-3…n | Port route groups in the order media → search → person/faces → tags → tasks → albums/events/places → review endpoints → config/profiles → stats/memories | P4-1, P3-* | Each §8.3 row ✅ with a clean contract diff | ⬜ | |
+| P4-x | Full React frontend smoke test against the Rust backend (every page) | all P4 | No console/API errors | ⬜ | |
+
+### Phase 5: Dioxus frontend (can start after P1-3, against the Python backend)
+| ID | Task | Deps | Acceptance | Status | Owner |
+|---|---|---|---|---|---|
+| P5-1 | `omoide-web` skeleton, router, runtimeConfig, theme, API client | P1-3 | Builds with `dx serve`; proxies to the Python backend | ⬜ | |
+| P5-2 | UI component kit (§9.1) | P5-1 | Storybook-like demo page | ⬜ | |
+| P5-3 | Leaflet and G6 interop modules | P5-1 | Map and graph render with real data | ⬜ | |
+| P5-4…11 | Port groups 1–8 from §9.2 | P5-2 | §9.3 rows ✅ | ⬜ | |
+| P5-12 | WASM size and performance pass | P5-11 | ≤ 3 MB brotli; grid scroll smooth with 10k items | ⬜ | |
+
+### Phase 6: Packaging
+| ID | Task | Deps | Acceptance | Status | Owner |
+|---|---|---|---|---|---|
+| P6-1 | Dockerfile CPU amd64/arm64 | P4-x, P5-11 | `docker compose up` with the existing compose/env files works | ⬜ | |
+| P6-2 | Dockerfile GPU | P6-1, P2-0 | CUDA EP active in the logs | ⬜ | |
+| P6-3 | Desktop binary (Win/macOS/Linux) + packaging | P4-x, P5-11 | Installs and runs; DirectML/CoreML active | ⬜ | |
+| P6-4 | CI release workflow; `make release` integration; CHANGELOG | P6-1…3 | Tag produces all artifacts | ⬜ | |
+
+### Phase 7: Cutover
+| ID | Task | Deps | Acceptance | Status | Owner |
+|---|---|---|---|---|---|
+| P7-1 | Beta on copies of real profiles (large library); performance comparison | P6-* | No reprocessing needed; throughput ≥ Python | ⬜ | |
+| P7-2 | Python/Rust co-existence check: the Python v0.7.x app can still open the DB after Rust has used it (rollback path) | P7-1 | Rollback works | ⬜ | |
+| P7-3 | Remove the Python app and React frontend, update README/Docker Hub docs | P7-2 | Release | ⬜ | |
+
+---
+
+## 13. Risks and open questions
+
+| # | Item | Mitigation / decision needed |
+|---|---|---|
+| R1 | Preprocessing drift silently degrades search and face matching | Parity gates (§10) block downstream work |
+| R2 | HDBSCAN parity (probabilities and DBCV semantics) | Own implementation following the `hdbscan` library; ARI gate; fallback: run the Python clustering sidecar behind a flag during the beta |
+| R3 | MUI replacement effort dominates the schedule | Build the UI kit first; port page groups in order |
+| R4 | Dioxus API churn | Pin the version; upgrade only between phases |
+| R5 | ONNX Runtime GPU packaging (CUDA/cuDNN version matrix) | P2-0 smoke test in week 1 |
+| R6 | sqlite-vec on-disk format compatibility across versions | P1-5 reads a Python-written DB |
+| R7 | OpenCV vs pure-Rust numerical differences (INTER_LINEAR resize in SCRFD, warpAffine, CLAHE) | Tolerances in §10.2; if they fail, consider the `opencv` crate for those calls only |
+| R8 | WebKitGTK/WebView2 differences in the desktop shell | Test early in P6-3 |
+| R9 | Real DBs drift from the fresh-head schema (tables from `create_all` have no DEFAULTs or cascades) | Rules in §6.1: explicit column values, explicit dependent deletes, column-presence checks |
+| R10 | No prebuilt ONNX Runtime for Intel macOS (x86_64-apple-darwin) in ort rc.15 | CI releases are arm64 macOS only today; if Intel Macs are needed, build ORT ourselves or use `load-dynamic`. Decide in P6-3 |
+| R11 | `ort` 2.x is still a release candidate (rc.15) | Pinned exactly; review the changelog before each bump |
+| R12 | GPU Docker moves from CUDA 12 to CUDA 13 (driver requirement goes up) | Document it; fall back to `load-dynamic` with a CUDA 12 ORT build if users need it |
+| R13 | 46 of 137 API operations have no response schema in OpenAPI (untyped dict responses) | Write their Rust types from the recorded responses (P0-3) |
+| Q1 | Keep REST, or move to Dioxus server functions after cutover? | Default: keep REST |
+| Q2 | Port all 18 Alembic migrations, or require upgrading via Python ≥ 0.7.7 first? | Default: require upgrade first (decide in P1-5) |
+| Q3 | sqlx or rusqlite? | Default: sqlx; switch if extension registration is a problem |
+| Q4 | Single version source after cutover (Cargo.toml) and `scripts/release.py` changes | Decide in P6-4 |
+| Q5 | Should the InsightFace non-commercial license be addressed? | Product decision, independent of the port |
+
+---
+
+## 14. Decision log
+| Date | Decision | Reason | By |
+|---|---|---|---|
+| 2026-12-06 | CSR Dioxus (WASM) + axum REST, shared `omoide-types` | Keeps the API contract; halves can be ported independently | initial plan |
+| 2026-12-06 | Keep all models (ONNX via `ort`); no replacements | All are ONNX; replacing them would break embedding compatibility (C2–C4) | initial plan |
+| 2026-12-06 | Pure-Rust image ops instead of the `opencv` crate | Avoids system OpenCV and clang in every build; ops are small | initial plan |
+| 2026-12-06 | Call the ffmpeg CLI instead of `ffmpeg-next` | Same as Python today; simpler cross-platform builds | initial plan |
+| 2026-12-06 | Statically link sqlite-vec | Removes vec0 dynamic loading issues | initial plan |
+| 2026-12-06 | Version pins in §4.0 (Rust 1.99.1, Dioxus 0.7.10, ort =2.0.0-rc.15 / ORT 1.31.0, sqlx 0.9.1 + libsqlite3-sys 0.37 bundled, sqlite-vec 0.1.9) | Newest stable versions on 2026-12-06; resolution verified | P0-1 |
+| 2026-12-06 | YAML via `serde_norway` | `serde_yaml` deprecated, `serde_yml` unmaintained | P0-1 |
+| 2026-12-06 | GPU Docker on CUDA 13 + cuDNN 9 using ort prebuilts | Only CUDA 13 prebuilts exist for ORT 1.31 | P0-1 |
+| 2026-12-06 | Baseline schema lives in `docs/rust-port/schema/baseline.sql`, copied into the omoide-db crate in P1-5 | The crate doesn't exist yet; keeps one generated source | P0-4 |
+| 2026-12-06 | Python helper scripts for the port must import `_isolate.py` first | Importing `app` otherwise touches real profiles (memory `smol-environment-facts`) | P0-2 |
+
+---
+
+## 15. Progress log
+_Newest first. One entry per implementation step (see §0.2)._
+
+| Date | Task IDs | Summary | Tests / parity numbers | Follow-ups |
+|---|---|---|---|---|
+| 2026-12-06 | P0-1, P0-2, P0-4, P0-6 | **Pins:** crates.io check plus `cargo generate-lockfile` resolution of the backend/desktop and web sets in scratch projects (§4.0); inspected ort-sys rc.15's prebuilt matrix (CUDA 13 only, no Intel Mac). **OpenAPI:** added `scripts/rust_port/_isolate.py` (safe import of `app`) and `export_openapi.py` → `docs/rust-port/openapi.json`. **Schema:** `dump_baseline_schema.py` → `docs/rust-port/schema/{baseline.sql, alembic_head_full.sql, HEAD}`; corrected head to `f0a1b2c3d4e5`; found schema drift (§6.1). **Inventory:** env vars → §8.1, localStorage + runtimeConfig → §9.1. Fixed the plan's `/api/person/{id}/media` method (POST). | OpenAPI: 121 paths / 137 operations / 152 schemas, 46 operations untyped. Schema: 90 objects at head, 65 in baseline. Compare: default-profile DB copy 8 differences (older revision + drift), Full-profile DB copy 0 differences. The real `bootstrap.yaml` and DB files were confirmed unmodified (timestamps). | P0-3 (API recordings) and P0-5 (parity fixtures) next; both need a copied profile with real media + models |
