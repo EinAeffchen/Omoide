@@ -1,6 +1,7 @@
 //! ONNX inference and ML algorithms: CLIP, faces, RAM++, tagging, clustering,
 //! phash, blur. PLAN.md §5, phase 2.
 
+pub mod blur;
 pub mod clip;
 pub mod cv;
 pub mod download;
