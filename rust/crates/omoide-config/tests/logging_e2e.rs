@@ -15,7 +15,10 @@ fn log_file_in_profile_logs_dir() {
     init_logging(); // idempotent
     let log_dir = settings.general.data_dir.join("logs");
     let path = configure_file_logging(&log_dir).expect("file logging enabled");
-    assert_eq!(path, std::path::absolute(log_dir.join("omoide.log")).unwrap());
+    assert_eq!(
+        path,
+        std::path::absolute(log_dir.join("omoide.log")).unwrap()
+    );
     tracing::info!(target: "omoide_config", "hello from the e2e test");
 
     let _ = std::panic::catch_unwind(|| panic!("deliberate test panic"));
