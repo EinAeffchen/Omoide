@@ -1,1 +1,21 @@
-//! ONNX inference and ML algorithms: CLIP, faces, RAM++, tagging, clustering, phash, blur. PLAN.md §5, phase 2.
+//! ONNX inference and ML algorithms: CLIP, faces, RAM++, tagging, clustering,
+//! phash, blur. PLAN.md §5, phase 2.
+
+pub mod session;
+
+use std::path::PathBuf;
+
+#[derive(Debug, thiserror::Error)]
+pub enum MlError {
+    #[error("ONNX Runtime: {0}")]
+    Ort(#[from] ort::Error),
+    #[error("model file not found: {}", .0.display())]
+    MissingFile(PathBuf),
+    #[error("I/O error on {}: {source}", path.display())]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("{0}")]
+    Model(String),
+}

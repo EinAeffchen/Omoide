@@ -11,4 +11,24 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+ort.workspace = true
+ndarray.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
 
+[dev-dependencies]
+omoide-config = { workspace = true, default-features = false }
+
+[features]
+# ONNX Runtime execution providers (PLAN.md §5.1). CPU is always available;
+# each feature makes ort download/link a build with that provider.
+cuda = ["ort/cuda"]
+tensorrt = ["ort/tensorrt"]
+rocm = ["ort/rocm"]
+migraphx = ["ort/migraphx"]
+directml = ["ort/directml"]
+coreml = ["ort/coreml"]
+# Load onnxruntime.dll/.so at runtime (`ORT_DYLIB_PATH`) instead of linking
+# the prebuilt static library, e.g. against the Python wheel's DLL. Needed on
+# Windows with an MSVC toolset older than 14.40 (PLAN.md §16 F47).
+load-dynamic = ["ort/load-dynamic"]
