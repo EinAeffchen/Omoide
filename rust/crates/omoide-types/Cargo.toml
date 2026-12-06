@@ -14,3 +14,5 @@ workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
+indexmap = { workspace = true }
+omoide-config = { workspace = true, default-features = false }

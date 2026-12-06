@@ -2364,6 +2364,8 @@ name = "omoide-types"
 version = "0.7.7"
 dependencies = [
  "chrono",
+ "indexmap",
+ "omoide-config",
  "serde",
  "serde_json",
 ]

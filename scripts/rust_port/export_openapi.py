@@ -34,7 +34,7 @@ def main() -> int:
         schema = app.openapi()
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(
-            json.dumps(schema, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
+            json.dumps(schema, indent=2, ensure_ascii=False) + "\n",
             encoding="utf-8",
         )
         paths = schema.get("paths", {})
