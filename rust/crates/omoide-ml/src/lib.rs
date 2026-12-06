@@ -7,6 +7,7 @@ pub mod cluster;
 pub mod cv;
 pub mod download;
 pub mod faces;
+pub mod geocode;
 pub mod onnx_proto;
 pub mod phash;
 pub mod pillow;

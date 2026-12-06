@@ -65,7 +65,6 @@ nalgebra = "0.35.0"
 rustdct = "0.7.1"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 caseless = "0.2.2"
-reverse_geocoder = "4.1.1"
 
 # DB (libsqlite3-sys must stay 0.37.x for sqlx 0.9.1)
 sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "macros", "json", "chrono"] }

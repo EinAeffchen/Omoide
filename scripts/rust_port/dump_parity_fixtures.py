@@ -671,7 +671,8 @@ def dump_geocode(db_path: Path) -> None:
     coords += [(lat, lon) for lat in range(-60, 75, 15) for lon in range(-180, 180, 20)]
     coords += [(35.6586, 139.7454), (48.8584, 2.2945), (40.6892, -74.0445), (-33.8568, 151.2153), (0.0, 0.0), (89.9, 0.0)]
     results = rg.search(coords, mode=1, verbose=False)
-    write_json(OUT / "geocode" / "geocode.json", [{"lat": c[0], "lon": c[1], **dict(r)} for c, r in zip(coords, results)])
+    # "query" is the input; the result's own lat/lon are the matched city's.
+    write_json(OUT / "geocode" / "geocode.json", [{"query": [c[0], c[1]], **dict(r)} for c, r in zip(coords, results)])
     log(f"  geocode: {len(coords)} coordinates")
 
 
