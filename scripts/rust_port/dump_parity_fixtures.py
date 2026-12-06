@@ -475,7 +475,7 @@ def dump_tagging(manifest, scenes) -> None:
     from app.models import Media
     from app.processors.auto_tagger import AutoTagger
     from app.tagging import sanitize_custom_tag_list
-    from app.tagging_features import make_tag_views
+    from app.tagging_features import make_tag_views, stored_vectors
     from app.tagging_service import TagDetector
 
     tags = sanitize_custom_tag_list(list(AutoTagger.default_tags) + list(settings.tagging.custom_tags))
@@ -499,6 +499,17 @@ def dump_tagging(manifest, scenes) -> None:
         out[backend] = {"signature": detector.signature, "thresholds": dict(zip(tags, detector.thresholds.tolist())), "predictions": preds}
         log(f"  tagging {backend}: {len(preds)} media")
     settings.tagging.backend = "clip"
+    # Center mode scores the stored search embedding, not a fresh encoding.
+    ids, rows = [], []
+    with Session(db.engine) as session:
+        for m in real:
+            stored = stored_vectors(m["media_id"], session)
+            if stored is not None and len(stored):
+                ids.append(m["id"])
+                rows.append(np.asarray(stored[0], dtype=np.float32))
+    if rows:
+        save_npy(OUT / "tagging" / "stored_embeddings.npy", np.stack(rows))
+        write_json(OUT / "tagging" / "stored_embeddings.json", {"ids": ids})
     views = {}
     for mode in ("center", "full", "multi"):
         views[mode] = {mid: [list(v.size) for v in make_tag_views(sc.rgb, mode)] for mid, sc in list(scenes.items())[:40]}

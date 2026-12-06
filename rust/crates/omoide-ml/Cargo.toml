@@ -25,6 +25,7 @@ zip.workspace = true
 memmap2.workspace = true
 ndarray-npy.workspace = true
 caseless.workspace = true
+indexmap.workspace = true
 sha2.workspace = true
 omoide-config = { workspace = true, default-features = false }
 

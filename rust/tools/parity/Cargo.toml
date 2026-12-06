@@ -20,3 +20,5 @@ omoide-ml = { workspace = true }
 ndarray = { workspace = true }
 ndarray-npy = { workspace = true }
 image = { workspace = true }
+omoide-config = { workspace = true, default-features = false }
+indexmap = { workspace = true }

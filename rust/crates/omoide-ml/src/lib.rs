@@ -9,6 +9,7 @@ pub mod onnx_proto;
 pub mod pillow;
 pub mod ram;
 pub mod session;
+pub mod tagging;
 
 use std::path::PathBuf;
 
