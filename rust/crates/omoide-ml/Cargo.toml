@@ -15,8 +15,14 @@ ort.workspace = true
 ndarray.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+tokenizers.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest = { workspace = true, features = ["blocking"] }
 
 [dev-dependencies]
+sha2.workspace = true
 omoide-config = { workspace = true, default-features = false }
 
 [features]

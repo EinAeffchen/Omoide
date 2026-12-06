@@ -1,6 +1,9 @@
 //! ONNX inference and ML algorithms: CLIP, faces, RAM++, tagging, clustering,
 //! phash, blur. PLAN.md §5, phase 2.
 
+pub mod clip;
+pub mod download;
+pub mod pillow;
 pub mod session;
 
 use std::path::PathBuf;
@@ -16,6 +19,8 @@ pub enum MlError {
         path: PathBuf,
         source: std::io::Error,
     },
+    #[error("download of {url} failed: {message}")]
+    Download { url: String, message: String },
     #[error("{0}")]
     Model(String),
 }
