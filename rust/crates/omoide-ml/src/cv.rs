@@ -570,6 +570,11 @@ where
     np_pairwise_sum(&a[..n2]) + np_pairwise_sum(&a[n2..])
 }
 
+/// numpy's float64 `add.reduce` (`np.sum`, `np.mean`'s numerator).
+pub fn np_pairwise_sum_f64(a: &[f64]) -> f64 {
+    np_pairwise_sum(a)
+}
+
 /// numpy's float32 `add.reduce`.
 pub fn np_pairwise_sum_f32(a: &[f32]) -> f32 {
     np_pairwise_sum(a)

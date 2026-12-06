@@ -3,6 +3,7 @@
 
 pub mod blur;
 pub mod clip;
+pub mod cluster;
 pub mod cv;
 pub mod download;
 pub mod faces;
