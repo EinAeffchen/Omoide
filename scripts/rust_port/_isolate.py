@@ -22,6 +22,28 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
+# The real OS config dir, captured before isolate() rewrites the env vars.
+_ORIGINAL_CONFIG_BASE = (
+    os.getenv("APPDATA") if sys.platform == "win32" else os.getenv("XDG_CONFIG_HOME")
+)
+
+
+def real_config_dir() -> Path:
+    """The user's real ``<config>/omoide`` dir = the *default* profile.
+
+    It's the development profile (see memory smol-test-data-policy). Never use
+    the bootstrap's active profile, which may be the user's real library.
+    """
+    if _ORIGINAL_CONFIG_BASE:
+        base = Path(_ORIGINAL_CONFIG_BASE)
+    elif sys.platform == "win32":
+        base = Path.home() / "AppData" / "Roaming"
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path.home() / ".config"
+    return base / "omoide"
+
 # Variables that would redirect the app to real data or change its mode.
 _STRIP_EXACT = {"IS_DOCKER", "DATA_DIR", "SQLITE_VEC_PATH", "CUSTOM_TAGS", "DOMAIN"}
 _STRIP_PREFIX = ("OMOIDE_",)
@@ -46,8 +68,93 @@ def isolate(root: Path | None = None) -> Path:
     return root
 
 
+def _link_dir(link: Path, target: Path) -> None:
+    """Directory link that needs no admin rights (junction on Windows)."""
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def unlink_dirs(root: Path) -> None:
+    """Remove the directory links below ``root`` (never their targets)."""
+    for link in (root / "omoide" / "models", root / "profile" / ".omoide" / "thumbnails"):
+        if os.path.islink(link) or (hasattr(os.path, "isjunction") and os.path.isjunction(link)):
+            os.rmdir(link) if sys.platform == "win32" else link.unlink()
+
+
+def isolate_with_profile_copy(
+    source: Path | None = None,
+    *,
+    link_models: bool = True,
+    link_thumbnails: bool = True,
+) -> tuple[Path, Path]:
+    """Isolate, then activate a COPY of the default profile (config + DB).
+
+    Layout under the temp ``root``:
+      omoide/bootstrap.yaml   active_profile -> root/profile
+      omoide/models           junction -> real models dir (downloads land there)
+      profile/config.yaml     copy, with all media dirs forced read_only, no file
+                              writes (location/XMP), no auto-scan, no update check
+      profile/database/       copy of omoide.db (+ -wal/-shm)
+      profile/.omoide/thumbnails  junction -> real thumbnails (read for serving)
+    Returns ``(root, profile_dir)``. Call ``unlink_dirs(root)`` before deleting root.
+    """
+    import shutil
+
+    import yaml
+
+    source = Path(source) if source else real_config_dir()
+    if not (source / "config.yaml").is_file():
+        raise FileNotFoundError(f"no config.yaml in source profile {source}")
+    root = isolate()
+    profile = root / "profile"
+    (profile / "database").mkdir(parents=True)
+
+    config = yaml.safe_load((source / "config.yaml").read_text(encoding="utf-8")) or {}
+    general = config.setdefault("general", {})
+    for media_dir in general.get("media_dirs") or []:
+        if isinstance(media_dir, dict):
+            media_dir["read_only"] = True
+    general["write_location_to_files"] = False
+    general["write_xmp_sidecars"] = False
+    general["update_check_repo"] = None
+    config.setdefault("scan", {})["auto_scan"] = False
+    (profile / "config.yaml").write_text(
+        yaml.safe_dump(config, sort_keys=False, allow_unicode=True), encoding="utf-8"
+    )
+
+    db = source / "database" / "omoide.db"
+    for suffix in ("", "-wal", "-shm"):
+        src = db.with_name(db.name + suffix)
+        if src.exists():
+            shutil.copy2(src, profile / "database" / src.name)
+
+    config_dir = root / "omoide"
+    config_dir.mkdir()
+    (config_dir / "bootstrap.yaml").write_text(
+        yaml.safe_dump(
+            {"active_profile": str(profile), "profiles": [{"name": "PortFixture", "path": str(profile)}]}
+        ),
+        encoding="utf-8",
+    )
+    if link_models and (source / "models").is_dir():
+        _link_dir(config_dir / "models", source / "models")
+    thumbs = source / ".omoide" / "thumbnails"
+    if link_thumbnails and thumbs.is_dir():
+        _link_dir(profile / ".omoide" / "thumbnails", thumbs)
+    return root, profile
+
+
 def assert_isolated(root: Path) -> None:
-    """Fail loudly if the loaded settings point outside ``root``."""
+    """Fail loudly if the loaded settings point outside ``root``.
+
+    Uses absolute (not resolved) paths: models/thumbnails may be junctions to
+    the real default profile on purpose.
+    """
     from app.config import settings
 
     root = Path(root).resolve()
@@ -56,6 +163,6 @@ def assert_isolated(root: Path) -> None:
         ("database_dir", settings.general.database_dir),
         ("models_dir", settings.general.models_dir),
     ):
-        resolved = Path(path).resolve()
-        if root != resolved and root not in resolved.parents:
-            raise RuntimeError(f"{label} escaped isolation: {resolved} (root {root})")
+        absolute = Path(os.path.abspath(path))
+        if root != absolute and root not in absolute.parents:
+            raise RuntimeError(f"{label} escaped isolation: {absolute} (root {root})")

@@ -1,0 +1,31 @@
+# Rust port fixtures (generated, not committed)
+
+Everything in this folder except this README is **gitignored**. The fixtures
+contain file paths, person names and pictures from the development library, so
+they must never be committed or published. Regenerate them locally.
+
+All generators run on a **copy** of the default development profile
+(`%APPDATA%\omoide`, never `M:` or the original Full profile) through
+`scripts/rust_port/_isolate.py`:
+- the profile's `config.yaml` and DB are copied into a temp dir
+- media dirs are forced `read_only`; location/XMP file writes, auto-scan and the
+  update check are disabled
+- the models dir and thumbnails are directory junctions to the real ones, so
+  missing models are downloaded once into the real models dir (as the app does)
+
+| Generator | Output | Plan task |
+|---|---|---|
+| `uv run python -W ignore scripts/rust_port/record_api.py` | `api/NNN_*.json` + `api/index.json` (request/response pairs; replay in file order) | P0-3 |
+| `uv run python -W ignore scripts/rust_port/dump_parity_fixtures.py` | `manifest.json`, `media/synthetic/`, `out/**` (reference outputs) | P0-5 |
+
+`dump_parity_fixtures.py --sections a,b` runs single sections: `media, frames,
+clip, faces, ram, tagging, phash, blur, scenes, cluster, geocode`. `media`
+builds `manifest.json` and is reused by later runs. The Rust parity tests in
+`rust/tools/parity` read `manifest.json` and `out/` and check the tolerances in
+PLAN.md §10.2.
+
+Recorded paths of the temp copy appear as `{{ROOT}}` in the API recordings.
+Real media referenced by `manifest.json` stays in place (its `sha256` detects
+changes); synthetic media lives in `media/synthetic/`.
+
+All references are computed on the **CPU execution provider**.
