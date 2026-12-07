@@ -727,7 +727,7 @@ mod tests {
         let small_at = sub_b_at + IFD_LEN;
         let large_at = small_at + small.len() as u32;
         let lossless_at = large_at + large.len() as u32;
-        let mut data = b"II* ".to_vec();
+        let mut data = vec![b'I', b'I', 42, 0];
         data.extend(ifd0_at.to_le_bytes());
         data.extend(ifd(vec![
             entry(330, 4, sub_a_at), // one SubIFD (B is chained after A)
