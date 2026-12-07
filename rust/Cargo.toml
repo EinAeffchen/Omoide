@@ -64,6 +64,8 @@ faer = "0.24.4"
 nalgebra = "0.35.0"
 rustdct = "0.7.1"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+tar = { version = "0.4.46", default-features = false }  # ffmpeg download (BtbN .tar.xz)
+lzma-rust2 = { version = "0.15.8", default-features = false, features = ["std", "xz"] }  # same version ort-sys uses
 caseless = "0.2.2"
 
 # DB (libsqlite3-sys must stay 0.37.x for sqlx 0.9.1)

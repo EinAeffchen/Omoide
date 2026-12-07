@@ -17,6 +17,8 @@ sha2 = { workspace = true }
 
 [dev-dependencies]
 omoide-ml = { workspace = true }
+omoide-media = { workspace = true }
+tempfile = { workspace = true }
 ndarray = { workspace = true }
 ndarray-npy = { workspace = true }
 image = { workspace = true }

@@ -17,6 +17,7 @@ All generators run on a **copy** of the default development profile
 |---|---|---|
 | `uv run python -W ignore scripts/rust_port/record_api.py` | `api/NNN_*.json` + `api/index.json` (request/response pairs; replay in file order) | P0-3 |
 | `uv run python -W ignore scripts/rust_port/dump_parity_fixtures.py` | `manifest.json`, `media/synthetic/`, `out/**` (reference outputs) | P0-5 |
+| `.venv/Scripts/python -I -W ignore scripts/rust_port/dump_ffmpeg_fixtures.py` | `out/ffmpeg/ffmpeg.json` (ffmpeg path, encoder choice, ffprobe JSON of the manifest videos; needs `manifest.json`) | P3-1 |
 
 `dump_parity_fixtures.py --sections a,b` runs single sections: `media, frames,
 clip, faces, ram, tagging, phash, blur, scenes, cluster, geocode`. `media`
