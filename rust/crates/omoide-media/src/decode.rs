@@ -40,7 +40,8 @@ pub enum DecodeError {
 pub enum Container {
     Jpeg,
     Heif,
-    /// A RAW file's embedded preview (already decoded).
+    /// A RAW file's preview decoded by rawler (non-TIFF RAW formats; a
+    /// TIFF-based RAW's embedded JPEG opens as `Jpeg`).
     RawPreview,
     /// Anything the `image` crate reads (PNG, GIF, BMP, TIFF, WebP, …).
     Other(ImageFormat),
@@ -58,6 +59,9 @@ pub struct OpenedImage {
     orientation: u32,
     /// The RAW preview, decoded when the file is opened.
     preview: Option<DynamicImage>,
+    /// Already "loaded" in Pillow's sense, so `draft()` has no effect: a RAW
+    /// file's embedded JPEG (`app/raw.py` calls `image.load()`, §16 F102).
+    loaded: bool,
 }
 
 pub fn is_raw_path(path: &Path) -> bool {
@@ -95,6 +99,7 @@ pub fn open_bytes(path: &Path, data: Vec<u8>) -> Result<OpenedImage, DecodeError
             orientation,
             data,
             preview: None,
+            loaded: false,
         });
     }
     if heif::is_heif(&data) {
@@ -108,6 +113,7 @@ pub fn open_bytes(path: &Path, data: Vec<u8>) -> Result<OpenedImage, DecodeError
             orientation: 1,
             data: Vec::new(),
             preview: Some(img),
+            loaded: true,
         });
     }
     let format =
@@ -125,18 +131,30 @@ pub fn open_bytes(path: &Path, data: Vec<u8>) -> Result<OpenedImage, DecodeError
         orientation,
         data,
         preview: None,
+        loaded: false,
     })
 }
 
-/// rawpy's `extract_thumb()`: the embedded preview (rawler's largest
-/// preview, else its thumbnail). Python opens a JPEG preview as a JPEG and
-/// reads that JPEG's own EXIF; rawler hands back decoded pixels, so the
-/// orientation is 1 and `draft` does nothing (PLAN.md §16 F81).
+/// rawpy's `extract_thumb()`. For TIFF-based RAW (ARW, CR2, DNG, NEF,
+/// PEF, …) this is LibRaw's choice of embedded JPEG, opened as a JPEG like
+/// Python does (so `draft` scaling and the decode are Pillow's). LibRaw
+/// splices its own EXIF header into those bytes, carrying only the
+/// orientation that matters here: the container's `Orientation` through
+/// LibRaw's `flip` (identical for 1–8, 0 → 8). Other RAW (CR3, RAF, …) falls
+/// back to rawler's decoded preview (orientation 1, no `draft`; §16 F81).
 fn open_raw(path: &Path, data: Vec<u8>) -> Result<OpenedImage, DecodeError> {
     let err = |message: String| DecodeError::Decode {
         path: path.to_path_buf(),
         message,
     };
+    if let Some(range) = embedded_jpeg(&data) {
+        let orientation = raw_orientation(&data);
+        let jpeg = data[range].to_vec();
+        let mut opened = open_bytes(path, jpeg)?;
+        opened.orientation = orientation;
+        opened.loaded = true;
+        return Ok(opened);
+    }
     let source = rawler::rawsource::RawSource::new_from_slice(&data);
     let decoder = rawler::get_decoder(&source).map_err(|e| err(e.to_string()))?;
     let params = rawler::decoders::RawDecodeParams::default();
@@ -155,7 +173,166 @@ fn open_raw(path: &Path, data: Vec<u8>) -> Result<OpenedImage, DecodeError> {
         orientation: 1,
         data: Vec::new(),
         preview: Some(preview),
+        loaded: true,
     })
+}
+
+/// The orientation LibRaw writes into the preview: the container's IFD0
+/// `Orientation` mapped through `flip` (`"50132467"[v & 7]`, then
+/// `"12435867"[flip]`), 1 without the tag.
+fn raw_orientation(data: &[u8]) -> u32 {
+    let value = exif::Reader::new()
+        .continue_on_error(true)
+        .read_from_container(&mut std::io::Cursor::new(data))
+        .or_else(|e| e.distill_partial_result(|_| {}))
+        .ok()
+        .and_then(|e| {
+            e.get_field(exif::Tag::Orientation, exif::In::PRIMARY)
+                .and_then(|f| f.value.get_uint(0))
+        });
+    match value {
+        None => 1,
+        Some(v) => match v & 7 {
+            0 => 8,
+            o => o,
+        },
+    }
+}
+
+/// The largest baseline/progressive JPEG referenced by a TIFF-based RAW's
+/// IFDs (IFD chain, `SubIFDs`, `ExifIFD`): `JPEGInterchangeFormat` and
+/// single-strip JPEG-compressed images, sized by their own SOF; the first
+/// one wins a tie. Lossless JPEG (the raw data of CR2/DNG) is skipped.
+pub fn embedded_jpeg(data: &[u8]) -> Option<std::ops::Range<usize>> {
+    let big = match data.get(..4)? {
+        [b'I', b'I', 42, 0] => false,
+        [b'M', b'M', 0, 42] => true,
+        _ => return None,
+    };
+    let u16_at = |o: usize| -> Option<u32> {
+        let b: [u8; 2] = data.get(o..o + 2)?.try_into().ok()?;
+        Some(u32::from(if big {
+            u16::from_be_bytes(b)
+        } else {
+            u16::from_le_bytes(b)
+        }))
+    };
+    let u32_at = |o: usize| -> Option<u32> {
+        let b: [u8; 4] = data.get(o..o + 4)?.try_into().ok()?;
+        Some(if big {
+            u32::from_be_bytes(b)
+        } else {
+            u32::from_le_bytes(b)
+        })
+    };
+    // (type, count, value offset) → the values as u32
+    let values = |typ: u32, count: u32, at: usize| -> Vec<u32> {
+        let size = match typ {
+            3 => 2,
+            4 | 13 => 4,
+            _ => return Vec::new(),
+        };
+        let count = count.min(1024) as usize;
+        let base = if size * count <= 4 {
+            at
+        } else {
+            match u32_at(at) {
+                Some(o) => o as usize,
+                None => return Vec::new(),
+            }
+        };
+        (0..count)
+            .filter_map(|i| {
+                if size == 2 {
+                    u16_at(base + 2 * i)
+                } else {
+                    u32_at(base + 4 * i)
+                }
+            })
+            .collect()
+    };
+    let mut best: Option<(u64, std::ops::Range<usize>)> = None;
+    let mut consider = |offset: u32, length: u32| {
+        let (start, len) = (offset as usize, length as usize);
+        let Some(jpeg) = data.get(start..start.saturating_add(len)) else {
+            return;
+        };
+        if let Some((w, h)) = jpeg_sof_size(jpeg) {
+            let area = u64::from(w) * u64::from(h);
+            if best.as_ref().is_none_or(|(a, _)| area > *a) {
+                best = Some((area, start..start + len));
+            }
+        }
+    };
+    let mut queue = vec![u32_at(4)? as usize];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(ifd) = queue.pop() {
+        if ifd == 0 || !seen.insert(ifd) || seen.len() > 64 {
+            continue;
+        }
+        let Some(count) = u16_at(ifd) else { continue };
+        let (mut jif, mut jif_len) = (None, None);
+        let (mut strips, mut strip_counts, mut compression) = (Vec::new(), Vec::new(), 0);
+        let mut children = Vec::new();
+        for i in 0..count as usize {
+            let at = ifd + 2 + 12 * i;
+            let (Some(tag), Some(typ), Some(n)) = (u16_at(at), u16_at(at + 2), u32_at(at + 4))
+            else {
+                break;
+            };
+            let v = values(typ, n, at + 8);
+            match tag {
+                259 => compression = v.first().copied().unwrap_or(0),
+                273 => strips = v,
+                279 => strip_counts = v,
+                513 => jif = v.first().copied(),
+                514 => jif_len = v.first().copied(),
+                330 | 34665 => children.extend(v.iter().map(|&o| o as usize)),
+                _ => {}
+            }
+        }
+        if let (Some(o), Some(l)) = (jif, jif_len) {
+            consider(o, l);
+        }
+        if matches!(compression, 6 | 7) && strips.len() == 1 && strip_counts.len() == 1 {
+            consider(strips[0], strip_counts[0]);
+        }
+        let next = u32_at(ifd + 2 + 12 * count as usize).unwrap_or(0) as usize;
+        // depth-first in file order: next IFD after this IFD's children
+        queue.push(next);
+        queue.extend(children.into_iter().rev());
+    }
+    best.map(|(_, range)| range)
+}
+
+/// Width and height from a JPEG's SOF0/1/2 marker; `None` for other (e.g.
+/// lossless) JPEGs or broken data.
+fn jpeg_sof_size(jpeg: &[u8]) -> Option<(u32, u32)> {
+    if !jpeg.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    let mut i = 2;
+    while i + 4 <= jpeg.len() {
+        if jpeg[i] != 0xFF {
+            return None;
+        }
+        let marker = jpeg[i + 1];
+        if marker == 0xFF {
+            i += 1;
+            continue;
+        }
+        let len = usize::from(u16::from_be_bytes([jpeg[i + 2], jpeg[i + 3]]));
+        match marker {
+            0xC0..=0xC2 => {
+                let h = u16::from_be_bytes([*jpeg.get(i + 5)?, *jpeg.get(i + 6)?]);
+                let w = u16::from_be_bytes([*jpeg.get(i + 7)?, *jpeg.get(i + 8)?]);
+                return (w > 0 && h > 0).then_some((u32::from(w), u32::from(h)));
+            }
+            0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF | 0xDA | 0xD9 => return None,
+            _ => i += 2 + len,
+        }
+    }
+    None
 }
 
 impl OpenedImage {
@@ -194,9 +371,10 @@ impl OpenedImage {
     }
 
     /// Pillow's `JpegImageFile.draft` scale: `min(w // rw, h // rh)` rounded
-    /// down to 8, 4, 2 or 1 (1 for other formats).
+    /// down to 8, 4, 2 or 1 (1 for other formats and for RAW previews,
+    /// which Python has already loaded).
     pub fn draft_scale(&self, (rw, rh): (u32, u32)) -> u32 {
-        if self.container != Container::Jpeg || rw == 0 || rh == 0 {
+        if self.container != Container::Jpeg || self.loaded || rw == 0 || rh == 0 {
             return 1;
         }
         let scale = (self.width / rw).min(self.height / rh);
@@ -506,6 +684,77 @@ pub fn pillow_convert_rgb(img: &DynamicImage) -> RgbImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A little-endian TIFF: IFD0 with a `JPEGInterchangeFormat` preview,
+    /// a SubIFD with a larger JPEG strip, and a SubIFD with an even larger
+    /// lossless (SOF3) JPEG that must be skipped.
+    #[test]
+    fn embedded_jpeg_picks_largest_lossy_preview() {
+        let jpeg = |w: u32, h: u32| {
+            let img = DynamicImage::ImageRgb8(RgbImage::new(w, h));
+            let mut out = Vec::new();
+            img.write_to(&mut std::io::Cursor::new(&mut out), ImageFormat::Jpeg)
+                .unwrap();
+            out
+        };
+        let small = jpeg(16, 8);
+        let large = jpeg(64, 32);
+        // SOI + SOF3 (lossless) declaring 4000x3000
+        let lossless = vec![
+            0xFF, 0xD8, 0xFF, 0xC3, 0, 11, 8, 0x0B, 0xB8, 0x0F, 0xA0, 1, 1, 0x11, 0, 0xFF, 0xD9,
+        ];
+        let entry = |tag: u16, typ: u16, value: u32| {
+            let mut e = Vec::new();
+            e.extend(tag.to_le_bytes());
+            e.extend(typ.to_le_bytes());
+            e.extend(1u32.to_le_bytes());
+            e.extend(value.to_le_bytes());
+            e
+        };
+        let ifd = |entries: Vec<Vec<u8>>| {
+            let mut out = (entries.len() as u16).to_le_bytes().to_vec();
+            for e in entries {
+                out.extend(e);
+            }
+            out.extend(0u32.to_le_bytes());
+            out
+        };
+        // layout: header(8) | IFD0 | SubIFD A | SubIFD B | small | large | lossless
+        const IFD_LEN: u32 = 2 + 3 * 12 + 4;
+        let ifd0_at = 8u32;
+        let sub_a_at = ifd0_at + IFD_LEN;
+        let sub_b_at = sub_a_at + IFD_LEN;
+        let small_at = sub_b_at + IFD_LEN;
+        let large_at = small_at + small.len() as u32;
+        let lossless_at = large_at + large.len() as u32;
+        let mut data = b"II* ".to_vec();
+        data.extend(ifd0_at.to_le_bytes());
+        data.extend(ifd(vec![
+            entry(330, 4, sub_a_at), // one SubIFD (B is chained after A)
+            entry(513, 4, small_at),
+            entry(514, 4, small.len() as u32),
+        ]));
+        let mut sub_a = ifd(vec![
+            entry(259, 3, 7),
+            entry(273, 4, large_at),
+            entry(279, 4, large.len() as u32),
+        ]);
+        let n = sub_a.len();
+        sub_a[n - 4..].copy_from_slice(&sub_b_at.to_le_bytes());
+        data.extend(sub_a);
+        data.extend(ifd(vec![
+            entry(259, 3, 7),
+            entry(273, 4, lossless_at),
+            entry(279, 4, lossless.len() as u32),
+        ]));
+        assert_eq!(data.len() as u32, small_at);
+        data.extend(&small);
+        data.extend(&large);
+        data.extend(&lossless);
+        let range = embedded_jpeg(&data).unwrap();
+        assert_eq!(&data[range], &large[..]);
+        assert_eq!(embedded_jpeg(b"not a tiff"), None);
+    }
 
     #[test]
     fn transpose_matches_pillow_definitions() {

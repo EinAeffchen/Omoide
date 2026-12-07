@@ -229,6 +229,9 @@ def build_media(db_path: Path, limit: int) -> list[dict]:
     add("animated.gif", "image", "3-frame animated GIF")
 
     items.extend(build_videos([Path(rows[m][0]) for m in face_rich[:6] if Path(rows[m][0]).is_file()]))
+    # User-provided RAW samples copied in by add_raw_samples.py (R14)
+    from add_raw_samples import raw_items
+    items.extend(raw_items())
     log(f"  {len(items)} media total")
     return items
 

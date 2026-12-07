@@ -5,11 +5,16 @@ Writes `fixtures/out/exif/`:
   - `record`: the `ExifData` fields `ExifProcessor._process_image` /
     `_process_video` would add (`null`: nothing added, i.e. the marker row)
   - `fixed`: `record` with the port's fixes patched into Python (PLAN.md
-    §16.1): F94 trailing NULs stripped, F95 UTF-8 strings decoded as
+    §16.1): F94 trailing NULs stripped (and trailing spaces of make/model), F95 UTF-8 strings decoded as
     UTF-8, F96 a multi-value `ISOSpeedRatings` takes its first value, F97
-    an empty video model is `null`
+    an empty video model is `null`, F98 a bad value (NaN, not a number, a
+    GPS coordinate without 1-3 finite parts or out of range, an
+    unparsable video date) drops only its field, F99 RAW EXIF comes from
+    the RAW file itself (Pillow `Exif.load` on the TIFF container) instead
+    of LibRaw's synthetic header in the preview
   - `taken`: `media_files._read_exif_datetime` (images) or
-    `_parse_video_creation_time(creation_time)` (videos, local time)
+    `_parse_video_creation_time(creation_time)` (videos, local time);
+    `taken_fixed` the same with F99 (RAW: the container's EXIF)
 - `extras/`: synthetic JPEG/PNG/WebP files with crafted EXIF (piexif) and
   MP4s with container tags (ffmpeg), for the edge cases the manifest lacks
 
@@ -20,6 +25,7 @@ Runs on a throwaway profile through `_isolate`; reads only fixture media.
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -64,6 +70,14 @@ def make_extras(folder: Path, ffmpeg: str) -> list[dict]:
     jpeg("datetime_only", {T.DateTime: b"2019:12:31 23:59:58"}, {E.FocalLengthIn35mmFilm: 0})
     jpeg("exposure_whole", {}, {E.ExposureTime: (2, 1), E.FNumber: (1, 1)})
     jpeg("gps_no_ref", {}, {}, {G.GPSLatitude: ((1, 1), (2, 1), (3, 1))})
+    jpeg("gps_two_parts", {}, {}, {G.GPSLatitudeRef: b"N", G.GPSLatitude: ((48, 1), (30, 1)),
+                                   G.GPSLongitudeRef: b"W", G.GPSLongitude: ((2, 1), (15, 1), (0, 1))})
+    jpeg("gps_out_of_range", {T.Make: b"Range"}, {E.FNumber: (0, 0), E.FocalLengthIn35mmFilm: 50},
+         {G.GPSLatitudeRef: b"N", G.GPSLatitude: ((95, 1), (0, 1), (0, 1)),
+          G.GPSLongitudeRef: b"E", G.GPSLongitude: ((10, 1), (0, 1), (0, 1))})
+    jpeg("gps_no_fix", {T.Model: b"NoFix"}, {E.ExposureTime: (0, 0)},
+         {G.GPSLatitudeRef: b"N", G.GPSLatitude: ((0, 0), (0, 0), (0, 0)),
+          G.GPSLongitudeRef: b"E", G.GPSLongitude: ((0, 0), (0, 0), (0, 0))})
     jpeg("png_exif", {T.Make: b"PngCam"}, {E.DateTimeOriginal: b"2018:08:08 08:08:08"}, fmt="PNG")
     jpeg("webp_exif", {T.Make: b"WebpCam"}, {E.ISOSpeedRatings: 50}, fmt="WEBP")
     plain = folder / "no_exif.jpg"
@@ -102,7 +116,7 @@ def main() -> None:
     from app import media_files
     from app.ffmpeg import ensure_ffmpeg_available
     from app.processors import exif as exif_mod
-    from app.raw import open_image
+    from app.raw import RAW_SUFFIXES, open_image
 
     assert_isolated(root)
     items = json.loads((FIXTURES / "manifest.json").read_text(encoding="utf-8"))["items"]
@@ -146,15 +160,74 @@ def main() -> None:
         except (UnicodeEncodeError, UnicodeDecodeError):
             return value
 
+    def finite(value):
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        return number if math.isfinite(number) else None
+
+    raw_exif = {}
+
+    def container_exif(path: Path):
+        """F99: the RAW file's own EXIF, as Pillow reads a TIFF."""
+        from PIL import Image as PilImage
+        exif = PilImage.Exif()
+        exif.load(path.read_bytes())
+        return SimpleNamespace(getexif=lambda: exif, _getexif=lambda: None)
+
     def fixed_read(img):
+        if raw_exif.get("img") is not None:
+            img = raw_exif["img"]
         named, gps = original_read(img)
         named = {k: fix_text(v) for k, v in named.items()}
+        for key in ("Make", "Model"):  # F94: padding spaces too
+            if key in named:
+                named[key] = str(named[key]).rstrip() or None
         if isinstance(named.get("ISOSpeedRatings"), tuple):
             named["ISOSpeedRatings"] = named["ISOSpeedRatings"][0] if named["ISOSpeedRatings"] else None
+        # F98: bad numbers drop their field
+        for key in ("ISOSpeedRatings", "FNumber", "FocalLengthIn35mmFilm"):
+            if named.get(key) and finite(named[key]) is None:
+                named.pop(key)
+        if "ISOSpeedRatings" in named and named["ISOSpeedRatings"]:
+            named["ISOSpeedRatings"] = int(finite(named["ISOSpeedRatings"]))
+        exp = named.get("ExposureTime")
+        if exp and not isinstance(exp, str) and finite(exp) is None:
+            named.pop("ExposureTime")
         return named, gps
 
+    original_to_decimal = exif_mod._to_decimal
+
+    def fixed_to_decimal(coord, ref):
+        parts = coord if isinstance(coord, tuple) else (coord,)
+        numbers = [finite(p) for p in parts]
+        if not 1 <= len(numbers) <= 3 or any(n is None for n in numbers):
+            return None
+        numbers += [0.0] * (3 - len(numbers))
+        dec = numbers[0] + numbers[1] / 60 + numbers[2] / 3600
+        if isinstance(ref, bytes):
+            ref = exif_mod._decode_bytes(ref)
+        if abs(dec) > (90 if ref in ("N", "S") else 180):
+            return None
+        return dec if ref in ("N", "E") else -dec
+
+    original_parser = exif_mod.parser
+
+    class FixedParser:
+        @staticmethod
+        def parse(value):
+            try:
+                return original_parser.parse(value)
+            except (ValueError, OverflowError):
+                return None
+
     def run(item, media, session, fixed: bool):
+        is_raw = Path(item["path"]).suffix.lower() in RAW_SUFFIXES
+        raw_exif["img"] = container_exif(Path(item["path"])) if fixed and is_raw else None
         exif_mod._read_image_exif = fixed_read if fixed else original_read
+        exif_mod._to_decimal = fixed_to_decimal if fixed else original_to_decimal
+        exif_mod.parser = FixedParser if fixed else original_parser
         try:
             if item["kind"] == "image" and Path(item["path"]).suffix.lower() != ".gif":
                 with open_image(Path(item["path"])) as img:
@@ -165,6 +238,8 @@ def main() -> None:
                     session.added[-1].model = None
         finally:
             exif_mod._read_image_exif = original_read
+            exif_mod._to_decimal = original_to_decimal
+            exif_mod.parser = original_parser
 
     res = {}
     for item in items + extras:
@@ -178,11 +253,14 @@ def main() -> None:
         if item["kind"] == "image" and path.suffix.lower() != ".gif":
             with open_image(path) as img:
                 row["taken"] = media_files._read_exif_datetime(img)
+            row["taken_fixed"] = (media_files._read_exif_datetime(container_exif(path))
+                                  if path.suffix.lower() in RAW_SUFFIXES else row["taken"])
         else:
             probe = media_files._ffprobe_json(path) or {}
             creation = (probe.get("format", {}).get("tags") or {}).get("creation_time")
             parsed = media_files._parse_video_creation_time(str(creation)) if creation else None
             row["taken"] = parsed.isoformat() if parsed else None
+            row["taken_fixed"] = row["taken"]
         row["record"] = record(session)
         row["fixed"] = record(fixed_session)
         res[item["id"]] = row

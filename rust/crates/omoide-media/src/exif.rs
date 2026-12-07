@@ -12,7 +12,9 @@
 //! Fixed here (PLAN.md §16.1): trailing NUL padding is stripped (F94),
 //! UTF-8 text is decoded as UTF-8 (F95), a multi-value `ISOSpeedRatings`
 //! takes its first value instead of losing the whole record (F96), and a
-//! video without a model gets `None`, not `""` (F97).
+//! video without a model gets `None`, not `""` (F97), and a bad value
+//! (NaN, text that isn't a number, a malformed or out-of-range GPS
+//! coordinate, an unparsable video date) drops only that field (F98).
 
 use std::path::Path;
 
@@ -34,8 +36,7 @@ pub struct ExifRecord {
     pub exposure_time: Option<String>,
     pub aperture: Option<String>,
     pub focal_length: Option<f64>,
-    /// NaN when the file's rational has a zero denominator (SQLite stores
-    /// NULL for it, like Python).
+    /// Decimal degrees; `None` when missing or invalid (F98).
     pub lat: Option<f64>,
     pub lon: Option<f64>,
 }
@@ -212,7 +213,12 @@ impl ImageExif {
     /// `ExifProcessor._process_image` without the database: the record, or
     /// `None` where Python logs "EXIF FAILED" and adds nothing.
     pub fn record(&self) -> Option<ExifRecord> {
-        let text = |v: Option<PyVal>| v.map(|v| v.py_str());
+        // F94: fixed-width padding (trailing spaces) is trimmed from the
+        // camera names; an empty name is `None`.
+        let text = |v: Option<PyVal>| {
+            v.map(|v| v.py_str().trim_end().to_owned())
+                .filter(|s| !s.is_empty())
+        };
         let make = text(self.named(Tag::Make.number()));
         let model = text(self.named(Tag::Model.number()));
         let dt = self
@@ -226,34 +232,37 @@ impl ImageExif {
             Some(PyVal::Tuple(t)) => t.into_iter().next(),
             other => other,
         };
-        let iso = match iso {
-            Some(v) if v.truthy() => Some(v.float().map(|f| f.trunc() as i64)?),
-            _ => None,
-        };
+        // F98: a bad value (NaN from a 0/0 rational, text that isn't a
+        // number) drops that field only; Python lost the whole record or
+        // stored "nan"/"Fnan".
+        let finite = |v: &PyVal| v.float().filter(|f| f.is_finite());
+        let iso = iso
+            .filter(PyVal::truthy)
+            .and_then(|v| finite(&v))
+            .map(|f| f.trunc() as i64);
         let exposure_time = self
             .named(Tag::ExposureTime.number())
             .filter(PyVal::truthy)
+            .filter(|v| !matches!(v, PyVal::Float(f) if !f.is_finite()))
             .map(|v| v.py_str());
-        let aperture = match self.named(Tag::FNumber.number()).filter(PyVal::truthy) {
-            Some(v) => Some(format!("F{}", py_fixed1(v.float()?))),
-            None => None,
-        };
-        let focal_length = match self
+        let aperture = self
+            .named(Tag::FNumber.number())
+            .filter(PyVal::truthy)
+            .and_then(|v| finite(&v))
+            .map(|f| format!("F{f:.1}"));
+        let focal_length = self
             .named(Tag::FocalLengthIn35mmFilm.number())
             .filter(PyVal::truthy)
-        {
-            Some(v) => Some(v.float()?),
-            None => None,
-        };
+            .and_then(|v| finite(&v));
 
-        let coord = |value: u16, reference: u16| -> Result<Option<f64>, ()> {
+        let coord = |value: u16, reference: u16| -> Option<f64> {
             match (self.gps(value), self.gps(reference)) {
-                (Some(v), Some(r)) if v.truthy() && r.truthy() => to_decimal(&v, &r).map(Some),
-                _ => Ok(None),
+                (Some(v), Some(r)) if v.truthy() && r.truthy() => to_decimal(&v, &r),
+                _ => None,
             }
         };
-        let lat = coord(Tag::GPSLatitude.number(), Tag::GPSLatitudeRef.number()).ok()?;
-        let lon = coord(Tag::GPSLongitude.number(), Tag::GPSLongitudeRef.number()).ok()?;
+        let lat = coord(Tag::GPSLatitude.number(), Tag::GPSLatitudeRef.number());
+        let lon = coord(Tag::GPSLongitude.number(), Tag::GPSLongitudeRef.number());
         Some(ExifRecord {
             make,
             model,
@@ -268,35 +277,38 @@ impl ImageExif {
     }
 }
 
-/// `f"{x:.1f}"` (Python spells NaN/infinity `nan`/`inf`).
-fn py_fixed1(x: f64) -> String {
-    if x.is_nan() {
-        "nan".into()
-    } else if x.is_infinite() {
-        if x > 0.0 { "inf" } else { "-inf" }.into()
-    } else {
-        format!("{x:.1}")
+/// `_to_decimal(coord, ref)`, negative unless the reference is exactly
+/// `N` or `E`. F98: one to three finite parts (missing ones count as 0)
+/// and a result within ±90 (`N`/`S`) or ±180, else `None` for this
+/// coordinate only (Python required exactly three parts and lost the
+/// record otherwise, and kept NaN).
+fn to_decimal(coord: &PyVal, reference: &PyVal) -> Option<f64> {
+    let parts: Vec<f64> = match coord {
+        PyVal::Tuple(parts) => parts.iter().map(PyVal::float).collect::<Option<_>>()?,
+        single => vec![single.float()?],
+    };
+    if !(1..=3).contains(&parts.len()) || parts.iter().any(|p| !p.is_finite()) {
+        return None;
     }
-}
-
-/// `_to_decimal(coord, ref)`: exactly three parts (`d, m, s = coord`, else
-/// Python raises and the record is lost); negative unless the reference is
-/// exactly `N` or `E`.
-fn to_decimal(coord: &PyVal, reference: &PyVal) -> Result<f64, ()> {
-    let PyVal::Tuple(parts) = coord else {
-        return Err(());
+    let part = |i: usize| parts.get(i).copied().unwrap_or(0.0);
+    let dec = part(0) + part(1) / 60.0 + part(2) / 3600.0;
+    let reference = match reference {
+        PyVal::Str(r) => r.as_str(),
+        _ => "",
     };
-    let [d, m, s] = parts.as_slice() else {
-        return Err(());
+    let limit = if matches!(reference, "N" | "S") {
+        90.0
+    } else {
+        180.0
     };
-    let (d, m, s) = (
-        d.float().ok_or(())?,
-        m.float().ok_or(())?,
-        s.float().ok_or(())?,
-    );
-    let dec = d + m / 60.0 + s / 3600.0;
-    let positive = matches!(reference, PyVal::Str(r) if r == "N" || r == "E");
-    Ok(if positive { dec } else { -dec })
+    if dec.abs() > limit {
+        return None;
+    }
+    Some(if matches!(reference, "N" | "E") {
+        dec
+    } else {
+        -dec
+    })
 }
 
 /// `datetime.strptime(value, "%Y:%m:%d %H:%M:%S")`: four-digit year, one or
@@ -435,7 +447,8 @@ pub fn video_exif_record(probe: &Json) -> Option<ExifRecord> {
     let timestamp = match tag("creation_time") {
         "" => None,
         // SQLAlchemy drops the offset when storing; keep the wall clock.
-        t => Some(parse_container_datetime(t)?.0),
+        // F98: an unparsable date drops the timestamp, not the record.
+        t => parse_container_datetime(t).map(|(naive, _)| naive),
     };
     let model = format!(
         "{}{}",
@@ -502,6 +515,34 @@ mod tests {
             Some(("2022-06-01 08:00:00".into(), None))
         );
         assert_eq!(p("garbage"), None);
+    }
+
+    #[test]
+    fn bad_values_drop_only_their_field() {
+        let f = |v: f64| PyVal::Float(v);
+        let n = PyVal::Str("N".into());
+        let w = PyVal::Str("W".into());
+        assert_eq!(
+            to_decimal(&PyVal::Tuple(vec![f(10.0), f(30.0)]), &n),
+            Some(10.5)
+        );
+        assert_eq!(to_decimal(&f(12.25), &w), Some(-12.25));
+        assert_eq!(
+            to_decimal(&PyVal::Tuple(vec![f(10.0), f(f64::NAN), f(0.0)]), &n),
+            None
+        );
+        assert_eq!(
+            to_decimal(&PyVal::Tuple(vec![f(95.0), f(0.0), f(0.0)]), &n),
+            None
+        );
+        assert_eq!(to_decimal(&PyVal::Tuple(vec![f(1.0); 4]), &n), None);
+        let probe = serde_json::json!({"format": {"tags": {
+            "creation_time": "not a date", "com.apple.quicktime.model": "iPhone"}}});
+        let record = video_exif_record(&probe).unwrap();
+        assert_eq!(
+            (record.model.as_deref(), record.timestamp),
+            (Some("iPhone"), None)
+        );
     }
 
     #[test]

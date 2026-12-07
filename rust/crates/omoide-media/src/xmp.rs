@@ -954,10 +954,12 @@ pub fn export_sidecar(
         "rdf:Bag",
     );
     let rating = media.rating.unwrap_or(0);
+    // F100: a non-favorite keeps its rating (Python wrote `min(0, rating)`,
+    // losing the stars; un-favoriting already sets the rating to 0).
     let rating = if media.is_favorite {
         rating.max(1)
     } else {
-        rating.min(0)
+        rating
     }
     .to_string();
     set_value(

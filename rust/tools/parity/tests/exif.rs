@@ -3,8 +3,9 @@
 //! (JPEG/PNG/WebP EXIF edge cases, MP4 container tags).
 //!
 //! The record is compared with Python's `fixed` record (Python with the
-//! port's F94–F97 fixes patched in); the taken date (`_read_exif_datetime`
-//! / `_parse_video_creation_time`) with Python as is. All fields must be
+//! port's F94–F99 fixes patched in); the taken date (`_read_exif_datetime`
+//! / `_parse_video_creation_time`) with `taken_fixed` (Python as is, except
+//! RAW files read their own EXIF, F99). All fields must be
 //! equal.
 //!
 //! `cargo test -p parity --release --test exif -- --ignored --nocapture`.
@@ -114,8 +115,8 @@ fn exif_matches_python() {
                 "{id}: record\n    got  {got_json}\n    want {want_rec}"
             ));
         }
-        if taken.as_deref() != row["taken"].as_str() {
-            failures.push(format!("{id}: taken {taken:?} vs {}", row["taken"]));
+        if taken.as_deref() != row["taken_fixed"].as_str() {
+            failures.push(format!("{id}: taken {taken:?} vs {}", row["taken_fixed"]));
         }
     }
     println!(

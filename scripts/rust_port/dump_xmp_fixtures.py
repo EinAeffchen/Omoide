@@ -7,7 +7,9 @@ Writes `fixtures/out/xmp/xmp.json`:
 - `values`: `values(read_tree(doc), name)`
 - `coordinate`: `coordinate(text, latitude)` (`null`: ValueError)
 - `export`: `export_sidecar` on a fresh or existing sidecar: the bytes, the
-  error, whether the file was (re)written
+  error, whether the file was (re)written. With the port's F100 fix patched
+  in (PLAN.md §16.1): a non-favorite exports its own rating, not
+  `min(0, rating)`
 - `import`: `import_sidecar` sequences; per step the media fields, the
   `ExifData` columns and `xmp_state` afterwards (or the error, with the
   media rolled back like the scanner's savepoint)
@@ -338,12 +340,27 @@ def run_imports() -> list[dict]:
 
 
 def run_exports() -> list[dict]:
+    import app.xmp as xmp
     from app.models import Person, PersonMediaLink
     from app.xmp import export_sidecar
+
+    current = {}
+    original_set = xmp._set
+
+    def fixed_set(root, name, content, container="rdf:Bag"):
+        # F100: a non-favorite keeps its rating
+        if name == "xmp:Rating":
+            m = current["media"]
+            rating = m.rating if m.rating is not None else 0
+            content = str(max(1, rating) if m.is_favorite else rating)
+        return original_set(root, name, content, container)
+
+    xmp._set = fixed_set
     out = []
     for spec in EXPORTS:
         case = Case(read_only=spec.get("read_only", False))
         media = case.media(**dict(spec["media"]))
+        current["media"] = media
         for name in spec["people"]:
             person = Person(name=name, appearance_count=1)
             case.session.add(person)
@@ -373,6 +390,7 @@ def run_exports() -> list[dict]:
             result["existing_after"] = (case.folder / existing).read_bytes().decode("utf-8")
         out.append({**spec, **result})
         case.close()
+    xmp._set = original_set
     return out
 
 
