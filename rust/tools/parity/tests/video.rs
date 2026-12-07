@@ -141,10 +141,24 @@ fn scene_detection_matches_python() {
             ));
         }
 
-        for (skip, want_v) in [
-            (2, &want["full_decode_scenes_frame_skip_2"]),
-            (0, &video_want["full_decode_scenes_frame_skip_0"]),
+        // Rust fixes F85, so it is compared with Python + the same fix
+        // (`fixed`); the unfixed results are only reported when they differ.
+        let fixed = &video_want["fixed"];
+        for (skip, want_v, python) in [
+            (
+                2,
+                &fixed["full_decode_scenes"]["2"],
+                &want["full_decode_scenes_frame_skip_2"],
+            ),
+            (
+                0,
+                &fixed["full_decode_scenes"]["0"],
+                &video_want["full_decode_scenes_frame_skip_0"],
+            ),
         ] {
+            if want_v != python {
+                println!("  skip {skip}: unfixed Python differs (F85): {python}");
+            }
             let started = std::time::Instant::now();
             let got = seconds(
                 &video::detect_scenes_full_decode(&fx.ffmpeg, &item.path, info.fps, skip).unwrap(),
@@ -164,7 +178,7 @@ fn scene_detection_matches_python() {
 
         let chosen =
             seconds(&video::detect_video_scenes(&fx.ffmpeg, &item.path, duration, 2).unwrap());
-        let chosen_want = want_pairs(&want["detect_video_scenes"]).unwrap();
+        let chosen_want = want_pairs(&fixed["detect_video_scenes"]).unwrap();
         if !same_pairs(&chosen, &chosen_want) {
             failures.push(format!(
                 "{}: detect_video_scenes {chosen:?} vs {chosen_want:?}",

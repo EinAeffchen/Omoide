@@ -555,11 +555,12 @@ impl HistogramDetector {
         }
     }
 
-    /// `process_frame`: the cut at `frame_num`, if any. Like the original,
-    /// `if not self._last_scene_cut` also re-arms on a cut at frame 0, so the
-    /// first reference is the first *non-zero* processed frame.
+    /// `process_frame`: the cut at `frame_num`, if any. The first processed
+    /// frame (frame 0) is the reference for `min_scene_len`. Fixed (F85): the
+    /// original's `if not self._last_scene_cut` also re-armed on frame 0, so
+    /// its reference was the first *non-zero* processed frame.
     fn process(&mut self, frame_num: i64, hist: [f32; 256]) -> Option<i64> {
-        if matches!(self.last_scene_cut, None | Some(0)) {
+        if self.last_scene_cut.is_none() {
             self.last_scene_cut = Some(frame_num);
         }
         let mut cut = None;
@@ -1052,21 +1053,19 @@ pub fn split_by_scenes(
 }
 
 /// The sample points of `_split_by_frames`: `max_frames` steps of
-/// `max(duration / max_frames, 2)` seconds before the end, plus the
-/// duration itself when the last sample is more than a second before it;
-/// `0, 1, 2, …` when the duration is unknown.
+/// `max(duration / max_frames, 2)` seconds before the end; `0, 1, 2, …` when
+/// the duration is unknown. Fixed (F84): Python also appended the duration
+/// itself when the last sample was more than a second before it, a seek that
+/// never returns a frame and only cost two extra ffmpeg runs; the last scene
+/// already ends at the duration.
 pub fn frame_sample_timestamps(duration: f64, max_frames: i64) -> Vec<f64> {
     let max_frames = max_frames.max(1);
     if duration > 0.0 {
         let step = (duration / max_frames as f64).max(2.0);
-        let mut ts: Vec<f64> = (0..max_frames)
+        (0..max_frames)
             .map(|i| (i as f64 * step).max(0.0))
             .filter(|&t| t < duration)
-            .collect();
-        if ts.last().is_some_and(|&t| t + 1.0 < duration) {
-            ts.push(duration);
-        }
-        ts
+            .collect()
     } else {
         (0..max_frames).map(|i| i as f64).collect()
     }
@@ -1325,31 +1324,23 @@ mod tests {
     }
 
     #[test]
-    fn detector_rearms_on_frame_zero() {
+    fn detector_measures_min_len_from_frame_zero() {
         let dark = luma_histogram(std::iter::repeat_n(10u8, 100));
         let bright = luma_histogram(std::iter::repeat_n(200u8, 100));
-        // frame_skip 2: frames 0, 3, 6, …; the reference becomes frame 3,
-        // so a change at frame 501 is too early and 504 cuts.
-        let mut d = HistogramDetector::new(500);
-        let mut cuts = Vec::new();
-        for i in 0..500 {
-            let f = i * 3;
-            let hist = if !(501..1200).contains(&f) {
-                dark
-            } else {
-                bright
-            };
-            cuts.extend(d.process(f, hist));
-        }
-        assert_eq!(cuts, vec![1200]);
-        let mut d = HistogramDetector::new(500);
-        let mut cuts = Vec::new();
-        for i in 0..500 {
-            let f = i * 3;
-            let hist = if f < 504 { dark } else { bright };
-            cuts.extend(d.process(f, hist));
-        }
-        assert_eq!(cuts, vec![504]);
+        let run = |step: usize, change_at: i64| {
+            let mut d = HistogramDetector::new(500);
+            let mut cuts = Vec::new();
+            for f in (0..1500).step_by(step) {
+                cuts.extend(d.process(f, if f < change_at { dark } else { bright }));
+            }
+            cuts
+        };
+        // F85 fixed: frame 0 is the reference, so a change at frame 501
+        // (frame_skip 2: frames 0, 3, …) cuts there; PySceneDetect needed 504.
+        assert_eq!(run(3, 501), vec![501]);
+        assert_eq!(run(1, 500), vec![500]);
+        // still too early
+        assert_eq!(run(3, 498), Vec::<i64>::new());
     }
 
     #[test]
@@ -1387,15 +1378,15 @@ mod tests {
     #[test]
     fn frame_sample_timestamps_like_python() {
         let ts = frame_sample_timestamps(80.0, 30);
-        assert_eq!(ts.len(), 31);
+        assert_eq!(ts.len(), 30);
         assert_eq!(ts[1], 80.0 / 30.0);
-        assert_eq!(*ts.last().unwrap(), 80.0);
-        // step floored at 2 s: 10 s → 0, 2, …, 8 (8 + 1 < 10 → 10 appended)
+        assert_eq!(*ts.last().unwrap(), 29.0 * 80.0 / 30.0);
+        // step floored at 2 s: 10 s → 0, 2, …, 8 (F84: no sample at 10)
         assert_eq!(
             frame_sample_timestamps(10.0, 30),
-            vec![0.0, 2.0, 4.0, 6.0, 8.0, 10.0]
+            vec![0.0, 2.0, 4.0, 6.0, 8.0]
         );
-        assert_eq!(frame_sample_timestamps(54.0, 30).len(), 28);
+        assert_eq!(frame_sample_timestamps(54.0, 30).len(), 27);
         assert_eq!(frame_sample_timestamps(0.0, 3), vec![0.0, 1.0, 2.0]);
         assert_eq!(frame_sample_timestamps(0.0, 0), vec![0.0]);
     }

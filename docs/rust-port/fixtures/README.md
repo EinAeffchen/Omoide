@@ -18,7 +18,7 @@ All generators run on a **copy** of the default development profile
 | `uv run python -W ignore scripts/rust_port/record_api.py` | `api/NNN_*.json` + `api/index.json` (request/response pairs; replay in file order) | P0-3 |
 | `uv run python -W ignore scripts/rust_port/dump_parity_fixtures.py` | `manifest.json`, `media/synthetic/`, `out/**` (reference outputs) | P0-5 |
 | `.venv/Scripts/python -I -W ignore scripts/rust_port/dump_ffmpeg_fixtures.py` | `out/ffmpeg/ffmpeg.json` (ffmpeg path, encoder choice, ffprobe JSON of the manifest videos; needs `manifest.json`) | P3-1 |
-| `.venv/Scripts/python -I -W ignore scripts/rust_port/dump_video_fixtures.py` | `out/video/` (`video.json`: frame info, full-decode scenes without frame skip, `_split_by_frames`/`split_video` scenes, per-sample video hashes; `<id>_frames_<n>.npy` processing frames and `<id>_thumb_<n>.jpg` scene thumbnails; needs `manifest.json`) | P3-4 |
+| `.venv/Scripts/python -I -W ignore scripts/rust_port/dump_video_fixtures.py` | `out/video/` (`video.json`: frame info, full-decode scenes without frame skip, a `fixed` block (scene results with the port's bug fixes patched into Python, PLAN §16.1), `_split_by_frames`/`split_video` scenes, per-sample video hashes; `<id>_frames_<n>.npy` processing frames and `<id>_thumb_<n>.jpg` scene thumbnails; needs `manifest.json`) | P3-4 |
 
 `dump_parity_fixtures.py --sections a,b` runs single sections: `media, frames,
 clip, faces, ram, tagging, phash, blur, scenes, cluster, geocode`. `media`
