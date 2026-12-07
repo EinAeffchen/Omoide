@@ -11,4 +11,23 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+omoide-config.workspace = true
+omoide-db.workspace = true
+omoide-media.workspace = true
+omoide-ml.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+image.workspace = true
+ndarray.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+
+[features]
+# Forwarded so tests can load onnxruntime from a path (ORT_DYLIB_PATH).
+load-dynamic = ["omoide-ml/load-dynamic"]
+
+[dev-dependencies]
+tempfile.workspace = true
 

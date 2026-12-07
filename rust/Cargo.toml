@@ -103,6 +103,7 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 tracing-appender = "0.2.5"
 sha2 = "0.11.3"
 chrono = { version = "0.4.45", features = ["serde"] }
+uuid = { version = "1.29.3", features = ["v4"] }  # processingtask ids (uuid4 strings, like Python)
 thiserror = "2.0.21"
 anyhow = "1.0.105"
 

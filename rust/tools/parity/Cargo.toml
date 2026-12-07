@@ -27,3 +27,7 @@ image = { workspace = true }
 turbojpeg = { workspace = true }
 omoide-config = { workspace = true, default-features = false }
 indexmap = { workspace = true }
+omoide-db = { workspace = true }
+omoide-tasks = { workspace = true }
+sqlx = { workspace = true }
+tokio = { workspace = true }

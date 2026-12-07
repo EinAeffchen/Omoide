@@ -15,6 +15,8 @@ sqlx.workspace = true
 libsqlite3-sys.workspace = true
 sqlite-vec.workspace = true
 serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 

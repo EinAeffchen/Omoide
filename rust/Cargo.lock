@@ -3643,6 +3643,7 @@ dependencies = [
 name = "omoide-db"
 version = "0.7.7"
 dependencies = [
+ "chrono",
  "libsqlite3-sys",
  "serde_json",
  "sqlite-vec",
@@ -3651,6 +3652,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -3711,6 +3713,21 @@ version = "0.7.7"
 [[package]]
 name = "omoide-tasks"
 version = "0.7.7"
+dependencies = [
+ "chrono",
+ "image",
+ "ndarray",
+ "omoide-config",
+ "omoide-db",
+ "omoide-media",
+ "omoide-ml",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "omoide-types"
@@ -3839,12 +3856,16 @@ dependencies = [
  "ndarray",
  "ndarray-npy",
  "omoide-config",
+ "omoide-db",
  "omoide-media",
  "omoide-ml",
+ "omoide-tasks",
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "sqlx",
  "tempfile",
+ "tokio",
  "turbojpeg",
 ]
 

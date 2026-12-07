@@ -6,6 +6,7 @@
 
 mod migrations;
 mod pool;
+pub mod repo;
 mod sqlite_vec;
 mod vec_tables;
 pub mod vectors;

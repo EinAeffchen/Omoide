@@ -1,0 +1,206 @@
+//! `process_media` loop behavior on a small synthetic library (EXIF and
+//! blur only, so no models): error paths, missing files, cancellation and
+//! the heavy-write lock. Python parity on real media is the parity crate's
+//! `processing` test.
+//!
+//! Needs onnxruntime only to link: `cargo test -p omoide-tasks --features load-dynamic`.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use omoide_config::AppSettings;
+use omoide_db::SqlitePool;
+use omoide_db::repo::tasks::{self, status};
+use omoide_tasks::concurrency::heavy_writer;
+use omoide_tasks::media_processing::run_media_processing;
+use omoide_tasks::processor::Context;
+use omoide_tasks::registry::Registry;
+use omoide_tasks::session::Session;
+use sqlx::Row;
+
+/// filename, extracted_scenes, laplacian_score, processing_error, missing, EXIF rows
+type MediaState = (String, bool, Option<f64>, Option<String>, bool, i64);
+
+struct Lib {
+    dir: tempfile::TempDir,
+    rt: tokio::runtime::Runtime,
+    pool: SqlitePool,
+    ctx: Context,
+}
+
+fn library() -> Lib {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = AppSettings::default();
+    settings.general.data_dir = dir.path().to_path_buf();
+    settings.processors.face_processor_active = false;
+    settings.processors.image_embedding_processor_active = false;
+    settings.tagging.auto_tagging = false;
+    std::fs::create_dir_all(settings.general.thumb_dir()).unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let pool = rt
+        .block_on(omoide_db::connect(&settings.general.database_path()))
+        .unwrap();
+    rt.block_on(omoide_db::prepare_database(&pool, 512))
+        .unwrap();
+    let media = dir.path().join("media");
+    std::fs::create_dir_all(&media).unwrap();
+    let files = [
+        ("a.png", Some(image::DynamicImage::new_rgb8(64, 48))),
+        ("b.png", Some(image::DynamicImage::new_luma8(40, 40))),
+        ("junk.jpg", None),
+        ("gone.jpg", None),
+    ];
+    for (i, (name, img)) in files.iter().enumerate() {
+        let path = media.join(name);
+        match img {
+            Some(img) => img.save(&path).unwrap(),
+            None if *name == "junk.jpg" => std::fs::write(&path, b"not an image at all").unwrap(),
+            None => {}
+        }
+        rt.block_on(
+            sqlx::query(
+                "INSERT INTO media (id, path, filename, size, views, inserted_at, created_at, faces_extracted, \
+                 embeddings_created, ran_auto_tagging, extracted_scenes, is_favorite, missing_confirmed) \
+                 VALUES (?, ?, ?, 1, 0, '2026-01-01 00:00:00.000000', '2026-01-01 00:00:00.000000', 0, 0, 0, 0, 0, 0)",
+            )
+            .bind(i as i64 + 1)
+            .bind(path.to_string_lossy().into_owned())
+            .bind(*name)
+            .execute(&pool),
+        )
+        .unwrap();
+    }
+    Lib {
+        dir,
+        rt,
+        pool,
+        ctx: Context {
+            settings: Arc::new(settings),
+            ffmpeg: None,
+        },
+    }
+}
+
+impl Lib {
+    fn task(&self) -> String {
+        self.rt.block_on(async {
+            let mut c = self.pool.acquire().await.unwrap();
+            tasks::create(&mut c, "process_media").await.unwrap()
+        })
+    }
+
+    fn row(&self, id: &str) -> tasks::TaskRow {
+        self.rt.block_on(async {
+            let mut c = self.pool.acquire().await.unwrap();
+            tasks::get(&mut c, id).await.unwrap().unwrap()
+        })
+    }
+
+    fn set_status(&self, id: &str, st: &str) {
+        self.rt.block_on(async {
+            let mut c = self.pool.acquire().await.unwrap();
+            tasks::set_status(&mut c, id, st).await.unwrap()
+        })
+    }
+
+    fn run(&self, registry: &Registry, task: &str) {
+        let mut s = Session::open(self.rt.handle().clone(), self.pool.clone()).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| run_media_processing(&mut s, &self.ctx, registry, task));
+        });
+    }
+
+    fn media(&self) -> Vec<MediaState> {
+        self.rt.block_on(async {
+            sqlx::query(
+                "SELECT m.filename, m.extracted_scenes, m.laplacian_score, m.processing_error, \
+                 m.missing_since IS NOT NULL AS missing, \
+                 (SELECT count(*) FROM exifdata e WHERE e.media_id = m.id) AS exif_rows \
+                 FROM media m ORDER BY m.id",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| {
+                (
+                    r.get("filename"),
+                    r.get("extracted_scenes"),
+                    r.get("laplacian_score"),
+                    r.get("processing_error"),
+                    r.get("missing"),
+                    r.get("exif_rows"),
+                )
+            })
+            .collect()
+        })
+    }
+}
+
+#[test]
+fn processes_and_records_failures() {
+    let lib = library();
+    let registry = Registry::new();
+    let task = lib.task();
+    lib.run(&registry, &task);
+    let t = lib.row(&task);
+    assert_eq!(
+        (t.status.as_str(), t.processed, t.total),
+        (status::COMPLETED, 3, 3)
+    );
+    assert!(t.started_at.is_some() && t.finished_at.is_some());
+    let m = lib.media();
+    // photos: scenes extracted, blur scored, an EXIF (marker) row
+    assert!(
+        m[0].1 && m[0].2.is_some() && m[0].3.is_none() && m[0].5 == 1,
+        "{:?}",
+        m[0]
+    );
+    assert!(m[1].1 && m[1].2.is_some() && m[1].5 == 1, "{:?}", m[1]);
+    // not an image: error recorded, all processors marked done
+    assert_eq!(
+        m[2].3.as_deref(),
+        Some("Unrecognized image format: PIL could not identify this file.")
+    );
+    assert_eq!((m[2].2, m[2].5), (Some(-1.0), 0));
+    // missing file: marked, not processed
+    assert!(m[3].4 && !m[3].1 && m[3].3.is_none(), "{:?}", m[3]);
+    assert!(omoide_tasks::state::get_task_progress(&task).is_none());
+
+    // nothing left: a second run completes with nothing to do
+    let again = lib.task();
+    lib.run(&registry, &again);
+    let t = lib.row(&again);
+    assert_eq!(
+        (t.status.as_str(), t.processed, t.total),
+        (status::COMPLETED, 0, 0)
+    );
+    drop(lib.dir);
+}
+
+#[test]
+fn cancelled_before_the_first_batch() {
+    let lib = library();
+    let registry = Registry::new();
+    let task = lib.task();
+    // the API cancels while the task waits for the heavy-write lock
+    let guard = heavy_writer("test", || false).unwrap();
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| lib.run(&registry, &task));
+        while lib.row(&task).status != status::RUNNING {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        lib.set_status(&task, status::CANCELLED);
+        worker.join().unwrap();
+    });
+    drop(guard);
+    let t = lib.row(&task);
+    assert_eq!((t.status.as_str(), t.processed), (status::CANCELLED, 0));
+    assert!(t.finished_at.is_some());
+    assert!(lib.media().iter().all(|m| !m.1), "nothing processed");
+
+    assert!(Path::new(&lib.ctx.settings.general.thumb_dir()).is_dir());
+}
