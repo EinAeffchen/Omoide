@@ -376,12 +376,7 @@ fn read_ppm(r: &mut impl BufRead) -> Option<RgbImage> {
 
 /// Python's `f"{ts}"` for the timestamps on ffmpeg's command line.
 fn py_float(v: f64) -> String {
-    let s = format!("{v}");
-    if v.is_finite() && !s.contains(['.', 'e', 'i', 'N']) {
-        format!("{s}.0")
-    } else {
-        s
-    }
+    crate::pyfmt::py_repr_f64(v)
 }
 
 // ---------------------------------------------------------------------------
