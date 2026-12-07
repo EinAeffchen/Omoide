@@ -1,5 +1,5 @@
 //! Photo frames for the processors: a port of `app/frames.py`
-//! (`processing_size`, `load_photo_scene`). Video frames: P3-4.
+//! (`processing_size`, `load_photo_scene`). Video frames: [`crate::video`].
 
 use std::path::Path;
 

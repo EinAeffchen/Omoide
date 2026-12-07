@@ -258,6 +258,29 @@ fn decode_jpeg(data: &[u8], denom: u32) -> Result<DynamicImage, String> {
     })
 }
 
+/// `cv2.imdecode(buf, cv2.IMREAD_COLOR)` for a JPEG: libjpeg-turbo straight
+/// to 3 channels (gray replicated), full scale. `None` when it fails.
+/// (OpenCV would also apply EXIF orientation; the ffmpeg-written frames
+/// this decodes carry none.)
+pub fn decode_jpeg_color(data: &[u8]) -> Option<RgbImage> {
+    let mut d = Decompressor::new().ok()?;
+    let header = d.read_header(data).ok()?;
+    let (w, h) = (header.width, header.height);
+    let mut pixels = vec![0u8; w * h * 3];
+    d.decompress(
+        data,
+        TjImage {
+            pixels: pixels.as_mut_slice(),
+            width: w,
+            pitch: w * 3,
+            height: h,
+            format: PixelFormat::RGB,
+        },
+    )
+    .ok()?;
+    RgbImage::from_raw(w as u32, h as u32, pixels)
+}
+
 /// Pillow opens CMYK JPEGs with rawmode `CMYK;I` (Adobe's inverted values)
 /// and converts with `cmyk2rgb`: `nk = 255 - k`, `c' = clip(nk - c·nk/255)`.
 fn cmyk_to_rgb(w: u32, h: u32, cmyk: &[u8]) -> RgbImage {

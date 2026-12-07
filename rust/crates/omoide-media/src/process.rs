@@ -64,6 +64,43 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    let out = run_silent_bytes(program, args, timeout)?;
+    Ok(Output {
+        status: out.status,
+        stdout: lossy(out.stdout),
+        stderr: lossy(out.stderr),
+    })
+}
+
+/// The undecoded output of a finished command (`text=False`).
+#[derive(Debug, Clone)]
+pub struct BytesOutput {
+    pub status: ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+impl BytesOutput {
+    pub fn success(&self) -> bool {
+        self.status.success()
+    }
+
+    /// The exit code; `-1` when killed by a signal.
+    pub fn code(&self) -> i32 {
+        self.status.code().unwrap_or(-1)
+    }
+}
+
+/// [`run_silent`] with binary output (frames on stdout).
+pub fn run_silent_bytes<I, S>(
+    program: impl AsRef<OsStr>,
+    args: I,
+    timeout: Duration,
+) -> Result<BytesOutput, RunError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     let mut child = silent_command(program)
         .args(args)
         .stdin(Stdio::null())
@@ -80,16 +117,16 @@ where
             return Err(RunError::Timeout(timeout));
         }
     };
-    Ok(Output {
+    Ok(BytesOutput {
         status,
-        stdout: lossy(stdout.join().unwrap_or_default()),
-        stderr: lossy(stderr.join().unwrap_or_default()),
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
     })
 }
 
 /// Reads a pipe to the end on its own thread, so a chatty child can't block
 /// on a full pipe while we wait for it.
-fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<Vec<u8>> {
+pub(crate) fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<Vec<u8>> {
     thread::spawn(move || {
         let mut buf = Vec::new();
         if let Some(mut pipe) = pipe {
@@ -99,7 +136,10 @@ fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<Vec<u8
     })
 }
 
-fn wait_timeout(child: &mut Child, timeout: Duration) -> std::io::Result<Option<ExitStatus>> {
+pub(crate) fn wait_timeout(
+    child: &mut Child,
+    timeout: Duration,
+) -> std::io::Result<Option<ExitStatus>> {
     let deadline = Instant::now() + timeout;
     let mut pause = Duration::from_millis(1);
     loop {
@@ -115,7 +155,7 @@ fn wait_timeout(child: &mut Child, timeout: Duration) -> std::io::Result<Option<
     }
 }
 
-fn lossy(bytes: Vec<u8>) -> String {
+pub(crate) fn lossy(bytes: Vec<u8>) -> String {
     match String::from_utf8(bytes) {
         Ok(s) => s,
         Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
