@@ -1,6 +1,9 @@
 //! ffmpeg/ffprobe, image decoding, thumbnails, EXIF/XMP, scene detection, conversion. PLAN.md §8.5, phase 3.
 
 pub mod accel;
+pub mod decode;
 pub mod ffmpeg;
+pub mod frames;
+pub mod heif;
 pub mod probe;
 pub mod process;

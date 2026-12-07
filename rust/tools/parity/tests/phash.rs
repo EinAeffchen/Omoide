@@ -4,13 +4,13 @@
 //! 1. the hash math on Pillow's own `convert("L")` output
 //!    (`out/phash/gray/`, from `scripts/rust_port/dump_phash_gray.py`) must
 //!    give the stored hash exactly;
-//! 2. end to end from the original file, decoded with the `image` crate
-//!    (P3-2 replaces the decoder; HEIF is skipped until then): the luma
-//!    planes and hashes are reported, and non-JPEG files must match exactly.
+//! 2. end to end from the original file, opened like `app/raw.py::open_image`
+//!    by `omoide_media::decode` (no draft, no transpose): every hash must
+//!    match exactly. HEIF needs `OMOIDE_LIBHEIF_PATH` (see `tests/decode.rs`).
 //!
-//! Video hashes need the ffmpeg frame grabber (P3) and are not checked here.
+//! Video hashes: P3-4 (`tests/scenes.rs`).
 //!
-//! `cargo test -p parity --test phash -- --ignored`.
+//! `cargo test -p parity --release --test phash -- --ignored`.
 
 use std::collections::BTreeMap;
 
@@ -48,7 +48,7 @@ fn phash_matches_python() {
         }
         checked += 1;
 
-        let Ok(img) = image::open(&item.path) else {
+        let Ok(img) = omoide_media::decode::open_image(&item.path).and_then(|o| o.decode()) else {
             skipped.push(item.id.clone());
             continue;
         };
@@ -88,7 +88,7 @@ fn phash_matches_python() {
     }
     println!("hash math on Pillow's L: {checked} images, mismatches {math_mismatch:?}");
     println!(
-        "end to end (image crate decode): skipped {skipped:?}; luma planes differing {} (id, mode, pixels, max): {:?}",
+        "end to end (omoide_media::decode): skipped {skipped:?}; luma planes differing {} (id, mode, pixels, max): {:?}",
         plane_diff.len(),
         &plane_diff[..plane_diff.len().min(10)]
     );
@@ -97,6 +97,6 @@ fn phash_matches_python() {
         e2e_mismatch.len()
     );
     assert!(math_mismatch.is_empty(), "phash math differs");
-    let non_jpeg: Vec<_> = e2e_mismatch.iter().filter(|m| !m.1).collect();
-    assert!(non_jpeg.is_empty(), "non-JPEG hashes differ: {non_jpeg:?}");
+    assert!(skipped.is_empty(), "undecodable: {skipped:?}");
+    assert!(e2e_mismatch.is_empty(), "end-to-end hashes differ");
 }

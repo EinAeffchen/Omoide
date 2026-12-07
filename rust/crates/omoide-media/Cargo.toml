@@ -11,7 +11,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-
+omoide-ml.workspace = true
+image.workspace = true
+turbojpeg.workspace = true
+kamadak-exif.workspace = true
+libloading.workspace = true
+rawler.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

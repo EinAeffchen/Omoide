@@ -85,11 +85,11 @@ turbojpeg = { version = "1.5.1", default-features = false, features = ["image", 
 image = "0.25.10"
 fast_image_resize = "6.2.0"
 imageproc = "0.27.0"
-libheif-rs = "3.0.0"
 rawler = "0.8.0"
 kamadak-exif = "0.6.2"
 little_exif = "0.6.23"
 quick-xml = "0.42.0"
+libloading = "0.8.9"  # runtime-loaded libheif (P3-2); same version as ort load-dynamic
 
 # config / serialization
 serde = { version = "1", features = ["derive"] }
