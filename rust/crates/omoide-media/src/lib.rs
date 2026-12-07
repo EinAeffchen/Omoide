@@ -5,6 +5,7 @@ pub mod decode;
 pub mod exif;
 pub mod ffmpeg;
 pub mod frames;
+pub mod geotag;
 pub mod heif;
 pub mod probe;
 pub mod process;

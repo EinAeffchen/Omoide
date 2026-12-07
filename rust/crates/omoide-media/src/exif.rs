@@ -177,6 +177,11 @@ fn py_value(field: &Field) -> PyVal {
 }
 
 impl ImageExif {
+    /// The parsed EXIF.
+    pub fn inner(&self) -> &exif::Exif {
+        &self.0
+    }
+
     /// The named-tag dict of `_read_image_exif`: Exif IFD values override
     /// IFD0 ones with the same tag number.
     fn named(&self, number: u16) -> Option<PyVal> {

@@ -3835,6 +3835,7 @@ dependencies = [
  "chrono",
  "image",
  "indexmap",
+ "kamadak-exif",
  "ndarray",
  "ndarray-npy",
  "omoide-config",
