@@ -284,13 +284,47 @@ pub fn decode_jpeg_color(data: &[u8]) -> Option<RgbImage> {
 /// Pillow opens CMYK JPEGs with rawmode `CMYK;I` (Adobe's inverted values)
 /// and converts with `cmyk2rgb`: `nk = 255 - k`, `c' = clip(nk - c·nk/255)`.
 fn cmyk_to_rgb(w: u32, h: u32, cmyk: &[u8]) -> RgbImage {
+    let internal: Vec<u8> = cmyk.iter().map(|v| 255 - v).collect();
+    cmyk_internal_to_rgb(w, h, &internal)
+}
+
+/// A CMYK JPEG in Pillow's `CMYK` mode (libjpeg's inverted Adobe values
+/// flipped back, `CMYK;I`), full scale; `None` for other JPEGs. Pillow
+/// resizes such images in CMYK and converts to RGB afterwards.
+pub(crate) fn decode_jpeg_cmyk(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let mut d = Decompressor::new().ok()?;
+    let header = d.read_header(data).ok()?;
+    if !matches!(header.colorspace, Colorspace::CMYK | Colorspace::YCCK) {
+        return None;
+    }
+    let (w, h) = (header.width, header.height);
+    let mut pixels = vec![0u8; w * h * 4];
+    d.decompress(
+        data,
+        TjImage {
+            pixels: pixels.as_mut_slice(),
+            width: w,
+            pitch: w * 4,
+            height: h,
+            format: PixelFormat::CMYK,
+        },
+    )
+    .ok()?;
+    for v in &mut pixels {
+        *v = 255 - *v;
+    }
+    Some((w as u32, h as u32, pixels))
+}
+
+/// Pillow's `cmyk2rgb` on `CMYK`-mode values.
+pub(crate) fn cmyk_internal_to_rgb(w: u32, h: u32, cmyk: &[u8]) -> RgbImage {
     let muldiv255 = |a: i32, b: i32| {
         let t = a * b + 128;
         ((t >> 8) + t) >> 8
     };
     let mut out = Vec::with_capacity(cmyk.len() / 4 * 3);
     for px in cmyk.as_chunks::<4>().0 {
-        let [c, m, y, k] = [px[0], px[1], px[2], px[3]].map(|v| 255 - i32::from(v));
+        let [c, m, y, k] = [px[0], px[1], px[2], px[3]].map(i32::from);
         let nk = 255 - k;
         for v in [c, m, y] {
             out.push((nk - muldiv255(v, nk)).clamp(0, 255) as u8);
@@ -439,7 +473,7 @@ pub fn exif_transpose(img: DynamicImage, orientation: u32) -> DynamicImage {
 
 /// `image.convert("RGB")` with Pillow's rules for the decoded modes: gray is
 /// replicated, alpha dropped (no compositing), `I;16` clipped at 255, 16-bit
-/// RGB(A) reduced to its high bytes.
+/// RGB(A) and gray + alpha reduced to their high bytes.
 pub fn pillow_convert_rgb(img: &DynamicImage) -> RgbImage {
     let (w, h) = (img.width(), img.height());
     let from = |px: Vec<u8>| RgbImage::from_raw(w, h, px).expect("size");
@@ -451,8 +485,9 @@ pub fn pillow_convert_rgb(img: &DynamicImage) -> RgbImage {
         DynamicImage::ImageLuma16(i) => {
             from(i.pixels().flat_map(|p| [p[0].min(255) as u8; 3]).collect())
         }
+        // PNG gray + alpha 16-bit opens as 8-bit `LA` (`LA;16B`, high bytes)
         DynamicImage::ImageLumaA16(i) => {
-            from(i.pixels().flat_map(|p| [p[0].min(255) as u8; 3]).collect())
+            from(i.pixels().flat_map(|p| [(p[0] >> 8) as u8; 3]).collect())
         }
         DynamicImage::ImageRgb16(i) => from(
             i.pixels()

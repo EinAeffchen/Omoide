@@ -7,4 +7,5 @@ pub mod frames;
 pub mod heif;
 pub mod probe;
 pub mod process;
+pub mod thumbnails;
 pub mod video;

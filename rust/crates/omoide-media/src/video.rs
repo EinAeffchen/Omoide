@@ -12,8 +12,9 @@
 //! `trunc(t·fps + 0.5)`, and the luma of `COLOR_BGR2YUV`.
 //!
 //! Scene thumbnails are encoded here ([`scene_thumbnail_jpeg`]); where they
-//! go (`get_thumb_folder`, P3-3) is the caller's: [`SaveThumb`] receives the
-//! JPEG and returns the stored thumbnail path.
+//! go is the caller's: [`SaveThumb`] receives the JPEG and returns the
+//! stored thumbnail path; the app passes
+//! [`crate::thumbnails::save_scene_thumbnail`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
