@@ -107,7 +107,7 @@ pub trait MediaProcessor: Send {
     fn set_active(&mut self, active: bool);
     /// `load_model()`: sets `active` from the settings (never clears it) and
     /// loads what an active processor needs.
-    fn load_model(&mut self, ctx: &Context) -> Result<(), ProcessorError>;
+    fn load_model(&mut self, ctx: &Context, _s: &mut Session) -> Result<(), ProcessorError>;
     fn unload(&mut self) {}
     /// Whether `process` runs when the media produced no scenes.
     fn handles_empty_scenes(&self) -> bool {

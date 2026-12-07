@@ -450,7 +450,7 @@ fn run_media_processing_inner(
     for proc in procs.iter_mut() {
         proc.set_active(false);
         // Python lets a model load error escape: the task fails.
-        proc.load_model(ctx).map_err(|e| TaskError::Load {
+        proc.load_model(ctx, s).map_err(|e| TaskError::Load {
             name: proc.name(),
             message: e.to_string(),
         })?;
@@ -600,7 +600,7 @@ pub fn run_single_processor(
         .iter_mut()
         .find(|p| p.name() == processor_name)
         .expect("registered processor");
-    target.load_model(ctx).map_err(|e| TaskError::Load {
+    target.load_model(ctx, s).map_err(|e| TaskError::Load {
         name: target.name(),
         message: e.to_string(),
     })?;
@@ -756,7 +756,7 @@ pub fn run_processors_for_media(
         if is_task_cancelled(s, task_id) {
             break;
         }
-        target.load_model(ctx).map_err(|e| TaskError::Load {
+        target.load_model(ctx, s).map_err(|e| TaskError::Load {
             name: target.name(),
             message: e.to_string(),
         })?;

@@ -45,7 +45,7 @@ impl MediaProcessor for ExifProcessor {
         self.active = active;
     }
 
-    fn load_model(&mut self, ctx: &Context) -> Result<(), ProcessorError> {
+    fn load_model(&mut self, ctx: &Context, _s: &mut Session) -> Result<(), ProcessorError> {
         if ctx.settings.processors.exif_processor_active {
             self.active = true;
         }

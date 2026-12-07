@@ -97,7 +97,7 @@ impl MediaProcessor for EmbeddingExtractor {
 
     /// Loads (and keeps warm) the shared CLIP encoder when active. A run
     /// forced on while the setting is off loads it on first use (F107).
-    fn load_model(&mut self, ctx: &Context) -> Result<(), ProcessorError> {
+    fn load_model(&mut self, ctx: &Context, _s: &mut Session) -> Result<(), ProcessorError> {
         if ctx.settings.processors.image_embedding_processor_active {
             self.active = true;
             self.encoder(ctx)?;

@@ -14,6 +14,7 @@ Writes `fixtures/out/processing/`:
   run) for each run:
   - `core`: `run_media_processing` with exif, blur and embeddings on
     (faces and auto tagging off)
+  - `faces`: the same plus faces
   - `full`: everything on (CLIP tagging)
   - `single_exif_force`: `run_single_processor("exif", force=True)` on the
     `core` result
@@ -69,6 +70,7 @@ BASE_CONFIG = {
 
 RUNS = {
     "core": {"processors": {"face_processor_active": False}, "tagging": {"auto_tagging": False}},
+    "faces": {"processors": {"face_processor_active": True}, "tagging": {"auto_tagging": False}},
     "full": {"processors": {"face_processor_active": True}, "tagging": {"auto_tagging": True}},
 }
 

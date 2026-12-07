@@ -13,6 +13,13 @@
 //! - `exifdata`: one row per media, flags exactly; the values equal
 //!   `out/exif/exif.json`'s `fixed` record (Python with the port's EXIF
 //!   fixes) for manifest items
+//! - `face` (runs `faces`, `full`): per media the boxes, timestamps,
+//!   detection scores, frontality and thumbnail paths (minus the
+//!   millisecond stamp); face embeddings by cosine; the thumbnails' sizes,
+//!   and their bytes where the crop was downscaled (F111: Python upscaled
+//!   crops narrower than 320 px)
+//! - `mediataglink` / `taggingfeature` (run `full`): the links with their
+//!   scores and sources, the cached tagging vectors by cosine
 //! - the task row: status, `processed`, `total` (forced runs: `total =
 //!   processed`, F108)
 //!
@@ -130,6 +137,34 @@ struct Snapshot {
     scene_emb: BTreeMap<(i64, u64), Vec<f32>>,
     /// media id → rows
     exif: BTreeMap<i64, Vec<Value>>,
+    /// media id → faces in id order
+    faces: BTreeMap<i64, Vec<FaceRow>>,
+    /// media id → tag name → (auto score, auto source)
+    tags: BTreeMap<i64, TagLinks>,
+    /// media id → (recipe, mtime ns, size, vectors)
+    features: BTreeMap<i64, (String, i64, i64, Vec<f32>)>,
+}
+
+/// tag name → (auto score, auto source)
+type TagLinks = BTreeMap<String, (Option<f64>, Option<String>)>;
+
+#[derive(Debug, Clone)]
+struct FaceRow {
+    bbox: Vec<i64>,
+    timestamp: Option<f64>,
+    det_score: Option<f64>,
+    frontality: Option<f64>,
+    thumbnail: Option<String>,
+    embedding: Option<Vec<f32>>,
+}
+
+/// `faces/0/x_ins_1_1733.jpg` → `faces/0/x_ins_1.jpg`.
+fn strip_stamp(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    match path.strip_suffix(".jpg").and_then(|p| p.rsplit_once('_')) {
+        Some((head, stamp)) if stamp.chars().all(|c| c.is_ascii_digit()) => format!("{head}.jpg"),
+        _ => path,
+    }
 }
 
 fn decode(row: &sqlx::sqlite::SqliteRow, col: &str) -> Vec<f32> {
@@ -217,8 +252,225 @@ fn snapshot(rt: &tokio::runtime::Runtime, pool: &SqlitePool) -> Snapshot {
                 "extracted": r.get::<bool, _>("extracted"),
             }));
         }
+        for r in sqlx::query(
+            "SELECT f.id, f.media_id, f.bbox, f.timestamp, f.det_score, f.frontality, f.thumbnail_path, \
+             e.embedding FROM face f LEFT JOIN face_embeddings e ON e.face_id = f.id ORDER BY f.id",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+        {
+            let bbox: String = r.get("bbox");
+            let embedding: Option<Vec<u8>> = r.get("embedding");
+            s.faces.entry(r.get("media_id")).or_default().push(FaceRow {
+                bbox: serde_json::from_str(&bbox).unwrap(),
+                timestamp: r.get("timestamp"),
+                det_score: r.get("det_score"),
+                frontality: r.get("frontality"),
+                thumbnail: r.get::<Option<String>, _>("thumbnail_path").map(|p| p.replace('\\', "/")),
+                embedding: embedding.and_then(|b| vector_from_stored(StoredVector::Blob(&b))),
+            });
+        }
+        for r in sqlx::query(
+            "SELECT l.media_id, t.name, l.auto_score, l.auto_source FROM mediataglink l JOIN tag t ON t.id = l.tag_id",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+        {
+            s.tags
+                .entry(r.get("media_id"))
+                .or_default()
+                .insert(r.get("name"), (r.get("auto_score"), r.get("auto_source")));
+        }
+        for r in sqlx::query(
+            "SELECT media_id, recipe, source_mtime_ns, source_size, vectors FROM taggingfeature",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+        {
+            let blob: Vec<u8> = r.get("vectors");
+            let vectors = blob
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
+                .collect();
+            s.features.insert(
+                r.get("media_id"),
+                (r.get("recipe"), r.get("source_mtime_ns"), r.get("source_size"), vectors),
+            );
+        }
         s
     })
+}
+
+/// Thumbnail roots of the two sides, for the face crops.
+struct Thumbs<'a> {
+    got: &'a Path,
+    want: &'a Path,
+}
+
+fn compare_faces(run: &str, got: &Snapshot, want: &Snapshot, thumbs: &Thumbs, r: &mut Report) {
+    let (mut faces, mut emb_min, mut box_max) = (0usize, 1f64, 0i64);
+    let (mut same_bytes, mut downscaled, mut upscaled) = (0usize, 0usize, 0usize);
+    let empty = Vec::new();
+    for (id, (name, duration, _)) in &want.media {
+        let w = want.faces.get(id).unwrap_or(&empty);
+        let g = got.faces.get(id).unwrap_or(&empty);
+        if w.len() != g.len() {
+            r.fail(format!("{run}: {name} {} faces vs {}", g.len(), w.len()));
+            continue;
+        }
+        for (i, (gf, wf)) in g.iter().zip(w).enumerate() {
+            faces += 1;
+            let dev = gf
+                .bbox
+                .iter()
+                .zip(&wf.bbox)
+                .map(|(a, b)| (a - b).abs())
+                .max()
+                .unwrap_or(0);
+            box_max = box_max.max(dev);
+            let tol = if duration.is_some() { 2 } else { 0 };
+            let close = |a: Option<f64>, b: Option<f64>, t: f64| match (a, b) {
+                (Some(a), Some(b)) => (a - b).abs() <= t,
+                (a, b) => a == b,
+            };
+            if dev > tol
+                || gf.timestamp != wf.timestamp
+                || !close(
+                    gf.det_score,
+                    wf.det_score,
+                    if duration.is_some() { 0.02 } else { 1e-4 },
+                )
+                || !close(
+                    gf.frontality,
+                    wf.frontality,
+                    if duration.is_some() { 0.02 } else { 1e-4 },
+                )
+                || gf.thumbnail.as_deref().map(strip_stamp)
+                    != wf.thumbnail.as_deref().map(strip_stamp)
+            {
+                r.fail(format!(
+                    "{run}: {name} face {i}\n    got  {gf:?}\n    want {wf:?}"
+                ));
+                continue;
+            }
+            match (&gf.embedding, &wf.embedding) {
+                (Some(a), Some(b)) => {
+                    let c = cosine(a, b);
+                    emb_min = emb_min.min(c);
+                    if c < if duration.is_some() { 0.99 } else { 0.9999 } {
+                        r.fail(format!("{run}: {name} face {i} embedding cosine {c:.6}"));
+                    }
+                }
+                (None, None) => {}
+                _ => r.fail(format!("{run}: {name} face {i} embedding presence")),
+            }
+            let (Some(gt), Some(wt)) = (&gf.thumbnail, &wf.thumbnail) else {
+                continue;
+            };
+            let (gb, wb) = (
+                std::fs::read(thumbs.got.join(gt)).unwrap(),
+                std::fs::read(thumbs.want.join(wt)).unwrap(),
+            );
+            let gi = image::load_from_memory(&gb).unwrap();
+            let wi = image::load_from_memory(&wb).unwrap();
+            let crop_w = gf.bbox[2];
+            if crop_w >= 320 {
+                downscaled += 1;
+                if (gi.width(), gi.height()) != (wi.width(), wi.height()) {
+                    r.fail(format!(
+                        "{run}: {name} face {i} thumbnail {}x{} vs {}x{}",
+                        gi.width(),
+                        gi.height(),
+                        wi.width(),
+                        wi.height()
+                    ));
+                } else if gb == wb {
+                    same_bytes += 1;
+                } else if duration.is_none() {
+                    r.fail(format!("{run}: {name} face {i} thumbnail bytes differ"));
+                }
+            } else {
+                // F111: Rust keeps the crop size where Python upscaled to 320.
+                upscaled += 1;
+                if wi.width() != 320 || gi.width() as i64 > 320 {
+                    r.fail(format!(
+                        "{run}: {name} face {i} small thumbnail {}x{} vs Python {}x{}",
+                        gi.width(),
+                        gi.height(),
+                        wi.width(),
+                        wi.height()
+                    ));
+                }
+            }
+        }
+    }
+    r.notes.push(format!(
+        "{run}: {faces} faces; max box deviation {box_max} px; min embedding cosine {emb_min:.6}; \
+         {downscaled} downscaled thumbnails ({same_bytes} byte-identical), {upscaled} small crops kept"
+    ));
+}
+
+fn compare_tags(run: &str, got: &Snapshot, want: &Snapshot, r: &mut Report) {
+    let (mut links, mut score_max, mut feat_min) = (0usize, 0f64, 1f64);
+    let empty = BTreeMap::new();
+    for (id, (name, _, _)) in &want.media {
+        let w = want.tags.get(id).unwrap_or(&empty);
+        let g = got.tags.get(id).unwrap_or(&empty);
+        if w.keys().ne(g.keys()) {
+            r.fail(format!(
+                "{run}: {name} tags\n    got  {:?}\n    want {:?}",
+                g.keys().collect::<Vec<_>>(),
+                w.keys().collect::<Vec<_>>()
+            ));
+            continue;
+        }
+        for (tag, (ws, wsrc)) in w {
+            links += 1;
+            let (gs, gsrc) = &g[tag];
+            if gsrc != wsrc {
+                r.fail(format!("{run}: {name} {tag} source {gsrc:?} vs {wsrc:?}"));
+            }
+            if let (Some(a), Some(b)) = (gs, ws) {
+                score_max = score_max.max((a - b).abs());
+                if (a - b).abs() > 1e-4 {
+                    r.fail(format!("{run}: {name} {tag} score {a} vs {b}"));
+                }
+            } else if gs != ws {
+                r.fail(format!("{run}: {name} {tag} score {gs:?} vs {ws:?}"));
+            }
+        }
+        match (got.features.get(id), want.features.get(id)) {
+            (Some(g), Some(w)) => {
+                if (&g.0, g.1, g.2, g.3.len()) != (&w.0, w.1, w.2, w.3.len()) {
+                    r.fail(format!(
+                        "{run}: {name} tagging feature {:?} vs {:?}",
+                        (&g.0, g.1, g.2, g.3.len()),
+                        (&w.0, w.1, w.2, w.3.len())
+                    ));
+                } else {
+                    feat_min = feat_min.min(cosine(&g.3, &w.3));
+                }
+            }
+            (None, None) => {}
+            (g, w) => r.fail(format!(
+                "{run}: {name} tagging feature present {} vs {}",
+                g.is_some(),
+                w.is_some()
+            )),
+        }
+    }
+    if feat_min < 0.9999 {
+        r.fail(format!("{run}: tagging feature min cosine {feat_min:.6}"));
+    }
+    r.notes.push(format!(
+        "{run}: {links} tag links, max score deviation {score_max:.2e}, {} tagging features (min cosine {feat_min:.6})",
+        want.features.len()
+    ));
 }
 
 fn python_snapshot(fx: &Fixture, db: &str) -> Snapshot {
@@ -438,34 +690,51 @@ fn processing_matches_python() {
     let runs = fx.meta["runs"].clone();
     let registry = Registry::new();
 
-    // process_media with exif, blur and embeddings
-    let run = "core";
-    let spec = &runs[run];
-    let r = prepare(&fx, "scanned.db", &spec["overrides"]);
-    let task = r.new_task("process_media");
-    let started = std::time::Instant::now();
-    {
-        let (ctx, registry_ref, task) = (&r.ctx, &registry, task.clone());
-        let mut s = r.session();
-        std::thread::scope(|scope| {
-            scope.spawn(|| run_media_processing(&mut s, ctx, registry_ref, &task));
-        });
+    // process_media: exif, blur and embeddings; then with faces; then all
+    for run in ["core", "faces", "full"] {
+        let spec = &runs[run];
+        if spec.is_null() {
+            report.fail(format!("{run}: missing from processing.json"));
+            continue;
+        }
+        let r = prepare(&fx, "scanned.db", &spec["overrides"]);
+        let task = r.new_task("process_media");
+        let started = std::time::Instant::now();
+        {
+            let (ctx, registry_ref, task) = (&r.ctx, &registry, task.clone());
+            let mut s = r.session();
+            std::thread::scope(|scope| {
+                scope.spawn(|| run_media_processing(&mut s, ctx, registry_ref, &task));
+            });
+        }
+        let secs = started.elapsed().as_secs_f64();
+        let got = snapshot(&r.rt, &r.pool);
+        let want = python_snapshot(&fx, &format!("{run}.db"));
+        compare(&fx, run, &got, &want, true, &mut report);
+        if run != "core" {
+            let thumbs = Thumbs {
+                got: &r.ctx.thumb_dir(),
+                want: &fx.out.join(run).join("thumbnails"),
+            };
+            compare_faces(run, &got, &want, &thumbs, &mut report);
+        }
+        if run == "full" {
+            compare_tags(run, &got, &want, &mut report);
+        }
+        check_task(
+            run,
+            &r.task(&task),
+            &spec["task"],
+            spec["task"]["total"].as_i64().unwrap(),
+            &mut report,
+        );
+        report.notes.push(format!(
+            "{run}: Rust {secs:.1} s, Python {} s",
+            spec["seconds"]
+        ));
+        // later runs load the models they need themselves
+        registry.reset();
     }
-    let secs = started.elapsed().as_secs_f64();
-    let got = snapshot(&r.rt, &r.pool);
-    let want = python_snapshot(&fx, "core.db");
-    compare(&fx, run, &got, &want, true, &mut report);
-    check_task(
-        run,
-        &r.task(&task),
-        &spec["task"],
-        spec["task"]["total"].as_i64().unwrap(),
-        &mut report,
-    );
-    report.notes.push(format!(
-        "{run}: Rust {secs:.1} s, Python {} s",
-        spec["seconds"]
-    ));
 
     // run_processor/exif with force, on Python's core result
     let run = "single_exif_force";

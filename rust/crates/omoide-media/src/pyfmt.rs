@@ -50,9 +50,92 @@ pub fn py_repr_f64(v: f64) -> String {
     }
 }
 
+/// `json.dumps(value)` with Python's defaults (SQLAlchemy's `JSON` column
+/// format): `", "` / `": "` separators, `ensure_ascii`, `repr` floats.
+pub fn py_json_dumps(value: &serde_json::Value) -> String {
+    let mut out = String::new();
+    write_json(&mut out, value);
+    out
+}
+
+fn write_json(out: &mut String, value: &serde_json::Value) {
+    use serde_json::Value;
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Number(n) => match n.as_f64().filter(|_| n.is_f64()) {
+            Some(f) => out.push_str(&match py_repr_f64(f).as_str() {
+                "nan" => "NaN".to_owned(),
+                "inf" => "Infinity".to_owned(),
+                "-inf" => "-Infinity".to_owned(),
+                other => other.to_owned(),
+            }),
+            None => out.push_str(&n.to_string()),
+        },
+        Value::String(s) => write_json_str(out, s),
+        Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                write_json(out, item);
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            out.push('{');
+            for (i, (k, v)) in map.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                write_json_str(out, k);
+                out.push_str(": ");
+                write_json(out, v);
+            }
+            out.push('}');
+        }
+    }
+}
+
+fn write_json_str(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            ' '..='~' => out.push(ch),
+            _ => {
+                let mut units = [0u16; 2];
+                for unit in ch.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
+        }
+    }
+    out.push('"');
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_dumps_matches_python() {
+        // json.dumps({"b": 1e-05, "a": [1, 2.5, None, True], "p": "C:\\xé😀\"\n\x01"})
+        let v = serde_json::json!({
+            "b": 1e-05, "a": [1, 2.5, null, true], "p": "C:\\x\u{e9}\u{1f600}\"\n\u{1}"
+        });
+        assert_eq!(
+            py_json_dumps(&v),
+            r#"{"b": 1e-05, "a": [1, 2.5, null, true], "p": "C:\\x\u00e9\ud83d\ude00\"\n\u0001"}"#
+        );
+    }
 
     #[test]
     fn matches_python_repr() {

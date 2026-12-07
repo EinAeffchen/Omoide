@@ -12,6 +12,7 @@ pub mod faces;
 pub mod media;
 pub mod persons;
 pub mod scenes;
+pub mod tagging;
 pub mod tasks;
 
 use chrono::{NaiveDateTime, Utc};

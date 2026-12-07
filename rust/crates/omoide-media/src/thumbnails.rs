@@ -161,10 +161,15 @@ pub fn get_thumb_folder(base: &Path, folder_size: u64) -> io::Result<PathBuf> {
 /// made Pillow's "already small enough" test always fail, so Python scaled
 /// small images *up* to 360 px (a 3×1000 image to 360×120000).
 pub fn thumbnail_size(width: u32, height: u32) -> Option<(u32, u32)> {
-    if width <= THUMB_WIDTH {
+    thumbnail_size_for(THUMB_WIDTH, width, height)
+}
+
+/// [`thumbnail_size`] for `thumbnail((max_width, -1))`.
+pub fn thumbnail_size_for(max_width: u32, width: u32, height: u32) -> Option<(u32, u32)> {
+    if width <= max_width {
         return None;
     }
-    let x = f64::from(THUMB_WIDTH);
+    let x = f64::from(max_width);
     let aspect = f64::from(width) / f64::from(height);
     let number = x / aspect;
     let key = |n: f64| {
@@ -176,7 +181,7 @@ pub fn thumbnail_size(width: u32, height: u32) -> Option<(u32, u32)> {
     };
     let (lo, hi) = (number.floor(), number.ceil());
     let y = if key(hi) < key(lo) { hi } else { lo };
-    Some((THUMB_WIDTH, y.max(1.0) as u32))
+    Some((max_width, y.max(1.0) as u32))
 }
 
 /// A decoded image in the Pillow mode `Image.open` gives it (palette images
@@ -300,9 +305,14 @@ impl PilImage {
             Mode::La | Mode::Rgba => {
                 // convert("La"/"RGBa") → resize → convert back
                 let pre = premultiply(&self.data, ch);
-                unpremultiply(&reducing_resize(&pre, w, h, ch, out_w, out_h), ch)
+                unpremultiply(
+                    &reducing_resize(&pre, w, h, ch, out_w, out_h, Resample::Bicubic),
+                    ch,
+                )
             }
-            Mode::L | Mode::Rgb | Mode::Cmyk => reducing_resize(&self.data, w, h, ch, out_w, out_h),
+            Mode::L | Mode::Rgb | Mode::Cmyk => {
+                reducing_resize(&self.data, w, h, ch, out_w, out_h, Resample::Bicubic)
+            }
         };
         Self {
             width: out_w,
@@ -378,7 +388,7 @@ fn unpremultiply(data: &[u8], ch: usize) -> Vec<u8> {
     out
 }
 
-/// The 8-bit part of `Image.resize(size, BICUBIC, box=None,
+/// The 8-bit part of `Image.resize(size, filter, box=None,
 /// reducing_gap=2.0)`: `reduce()` by `int(src / out / 2)` per axis over the
 /// `_get_safe_box`, then resample the remaining fractional box.
 fn reducing_resize(
@@ -388,17 +398,24 @@ fn reducing_resize(
     ch: usize,
     out_w: usize,
     out_h: usize,
+    filter: Resample,
 ) -> Vec<u8> {
     const REDUCING_GAP: f64 = 2.0;
     let bx = [0.0, 0.0, width as f64, height as f64];
     let factor = |extent: f64, size: usize| ((extent / size as f64 / REDUCING_GAP) as usize).max(1);
     let (fx, fy) = (factor(bx[2] - bx[0], out_w), factor(bx[3] - bx[1], out_h));
     if fx == 1 && fy == 1 {
-        return resize_u8_box(src, width, height, ch, bx, out_w, out_h, Resample::Bicubic);
+        return resize_u8_box(src, width, height, ch, bx, out_w, out_h, filter);
     }
-    // _get_safe_box: BICUBIC support 2 − 0.5, scaled per axis
-    let support_x = 1.5 * ((bx[2] - bx[0]) / out_w as f64);
-    let support_y = 1.5 * ((bx[3] - bx[1]) / out_h as f64);
+    // _get_safe_box: the filter's support − 0.5, scaled per axis
+    let support = match filter {
+        Resample::Nearest => 0.0,
+        Resample::Bilinear => 0.5,
+        Resample::Bicubic => 1.5,
+        Resample::Lanczos => 2.5,
+    };
+    let support_x = support * ((bx[2] - bx[0]) / out_w as f64);
+    let support_y = support * ((bx[3] - bx[1]) / out_h as f64);
     let rb = [
         ((bx[0] - support_x) as i64).max(0) as usize,
         ((bx[1] - support_y) as i64).max(0) as usize,
@@ -412,7 +429,48 @@ fn reducing_resize(
         (bx[2] - rb[0] as f64) / fx as f64,
         (bx[3] - rb[1] as f64) / fy as f64,
     ];
-    resize_u8_box(&reduced, rw, rh, ch, nb, out_w, out_h, Resample::Bicubic)
+    resize_u8_box(&reduced, rw, rh, ch, nb, out_w, out_h, filter)
+}
+
+/// Face thumbnail width (`thumbnail((320, -1))`).
+pub const FACE_THUMB_WIDTH: u32 = 320;
+
+/// A face crop's thumbnail file: `Image.fromarray(crop).thumbnail((320,
+/// -1), LANCZOS)` saved as JPEG with `quality=85, optimize=True,
+/// progressive=True`. Crops at most 320 px wide keep their size (Python
+/// scaled them up to 320 px, the F90 bug, fixed here too: F111).
+pub fn face_thumbnail_jpeg(crop: &RgbImage) -> Result<Vec<u8>, String> {
+    let (w, h) = crop.dimensions();
+    let resized;
+    let img = match thumbnail_size_for(FACE_THUMB_WIDTH, w, h) {
+        Some((tw, th)) => {
+            let data = reducing_resize(
+                crop.as_raw(),
+                w as usize,
+                h as usize,
+                3,
+                tw as usize,
+                th as usize,
+                Resample::Lanczos,
+            );
+            resized = RgbImage::from_raw(tw, th, data).ok_or("resize output size")?;
+            &resized
+        }
+        None => crop,
+    };
+    let mut c = Compressor::new().map_err(|e| e.to_string())?;
+    c.set_quality(85).map_err(|e| e.to_string())?;
+    c.set_subsamp(Subsamp::Sub2x2).map_err(|e| e.to_string())?;
+    c.set_optimize(true).map_err(|e| e.to_string())?;
+    c.set_progressive(true).map_err(|e| e.to_string())?;
+    c.compress_to_vec(TjImage {
+        pixels: img.as_raw().as_slice(),
+        width: img.width() as usize,
+        pitch: img.width() as usize * 3,
+        height: img.height() as usize,
+        format: PixelFormat::RGB,
+    })
+    .map_err(|e| e.to_string())
 }
 
 /// PNG header facts Pillow's mode depends on: `(palette, 1-bit gray)`.

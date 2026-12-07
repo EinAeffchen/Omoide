@@ -2,11 +2,19 @@
 //! between tasks so loaded models stay warm.
 
 use crate::processor::MediaProcessor;
-use crate::processors::{BlurProcessor, EmbeddingExtractor, ExifProcessor};
+use crate::processors::{
+    AutoTagger, BlurProcessor, EmbeddingExtractor, ExifProcessor, FaceProcessor,
+};
 use std::sync::{Mutex, MutexGuard};
 
 /// The registered processor names, in run order.
-pub const PROCESSOR_NAMES: [&str; 3] = ["exif", "blur", "embedding_extractor"];
+pub const PROCESSOR_NAMES: [&str; 5] = [
+    "exif",
+    "blur",
+    "embedding_extractor",
+    "faces",
+    "auto_tagger",
+];
 
 /// `load_processors()`: a new instance of every processor, sorted by order.
 pub fn load_processors() -> Vec<Box<dyn MediaProcessor>> {
@@ -14,6 +22,8 @@ pub fn load_processors() -> Vec<Box<dyn MediaProcessor>> {
         Box::<BlurProcessor>::default(),
         Box::<ExifProcessor>::default(),
         Box::<EmbeddingExtractor>::default(),
+        Box::<FaceProcessor>::default(),
+        Box::<AutoTagger>::default(),
     ];
     procs.sort_by_key(|p| p.order());
     tracing::info!(
