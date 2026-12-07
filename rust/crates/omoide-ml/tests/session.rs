@@ -31,7 +31,19 @@ fn input() -> Array4<f32> {
     })
 }
 
+/// Shows the provider registration warnings (`RUST_LOG`, default `warn`).
+fn init_logging() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+        )
+        .with_test_writer()
+        .try_init();
+}
+
 fn embed(prefer_gpu: bool) -> Option<(Vec<f32>, Vec<&'static str>)> {
+    init_logging();
     let path = model_path()?;
     let mut session = create_session(&path, prefer_gpu).expect("session");
     let providers = session.providers().to_vec();
@@ -46,7 +58,23 @@ fn embed(prefer_gpu: bool) -> Option<(Vec<f32>, Vec<&'static str>)> {
         .expect("run");
     let (shape, data) = outputs[0].try_extract_tensor::<f32>().expect("f32 output");
     assert_eq!(&shape[..], &[1, 512]);
-    Some((data.to_vec(), providers))
+    let embedding = data.to_vec();
+    drop(outputs);
+    // Steady-state timing: shows whether the GPU provider does the work.
+    let start = std::time::Instant::now();
+    for _ in 0..10 {
+        session
+            .session
+            .run(ort::inputs![
+                meta.name.as_str() => TensorRef::from_array_view(&image).unwrap()
+            ])
+            .expect("run");
+    }
+    eprintln!(
+        "{providers:?}: {:.1} ms/run",
+        start.elapsed().as_secs_f64() * 100.0
+    );
+    Some((embedding, providers))
 }
 
 fn cosine(a: &[f32], b: &[f32]) -> f32 {
@@ -68,6 +96,7 @@ fn cpu_session_runs_clip() {
 fn gpu_session_matches_cpu() {
     let (requested, uses_gpu) = resolve_providers(true);
     assert_eq!(requested.last(), Some(&CPU_PROVIDER));
+    eprintln!("requested providers: {requested:?}");
     if !uses_gpu {
         eprintln!("SKIP: no GPU provider in this build ({requested:?})");
         return;

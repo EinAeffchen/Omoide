@@ -42,3 +42,6 @@ coreml = ["ort/coreml"]
 # the prebuilt static library, e.g. against the Python wheel's DLL. Needed on
 # Windows with an MSVC toolset older than 14.40 (PLAN.md §16 F47).
 load-dynamic = ["ort/load-dynamic"]
+
+[dev-dependencies]
+tracing-subscriber.workspace = true
