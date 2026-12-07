@@ -1,4 +1,5 @@
-//! Minimal ONNX protobuf reader: the names of a model's first graph nodes.
+//! Minimal ONNX protobuf reader: the names of a model's first graph nodes
+//! and its graph inputs.
 //!
 //! InsightFace's `ArcFaceONNX` picks its input normalization from the names
 //! of the first eight nodes (`onnx.load(...).graph.node[:8]`); `ort` exposes
@@ -15,6 +16,15 @@ use crate::MlError;
 const MODEL_GRAPH: u64 = 7;
 const GRAPH_NODE: u64 = 1;
 const NODE_NAME: u64 = 3;
+const GRAPH_INPUT: u64 = 11;
+
+/// A graph input: its name and dimensions (`None` for a symbolic or unset
+/// dimension).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphInput {
+    pub name: String,
+    pub dims: Vec<Option<i64>>,
+}
 
 /// Names of the first `limit` nodes of the model's main graph, in file order.
 pub fn first_node_names(path: &Path, limit: usize) -> Result<Vec<String>, MlError> {
@@ -50,6 +60,116 @@ pub fn first_node_names(path: &Path, limit: usize) -> Result<Vec<String>, MlErro
         skip(&mut r, &mut pos, wire).map_err(io)?.ok_or_else(bad)?;
     }
     Ok(names)
+}
+
+/// The main graph's inputs (`GraphProto.input`), in file order. Models from
+/// IR < 4 also list their initializers here; those have static dimensions.
+pub fn graph_inputs(path: &Path) -> Result<Vec<GraphInput>, MlError> {
+    let io = |source| MlError::Io {
+        path: path.to_path_buf(),
+        source,
+    };
+    let bad = || MlError::Model(format!("{}: malformed ONNX protobuf", path.display()));
+    let file = File::open(path).map_err(io)?;
+    let end = file.metadata().map_err(io)?.len();
+    let mut r = BufReader::with_capacity(1 << 16, file);
+    let mut inputs = Vec::new();
+    let mut pos = 0u64;
+    while pos < end {
+        let (field, wire) = read_key(&mut r, &mut pos).map_err(io)?.ok_or_else(bad)?;
+        if field == MODEL_GRAPH && wire == 2 {
+            let len = read_varint(&mut r, &mut pos).map_err(io)?.ok_or_else(bad)?;
+            let graph_end = pos + len;
+            while pos < graph_end {
+                let (gfield, gwire) = read_key(&mut r, &mut pos).map_err(io)?.ok_or_else(bad)?;
+                if gfield == GRAPH_INPUT && gwire == 2 {
+                    let ilen = read_varint(&mut r, &mut pos).map_err(io)?.ok_or_else(bad)?;
+                    let mut info = vec![0u8; usize::try_from(ilen).map_err(|_| bad())?];
+                    r.read_exact(&mut info).map_err(io)?;
+                    pos += ilen;
+                    inputs.push(value_info(&info).ok_or_else(bad)?);
+                } else {
+                    skip(&mut r, &mut pos, gwire).map_err(io)?.ok_or_else(bad)?;
+                }
+            }
+            break;
+        }
+        skip(&mut r, &mut pos, wire).map_err(io)?.ok_or_else(bad)?;
+    }
+    Ok(inputs)
+}
+
+/// A protobuf field: varint or length-delimited payload (fixed-size fields
+/// are skipped).
+enum Field<'a> {
+    Varint(u64),
+    Bytes(&'a [u8]),
+    Fixed,
+}
+
+/// The fields of one protobuf message, or `None` when it is malformed.
+fn fields(mut buf: &[u8]) -> Option<Vec<(u64, Field<'_>)>> {
+    let mut out = Vec::new();
+    while !buf.is_empty() {
+        let mut pos = 0u64;
+        let (field, wire) = read_key(&mut buf, &mut pos).ok()??;
+        let value = match wire {
+            0 => Field::Varint(read_varint(&mut buf, &mut pos).ok()??),
+            2 => {
+                let len = usize::try_from(read_varint(&mut buf, &mut pos).ok()??).ok()?;
+                let (value, rest) = buf.split_at_checked(len)?;
+                buf = rest;
+                Field::Bytes(value)
+            }
+            1 | 5 => {
+                buf = buf.get(if wire == 1 { 8 } else { 4 }..)?;
+                Field::Fixed
+            }
+            _ => return None,
+        };
+        out.push((field, value));
+    }
+    Some(out)
+}
+
+fn submessages(buf: &[u8], field: u64) -> Option<Vec<&[u8]>> {
+    Some(
+        fields(buf)?
+            .into_iter()
+            .filter_map(|(f, v)| match v {
+                Field::Bytes(b) if f == field => Some(b),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+/// `ValueInfoProto { name = 1; type = 2 }`, `TypeProto { tensor_type = 1 }`,
+/// `Tensor { shape = 2 }`, `TensorShapeProto { dim = 1 }`,
+/// `Dimension { dim_value = 1; dim_param = 2 }`.
+fn value_info(buf: &[u8]) -> Option<GraphInput> {
+    let mut name = String::new();
+    let mut dims = Vec::new();
+    for (field, value) in fields(buf)? {
+        match (field, value) {
+            (1, Field::Bytes(b)) => name = String::from_utf8_lossy(b).into_owned(),
+            (2, Field::Bytes(ty)) => {
+                for tensor in submessages(ty, 1)? {
+                    for shape in submessages(tensor, 2)? {
+                        for dim in submessages(shape, 1)? {
+                            let value = fields(dim)?.into_iter().find_map(|(f, v)| match v {
+                                Field::Varint(n) if f == 1 => i64::try_from(n).ok(),
+                                _ => None,
+                            });
+                            dims.push(value.filter(|&n| n > 0));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(GraphInput { name, dims })
 }
 
 fn node_name(mut buf: &[u8]) -> Option<String> {

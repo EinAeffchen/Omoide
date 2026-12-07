@@ -8,7 +8,7 @@ use ort::value::TensorRef;
 
 use crate::MlError;
 use crate::cv::{Mat, resize_linear};
-use crate::session::{OnnxSession, create_session};
+use crate::session::{OnnxSession, SessionOptions, create_session_with};
 
 /// InsightFace's default (and Omoide's `det_size`).
 pub const DEFAULT_INPUT_SIZE: (usize, usize) = (640, 640);
@@ -43,7 +43,12 @@ impl Scrfd {
         prefer_gpu: bool,
         det_size: (usize, usize),
     ) -> Result<Scrfd, MlError> {
-        let session = create_session(model_path, prefer_gpu)?;
+        // A dynamic export runs at `det_size` only (TensorRT profile).
+        let (w, h) = (det_size.0 as i64, det_size.1 as i64);
+        let options = SessionOptions::default()
+            .with_dim(None, 2, h, h)
+            .with_dim(None, 3, w, w);
+        let session = create_session_with(model_path, prefer_gpu, &options)?;
         let input = session
             .input_meta()
             .ok_or_else(|| MlError::Model("SCRFD model without inputs".into()))?;

@@ -16,7 +16,7 @@ The Rust/Dioxus rewrite of Omoide. The plan, task board and progress log live in
 | `crates/omoide-desktop` | desktop shell (tao/wry) |
 | `tools/parity` | parity tests against Python reference fixtures |
 | `tools/contract` | API contract replay against recorded Python responses |
-| `tools/gpu-smoke` | CUDA session test in a CUDA 13 container (`tools/gpu-smoke/run.sh`; needs Docker with the NVIDIA runtime) |
+| `tools/gpu-smoke` | GPU (TensorRT + CUDA) session tests in a CUDA 13 container (`tools/gpu-smoke/run.sh`; needs Docker with the NVIDIA runtime) |
 
 ```sh
 cd rust

@@ -14,7 +14,7 @@ use ort::value::TensorRef;
 
 use crate::MlError;
 use crate::pillow::{Resample, resize_rgb};
-use crate::session::{OnnxSession, create_session};
+use crate::session::{OnnxSession, SessionOptions, create_session_with};
 
 pub use models::{
     ensure_ram_model_files, prepare_ram_model_in_background, ram_model_directory, ram_model_status,
@@ -139,7 +139,14 @@ impl RamTagger {
                 "RAM label, embedding and threshold files do not agree".into(),
             ));
         }
-        let session = create_session(model_path, prefer_gpu)?;
+        // `label_embed` carries the requested labels' rows: anything from
+        // one row to all of them (TensorRT profile).
+        let rows = embedding_shape[..embedding_shape.len().saturating_sub(1)]
+            .iter()
+            .product::<usize>()
+            .max(1) as i64;
+        let options = SessionOptions::default().with_dim(Some("label_embed"), 0, 1, rows);
+        let session = create_session_with(model_path, prefer_gpu, &options)?;
         let label_input_rank = session
             .inputs()
             .into_iter()
