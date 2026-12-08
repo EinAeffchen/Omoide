@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use compare::{Scrubber, captures, compare, normalize, substitute, substitute_str};
+use compare::{Scrubber, captures, compare, mark_utc, normalize, substitute, substitute_str};
 use rules::Rules;
 
 /// Variables `_isolate.py` strips before the app sees the environment.
@@ -449,6 +449,7 @@ fn replay(
                 let map = BTreeMap::from([(from.clone(), to.clone())]);
                 expected = substitute(&expected, &map);
             }
+            mark_utc(&mut expected, &rule.utc_suffix);
         }
         let mut comparison = compare(&expected, &actual, &call_rules);
         ids.extend(captures(&rec["response"], &actual, &call_rules));

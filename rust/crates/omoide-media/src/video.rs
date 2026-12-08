@@ -886,6 +886,52 @@ fn grab_single_jpeg(ffmpeg: &Path, path: &Path, ts: f64) -> Option<RgbImage> {
     }
 }
 
+/// `extract_scene_frame_and_thumbnail(media, start_time)` (a scene added
+/// by hand): one frame at `start_time`, saved as
+/// `<thumb_dir>/scenes/<n>/<media_id>_manual_<ms>.jpg`; returns the path
+/// relative to `thumb_dir`, or `None` when the video or ffmpeg is missing
+/// or no frame came back. Like `cv2.imwrite`, a failed write is only
+/// logged.
+pub fn extract_scene_frame_and_thumbnail(
+    ffmpeg: Option<&Path>,
+    thumb_dir: &Path,
+    folder_size: u64,
+    media_id: i64,
+    video: &Path,
+    start_time: f64,
+) -> Option<String> {
+    if !video.exists() {
+        tracing::warn!("Video file missing: {}", video.display());
+        return None;
+    }
+    let Some(ffmpeg) = ffmpeg else {
+        tracing::error!("ffmpeg is required but could not be provisioned.");
+        return None;
+    };
+    let base = thumb_dir.join("scenes");
+    let folder = crate::thumbnails::get_thumb_folder(&base, folder_size).unwrap_or_else(|e| {
+        tracing::warn!("Thumbnail folder {}: {e}", base.display());
+        base.clone()
+    });
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    let file = folder.join(format!("{media_id}_manual_{millis}.jpg"));
+    let Some(frame) = grab_single_jpeg(ffmpeg, video, start_time) else {
+        tracing::warn!(
+            "ffmpeg returned no data at {start_time:.2}s for {}",
+            video.display()
+        );
+        return None;
+    };
+    let jpeg = scene_thumbnail_jpeg(&frame)?;
+    if let Err(e) = std::fs::write(&file, jpeg) {
+        tracing::warn!("Failed to write scene thumbnail {}: {e}", file.display());
+    }
+    Some(crate::thumbnails::relative_thumb_path(thumb_dir, &file))
+}
+
 /// The scene thumbnail of `_frame_result`: frames wider than 360 px are
 /// shrunk to 360 × `int(h · 360 / w)` with INTER_AREA, then JPEG-encoded
 /// like `cv2.imwrite` (quality 95, 4:2:0).

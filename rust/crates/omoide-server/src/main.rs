@@ -68,12 +68,15 @@ fn main() {
             .await
             .map_err(|e| format!("Could not bind {addr}: {e}"))?;
         tracing::info!("Serving on http://{addr}");
-        axum::serve(listener, router(state.clone()))
-            .with_graceful_shutdown(async {
-                let _ = tokio::signal::ctrl_c().await;
-            })
-            .await
-            .map_err(|e| e.to_string())?;
+        axum::serve(
+            listener,
+            router(state.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await
+        .map_err(|e| e.to_string())?;
         startup::shutdown(state).await;
         Ok::<(), String>(())
     });

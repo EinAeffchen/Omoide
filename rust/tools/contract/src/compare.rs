@@ -249,6 +249,41 @@ impl Walker<'_> {
     }
 }
 
+/// Appends `Z` to the string values at `patterns` in a normalized
+/// response's JSON body (record timestamps the target marks as UTC).
+pub fn mark_utc(response: &mut Value, patterns: &[String]) {
+    fn go(v: &mut Value, patterns: &[String], path: &mut Vec<String>) {
+        match v {
+            Value::Object(m) => {
+                for (k, child) in m.iter_mut() {
+                    path.push(k.clone());
+                    go(child, patterns, path);
+                    path.pop();
+                }
+            }
+            Value::Array(a) => {
+                for (i, child) in a.iter_mut().enumerate() {
+                    path.push(i.to_string());
+                    go(child, patterns, path);
+                    path.pop();
+                }
+            }
+            Value::String(s)
+                if !s.ends_with('Z') && patterns.iter().any(|p| pointer_matches(p, path)) =>
+            {
+                s.push('Z');
+            }
+            _ => {}
+        }
+    }
+    if patterns.is_empty() {
+        return;
+    }
+    if let Some(body) = response.get_mut("body").and_then(|b| b.get_mut("json")) {
+        go(body, patterns, &mut Vec::new());
+    }
+}
+
 /// Compares an actual normalized response with the recorded one.
 pub fn compare(expected: &Value, actual: &Value, rules: &[&Rule]) -> Comparison {
     let mut diffs = Vec::new();
@@ -381,6 +416,27 @@ pub fn captures(expected: &Value, actual: &Value, rules: &[&Rule]) -> BTreeMap<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn utc_marks() {
+        let mut r = json!({"status": 200, "body": {"kind": "json", "json": {
+            "items": [{"inserted_at": "2026-01-01T00:00:00", "created_at": "2026-01-01T00:00:00"}],
+            "done": "2026-01-01T00:00:00Z", "n": null}}});
+        mark_utc(
+            &mut r,
+            &["/**/inserted_at".into(), "/done".into(), "/n".into()],
+        );
+        assert_eq!(
+            r["body"]["json"]["items"][0]["inserted_at"],
+            "2026-01-01T00:00:00Z"
+        );
+        assert_eq!(
+            r["body"]["json"]["items"][0]["created_at"],
+            "2026-01-01T00:00:00"
+        );
+        assert_eq!(r["body"]["json"]["done"], "2026-01-01T00:00:00Z");
+        assert_eq!(r["body"]["json"]["n"], Value::Null);
+    }
 
     fn rule(ignore: &[&str], capture: &[&str]) -> Rule {
         Rule {

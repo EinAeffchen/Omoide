@@ -13,13 +13,14 @@ use axum::extract::{Request, State};
 use axum::http::Uri;
 use axum::middleware::from_fn_with_state;
 use axum::response::Response;
-use axum::routing::{MethodRouter, any, get};
+use axum::routing::{MethodRouter, any, delete, get, patch, post};
 
 use crate::cors::{Cors, cors};
 use crate::error::method_not_allowed;
 use crate::files;
 use crate::presentation;
-use crate::routes::playback;
+use crate::routes::media::{core, desktop, folders, geotagging, listing, playback, scenes};
+use crate::routes::processors;
 use crate::state::AppState;
 
 /// Puts the presentation guard on a route's handlers. It is a
@@ -32,10 +33,80 @@ pub fn guarded(
     route.route_layer(from_fn_with_state(state.clone(), presentation::guard))
 }
 
-/// Routes behind the presentation guard.
+/// Routes behind the presentation guard, in FastAPI's registration order
+/// (axum prefers static segments, which gives the same matches here).
 fn guarded_api(state: &Arc<AppState>) -> Router<Arc<AppState>> {
     let r = |route| guarded(route, state);
     Router::new()
+        // api/processors.py
+        .route(
+            "/api/media/{media_id}/processors/{processor_name}",
+            r(get(processors::get_processor)),
+        )
+        .route(
+            "/api/media/{media_id}/converter",
+            r(post(processors::start_conversion)),
+        )
+        // api/media: listing, geotagging, folders, desktop, core, scenes, playback
+        .route("/api/media/", r(get(listing::list_media)))
+        .route("/api/media/locations", r(get(listing::list_locations)))
+        .route("/api/media/images", r(get(listing::list_images)))
+        .route("/api/media/videos", r(get(listing::list_videos)))
+        .route("/api/media/favorites", r(get(listing::list_favorites)))
+        .route(
+            "/api/media/missing-geo",
+            r(get(geotagging::get_missing_geo)),
+        )
+        .route(
+            "/api/media/missing-geo/folders",
+            r(get(geotagging::get_missing_geo_folders)),
+        )
+        .route("/api/media/folders", r(get(folders::list_media_folders)))
+        .route(
+            "/api/media/{media_id}/open-tinge",
+            r(post(desktop::open_in_tinge)),
+        )
+        .route(
+            "/api/media/{media_id}/open-folder",
+            r(post(desktop::open_media_folder)),
+        )
+        .route(
+            "/api/media/{media_id}/open-file",
+            r(post(desktop::open_media_file)),
+        )
+        .route("/api/media/{media_id}/xmp", r(post(core::write_media_xmp)))
+        .route(
+            "/api/media/{media_id}",
+            r(get(core::get_media).delete(core::delete_media_record)),
+        )
+        .route(
+            "/api/media/{media_id}/file",
+            r(delete(core::delete_media_file)),
+        )
+        .route(
+            "/api/media/{media_id}/get-similar",
+            r(get(core::get_similar_media)),
+        )
+        .route(
+            "/api/media/{media_id}/geolocation",
+            r(patch(core::update_geolocation)),
+        )
+        .route(
+            "/api/media/{media_id}/favorite",
+            r(patch(core::update_favorite)),
+        )
+        .route(
+            "/api/media/{media_id}/scenes.vtt",
+            r(get(scenes::scenes_vtt)),
+        )
+        .route(
+            "/api/media/{media_id}/scenes",
+            r(get(scenes::get_scenes).post(scenes::create_scene)),
+        )
+        .route(
+            "/api/media/{media_id}/scenes/{scene_id}",
+            r(delete(scenes::delete_scene)),
+        )
         .route(
             "/api/media/{media_id}/converted",
             r(get(playback::converted)),

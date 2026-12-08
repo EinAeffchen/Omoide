@@ -10,6 +10,8 @@
 #   status   the status code may differ
 #   expected_replace  [from, to] pairs applied to the expected response: a
 #            Python bug the port fixes (PLAN §16.1), so the rest stays exact
+#   utc_suffix  JSON pointers of record timestamps: the expected (naive)
+#            value gets the `Z` the target sends (PLAN §13 Q6)
 
 [[rule]]
 reason = "A launched task gets a new uuid and creation time; later calls use the new id"
@@ -32,3 +34,8 @@ reason = "F139 (fixed): Python reads index.html in the locale encoding (cp1252),
 routes = ["GET /{full_path}"]
 targets = ["rust"]
 expected_replace = [["Ã—", "×"], ["â€™", "’"]]
+
+[[rule]]
+reason = "Q6: record timestamps are UTC and the Rust API marks them with a Z suffix (Python sends naive values)"
+targets = ["rust"]
+utc_suffix = ["/**/inserted_at"]

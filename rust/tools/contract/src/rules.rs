@@ -44,6 +44,10 @@ pub struct Rule {
     /// a bug the port fixes (PLAN §16.1), so the rest stays exact.
     #[serde(default)]
     pub expected_replace: Vec<[String; 2]>,
+    /// JSON pointers of record timestamps the target sends as UTC with a
+    /// `Z` suffix (PLAN §13 Q6): the expected naive values get the `Z`.
+    #[serde(default)]
+    pub utc_suffix: Vec<String>,
 }
 
 /// `*` wildcard match on the whole text.

@@ -99,6 +99,25 @@ impl QueryMap {
     }
 }
 
+/// pydantic's `literal_error` for string literals: `'a' or 'b'`,
+/// `'a', 'b' or 'c'`.
+pub fn literal_error(loc: Vec<Value>, allowed: &[&str], input: Value) -> ValidationItem {
+    let quoted: Vec<String> = allowed.iter().map(|a| format!("'{a}'")).collect();
+    let expected = match quoted.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => quoted.join(""),
+    };
+    let mut ctx = Map::new();
+    ctx.insert("expected".into(), Value::from(expected.clone()));
+    ValidationItem::new(
+        "literal_error",
+        loc,
+        format!("Input should be {expected}"),
+        input,
+    )
+    .with_ctx(ctx)
+}
+
 /// Collects validation errors in declaration order.
 #[derive(Debug, Default)]
 pub struct Checks {
@@ -191,6 +210,68 @@ impl Checks {
         );
     }
 
+    /// A `Literal[...]` query parameter with a default.
+    pub fn query_literal(
+        &mut self,
+        q: &QueryMap,
+        name: &str,
+        allowed: &[&str],
+        default: &str,
+    ) -> Option<String> {
+        match q.get(name) {
+            None => Some(default.to_string()),
+            Some(raw) if allowed.contains(&raw) => Some(raw.to_string()),
+            Some(raw) => {
+                self.push(literal_error(loc("query", name), allowed, Value::from(raw)));
+                None
+            }
+        }
+    }
+
+    /// An `int` query parameter with a default and `ge`/`le` bounds
+    /// (`Query(default, ge=…, le=…)`).
+    pub fn query_int_in(
+        &mut self,
+        q: &QueryMap,
+        name: &str,
+        default: i64,
+        ge: Option<i64>,
+        le: Option<i64>,
+    ) -> Option<i64> {
+        let Some(raw) = q.get(name) else {
+            return Some(default);
+        };
+        let value = self.int_from("query", name, raw)?;
+        let failed = if let Some(bound) = ge.filter(|b| value < *b) {
+            Some((
+                "greater_than_equal",
+                "ge",
+                "greater than or equal to",
+                bound,
+            ))
+        } else {
+            le.filter(|b| value > *b)
+                .map(|bound| ("less_than_equal", "le", "less than or equal to", bound))
+        };
+        match failed {
+            None => Some(value),
+            Some((kind, key, text, bound)) => {
+                let mut ctx = Map::new();
+                ctx.insert(key.into(), Value::from(bound));
+                self.push(
+                    ValidationItem::new(
+                        kind,
+                        loc("query", name),
+                        format!("Input should be {text} {bound}"),
+                        Value::from(raw),
+                    )
+                    .with_ctx(ctx),
+                );
+                None
+            }
+        }
+    }
+
     pub fn finish(self) -> ApiResult<()> {
         if self.items.is_empty() {
             Ok(())
@@ -259,5 +340,38 @@ mod tests {
         };
         let kinds: Vec<_> = items.iter().map(|i| i.kind).collect();
         assert_eq!(kinds, ["int_parsing", "int_parsing", "greater_than_equal"]);
+    }
+
+    #[test]
+    fn literals_and_bounds() {
+        let q = QueryMap::parse(Some("sort=oldest&limit=0&n=201&m=5"));
+        let mut c = Checks::new();
+        assert_eq!(
+            c.query_literal(&q, "sort", &["newest", "latest"], "newest"),
+            None
+        );
+        assert_eq!(c.query_literal(&q, "x", &["a"], "a"), Some("a".into()));
+        assert_eq!(c.query_int_in(&q, "limit", 100, Some(1), Some(200)), None);
+        assert_eq!(c.query_int_in(&q, "n", 100, Some(1), Some(200)), None);
+        assert_eq!(c.query_int_in(&q, "m", 100, Some(1), Some(200)), Some(5));
+        assert_eq!(
+            c.query_int_in(&q, "absent", 100, Some(1), Some(200)),
+            Some(100)
+        );
+        let Err(ApiError::Validation(items)) = c.finish() else {
+            panic!("expected 422");
+        };
+        assert_eq!(items[0].msg, "Input should be 'newest' or 'latest'");
+        assert_eq!(items[1].msg, "Input should be greater than or equal to 1");
+        assert_eq!(items[2].msg, "Input should be less than or equal to 200");
+        let four = literal_error(
+            Vec::new(),
+            &["latest", "newest", "oldest", "path"],
+            Value::Null,
+        );
+        assert_eq!(
+            four.msg,
+            "Input should be 'latest', 'newest', 'oldest' or 'path'"
+        );
     }
 }

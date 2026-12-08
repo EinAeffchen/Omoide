@@ -172,27 +172,7 @@ pub async fn static_files(State(state): State<Arc<AppState>>, req: Request<Body>
 
 /// `json.dumps` of a flat string map (`", "`/`": "` separators, ASCII).
 fn py_json_dumps(pairs: &[(&str, String)]) -> String {
-    let quote = |s: &str| {
-        let mut out = String::from("\"");
-        for c in s.chars() {
-            match c {
-                '"' => out.push_str("\\\""),
-                '\\' => out.push_str("\\\\"),
-                '\n' => out.push_str("\\n"),
-                '\r' => out.push_str("\\r"),
-                '\t' => out.push_str("\\t"),
-                c if (c as u32) < 0x20 || (c as u32) > 0x7e => {
-                    let mut buf = [0u16; 2];
-                    for unit in c.encode_utf16(&mut buf) {
-                        out.push_str(&format!("\\u{unit:04x}"));
-                    }
-                }
-                c => out.push(c),
-            }
-        }
-        out.push('"');
-        out
-    };
+    let quote = crate::pyjson::quote;
     let body: Vec<String> = pairs
         .iter()
         .map(|(k, v)| format!("{}: {}", quote(k), quote(v)))

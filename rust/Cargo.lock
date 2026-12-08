@@ -3798,6 +3798,8 @@ name = "omoide-server"
 version = "0.7.7"
 dependencies = [
  "axum",
+ "base64 0.23.1",
+ "chrono",
  "form_urlencoded",
  "futures-util",
  "http-body-util",
@@ -3808,6 +3810,7 @@ dependencies = [
  "omoide-media",
  "omoide-ml",
  "omoide-tasks",
+ "percent-encoding",
  "serde",
  "serde_json",
  "sqlx",

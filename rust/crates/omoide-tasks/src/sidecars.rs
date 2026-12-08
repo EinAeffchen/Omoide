@@ -116,6 +116,40 @@ pub fn sync_sidecar(ctx: &Context, s: &mut Session, media_id: i64) -> Result<(),
     if !ctx.settings.general.write_xmp_sidecars {
         return Ok(());
     }
+    export_media_sidecar(ctx, s, media_id).map_err(|e| match e {
+        ExportError::Db(e) => SidecarError::Db(e),
+        ExportError::Xmp(e) => SidecarError::Xmp(e.to_string()),
+    })
+}
+
+/// Why [`export_media_sidecar`] failed.
+#[derive(Debug, thiserror::Error)]
+pub enum ExportError {
+    #[error("{0}")]
+    Db(#[from] sqlx::Error),
+    /// The file side, as `omoide_media::xmp` reports it (the API answers
+    /// `Permission` with 403, `Value`/`Io` with 400).
+    #[error("{0}")]
+    Xmp(#[from] xmp::XmpError),
+}
+
+impl From<SidecarError> for ExportError {
+    fn from(e: SidecarError) -> ExportError {
+        match e {
+            SidecarError::Db(e) => ExportError::Db(e),
+            SidecarError::Xmp(m) => ExportError::Xmp(xmp::XmpError::Value(m)),
+        }
+    }
+}
+
+/// `export_sidecar(session, media)` with the database side: writes the
+/// sidecar now (the on-demand export ignores `write_xmp_sidecars`) and
+/// stores the new `xmp_state`. Nothing happens for a missing media.
+pub fn export_media_sidecar(
+    ctx: &Context,
+    s: &mut Session,
+    media_id: i64,
+) -> Result<(), ExportError> {
     let Some(mut media) = load_xmp_media(s, media_id)? else {
         return Ok(());
     };
@@ -129,7 +163,7 @@ pub fn sync_sidecar(ctx: &Context, s: &mut Session, media_id: i64) -> Result<(),
             .ensure_media_path_writable(p)
             .map_err(|e| e.to_string())
     };
-    export_sidecar(&mut media, &people, &ensure).map_err(|e| SidecarError::Xmp(e.to_string()))?;
+    export_sidecar(&mut media, &people, &ensure)?;
     if media.xmp_state != state
         && let Some(state) = media.xmp_state
     {
