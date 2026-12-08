@@ -3,6 +3,7 @@
 pub mod concurrency;
 pub mod maintenance;
 pub mod media_processing;
+pub mod person_clustering;
 pub mod pipeline;
 pub mod processor;
 pub mod processors;

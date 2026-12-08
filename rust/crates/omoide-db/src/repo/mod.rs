@@ -6,6 +6,7 @@
 //! (naive; an aware value is stored as its wall-clock time), booleans as
 //! 0/1, JSON as compact `json.dumps` text.
 
+pub mod clustering;
 pub mod embeddings;
 pub mod exif;
 pub mod faces;

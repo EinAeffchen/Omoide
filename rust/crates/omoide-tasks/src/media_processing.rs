@@ -32,6 +32,10 @@ pub enum TaskError {
     Db(#[from] sqlx::Error),
     #[error("processor '{name}' could not load: {message}")]
     Load { name: &'static str, message: String },
+    /// A step failed with an error Python raises (e.g. an invalid
+    /// clustering setting).
+    #[error("{0}")]
+    Failed(String),
 }
 
 /// `_is_task_cancelled`: reads the task on a fresh connection (the API

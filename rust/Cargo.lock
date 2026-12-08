@@ -3644,6 +3644,7 @@ name = "omoide-db"
 version = "0.7.7"
 dependencies = [
  "chrono",
+ "indexmap",
  "libsqlite3-sys",
  "serde_json",
  "sqlite-vec",
