@@ -6,7 +6,8 @@ media dirs forced read-only, no file writes, models/thumbnails linked). Every
 route in openapi.json gets at least one recording, except the ones in SKIPPED.
 
 Output (gitignored, contains library paths/names): docs/rust-port/fixtures/api/
-  NNN_<method>_<path-slug>.json  {"id", "phase", "request", "response"}
+  NNN_<method>_<path-slug>.json  {"id", "phase", "request", "response"}; uploads are
+                                 recorded as {filename, content_type, length, sha256, source}
   index.json                     summary: id, method, path, status, file, plus
                                  coverage of openapi operations and the skip list
 Paths of the temp copy are replaced by "{{ROOT}}" so recordings are stable.
@@ -69,6 +70,7 @@ class Call:
     query: dict[str, Any] = field(default_factory=dict)
     json_body: Any = None
     files: dict | None = None
+    upload_paths: dict[str, Path] = field(default_factory=dict)  # field -> source file, for replays
     run_tasks: bool = False  # actually execute BackgroundTasks
     follow_cursor: bool = False
     note: str = ""
@@ -153,7 +155,20 @@ class Recorder:
                 "template": call.template,
                 "query": call.query,
                 "json": call.json_body,
-                "files": sorted(call.files) if call.files else None,
+                "files": (
+                    {
+                        name: {
+                            "filename": spec[0],
+                            "content_type": spec[2],
+                            "length": len(spec[1]),
+                            "sha256": hashlib.sha256(spec[1]).hexdigest(),
+                            "source": str(call.upload_paths.get(name, "")),
+                        }
+                        for name, spec in sorted(call.files.items())
+                    }
+                    if call.files
+                    else None
+                ),
                 "tasks_executed": call.run_tasks,
             },
             "response": {"status": response.status_code, "headers": keep_headers, "body": body},
@@ -364,7 +379,8 @@ def build_write_calls(s: dict, root: Path, sample_jpg: Path) -> list[Call]:
     add = calls.append
     P = "write"
     add(C("POST", "/api/search/by-image", "/api/search/by-image", P, query={"limit": 5},
-          files={"file": (sample_jpg.name, sample_jpg.read_bytes(), "image/jpeg")}, note="read-only in presentation mode"))
+          files={"file": (sample_jpg.name, sample_jpg.read_bytes(), "image/jpeg")}, upload_paths={"file": sample_jpg},
+          note="read-only in presentation mode"))
     # favorites
     add(C("PATCH", f"/api/media/{mid}/favorite", "/api/media/{media_id}/favorite", P, json_body={"is_favorite": True}))
     add(C("GET", "/api/media/favorites", "/api/media/favorites", P))
@@ -397,7 +413,7 @@ def build_write_calls(s: dict, root: Path, sample_jpg: Path) -> list[Call]:
     add(C("POST", f"/api/person/{s['person_second']}/media", "/api/person/{person_id}/media", P, json_body={"media_id": s["media_any"]}))
     add(C("POST", f"/api/person/{s['person_second']}/media/{s['media_any']}/detach", "/api/person/{person_id}/media/{media_id}/detach", P))
     add(C("POST", f"/api/person/{pid}/export-media", "/api/person/{person_id}/export-media", P,
-          json_body={"destination_path": str(root / "export"), "mode": "copy"}, note="TestClient is not a local/desktop session -> 400"))
+          json_body={"destination_path": str(root / "export"), "mode": "copy"}, note="local session; the destination does not exist -> 400"))
     # missing / broken (non-destructive)
     add(C("POST", "/api/missing/confirm", "/api/missing/confirm", P, json_body={"media_ids": [s["media_delete"]]}))
     add(C("POST", "/api/missing/reset", "/api/missing/reset", P, json_body={"media_ids": [s["media_delete"]]}))
@@ -473,7 +489,9 @@ def main() -> int:
         if args.out.exists():
             shutil.rmtree(args.out)
         args.out.mkdir(parents=True)
-        client = TestClient(app, raise_server_exceptions=False)
+        # A local session, like the desktop app and the contract tool's real
+        # socket (is_local_request); TestClient's default host is "testclient".
+        client = TestClient(app, raise_server_exceptions=False, client=("127.0.0.1", 50000))
         rec = Recorder(client, args.out, root)
 
         for call in build_calls(ids, root):

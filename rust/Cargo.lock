@@ -802,6 +802,16 @@ dependencies = [
 [[package]]
 name = "contract"
 version = "0.7.7"
+dependencies = [
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "tokio",
+ "toml",
+ "url",
+]
 
 [[package]]
 name = "convert_case"
@@ -4647,6 +4657,7 @@ dependencies = [
  "hyper-util",
  "js-sys",
  "log",
+ "mime_guess",
  "percent-encoding",
  "pin-project-lite",
  "quinn",

@@ -1,0 +1,34 @@
+# What may differ between two runs of the same recordings (rust/tools/contract).
+# Every rule needs a reason. Fields (src/rules.rs):
+#   routes   "METHOD /template" patterns, `*` matches any text (empty: all)
+#   ids      recording ids (empty: all matching routes)
+#   targets  "rust" / "python" (empty: both)
+#   ignore   JSON pointers not compared (`*` one segment, `**` any depth)
+#   capture  JSON pointers whose recorded -> actual values replace the recorded
+#            ones in later requests and expected responses
+#   headers  response headers not compared; float_abs: float tolerance;
+#   status   the status code may differ
+#   expected_replace  [from, to] pairs applied to the expected response: a
+#            Python bug the port fixes (PLAN §16.1), so the rest stays exact
+
+[[rule]]
+reason = "A launched task gets a new uuid and creation time; later calls use the new id"
+routes = ["POST /api/tasks/*"]
+capture = ["/id"]
+ignore = ["/id", "/created_at", "/started_at", "/finished_at"]
+
+[[rule]]
+reason = "Task rows carry the times of this run (Python: created_at local, started/finished UTC, F136; Rust: all UTC)"
+routes = ["GET /api/tasks/*"]
+ignore = ["/**/created_at", "/**/started_at", "/**/finished_at"]
+
+[[rule]]
+reason = "Albums created during the replay carry this run's creation time"
+routes = ["* /api/albums*", "POST /api/events/{event_id}/convert-to-album"]
+ignore = ["/**/created_at"]
+
+[[rule]]
+reason = "F139 (fixed): Python reads index.html in the locale encoding (cp1252), so UTF-8 '×' and '’' arrive as 'Ã—' and 'â€™'; Rust reads UTF-8"
+routes = ["GET /{full_path}"]
+targets = ["rust"]
+expected_replace = [["Ã—", "×"], ["â€™", "’"]]

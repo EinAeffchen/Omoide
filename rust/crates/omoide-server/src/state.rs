@@ -2,6 +2,7 @@
 //! engine, the processor registry, the ffmpeg location and the scheduler.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock, Weak};
 
 use omoide_config::{AppSettings, RuntimeEnv};
@@ -37,6 +38,7 @@ pub struct AppState {
     /// live setting.
     pub static_dir: PathBuf,
     scheduler: OnceLock<AutoScanScheduler>,
+    contract_mode: AtomicBool,
 }
 
 impl AppState {
@@ -57,6 +59,7 @@ impl AppState {
             rt,
             static_dir,
             scheduler: OnceLock::new(),
+            contract_mode: AtomicBool::new(false),
         })
     }
 
@@ -124,6 +127,17 @@ impl AppState {
             AutoScanScheduler::new(job)
         });
         scheduler.configure(&self.settings().scan);
+    }
+
+    /// `--contract`: task launches follow the request header
+    /// `X-Omoide-Contract-Tasks: skip|run` (rust/tools/contract), so a replay
+    /// can record a launch without running the task, like `record_api.py`.
+    pub fn contract_mode(&self) -> bool {
+        self.contract_mode.load(Ordering::Relaxed)
+    }
+
+    pub fn set_contract_mode(&self, on: bool) {
+        self.contract_mode.store(on, Ordering::Relaxed);
     }
 
     pub fn scheduler(&self) -> Option<&AutoScanScheduler> {

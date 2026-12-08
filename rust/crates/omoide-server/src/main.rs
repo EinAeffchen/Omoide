@@ -1,6 +1,8 @@
-//! `omoide-server [--host HOST] [--port PORT]`: the API and web server.
-//! Defaults to `127.0.0.1:8123` (`main.py::run_server`); Docker passes
-//! `--host 0.0.0.0` (uvicorn's command line there).
+//! `omoide-server [--host HOST] [--port PORT] [--contract]`: the API and web
+//! server. Defaults to `127.0.0.1:8123` (`main.py::run_server`); Docker
+//! passes `--host 0.0.0.0` (uvicorn's command line there). `--contract` is
+//! for rust/tools/contract: task launches follow the
+//! `X-Omoide-Contract-Tasks` header.
 
 use std::net::SocketAddr;
 
@@ -8,8 +10,13 @@ use omoide_config::RuntimeEnv;
 use omoide_config::logging::{configure_file_logging, init_logging};
 use omoide_server::{router, startup};
 
-fn parse_args() -> Result<SocketAddr, String> {
-    let (mut host, mut port) = ("127.0.0.1".to_string(), 8123u16);
+struct Args {
+    addr: SocketAddr,
+    contract: bool,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let (mut host, mut port, mut contract) = ("127.0.0.1".to_string(), 8123u16, false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -21,19 +28,21 @@ fn parse_args() -> Result<SocketAddr, String> {
                     .parse()
                     .map_err(|e| format!("invalid --port: {e}"))?
             }
+            "--contract" => contract = true,
             other => return Err(format!("unknown argument: {other}")),
         }
     }
-    format!("{host}:{port}")
+    let addr = format!("{host}:{port}")
         .parse()
-        .map_err(|e| format!("invalid address {host}:{port}: {e}"))
+        .map_err(|e| format!("invalid address {host}:{port}: {e}"))?;
+    Ok(Args { addr, contract })
 }
 
 fn main() {
-    let addr = match parse_args() {
-        Ok(addr) => addr,
+    let Args { addr, contract } = match parse_args() {
+        Ok(args) => args,
         Err(e) => {
-            eprintln!("{e}\nusage: omoide-server [--host HOST] [--port PORT]");
+            eprintln!("{e}\nusage: omoide-server [--host HOST] [--port PORT] [--contract]");
             std::process::exit(2);
         }
     };
@@ -54,6 +63,7 @@ fn main() {
         .expect("tokio runtime");
     let result = rt.block_on(async move {
         let state = startup::startup(env, settings).await?;
+        state.set_contract_mode(contract);
         let listener = tokio::net::TcpListener::bind(addr)
             .await
             .map_err(|e| format!("Could not bind {addr}: {e}"))?;

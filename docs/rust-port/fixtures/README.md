@@ -15,7 +15,8 @@ All generators run on a **copy** of the default development profile
 
 | Generator | Output | Plan task |
 |---|---|---|
-| `uv run python -W ignore scripts/rust_port/record_api.py` | `api/NNN_*.json` + `api/index.json` (request/response pairs; replay in file order) | P0-3 |
+| `uv run python -W ignore scripts/rust_port/record_api.py` | `api/NNN_*.json` + `api/index.json` (request/response pairs; replay in file order; uploads recorded with their source file since P4-2) | P0-3 |
+| `cargo run -p contract --release -- [--target rust\|python] [--record]` (`rust/tools/contract`) | `out/contract/<target>/` (`report.md`, `report.json`, `server.log`): the recordings replayed against the target on a fresh profile copy (`contract_profile.py`; the Python target is `contract_python_server.py`), with `rust/tools/contract/ignore.toml` listing what may differ. `--record` re-records first; re-record whenever the default profile changed | P4-2 |
 | `uv run python -W ignore scripts/rust_port/dump_parity_fixtures.py` | `manifest.json`, `media/synthetic/`, `out/**` (reference outputs) | P0-5 |
 | `.venv/Scripts/python -I -W ignore scripts/rust_port/dump_ffmpeg_fixtures.py` | `out/ffmpeg/ffmpeg.json` (ffmpeg path, encoder choice, ffprobe JSON of the manifest videos; needs `manifest.json`) | P3-1 |
 | `.venv/Scripts/python -I -W ignore scripts/rust_port/dump_thumbnail_fixtures.py` | `out/thumbnails/` (`thumbnails.json`: per manifest item and 9 generated `extras/` images the Pillow mode, the `process_file` + `save_thumbnail_image` and `generate_thumbnail` results, a `fixed` block for the port's F90/F91 fixes, the `get_thumb_folder` rotation sequence; `<id>_scan.jpg`/`<id>_gen.jpg` bytes). Isolated; writes only into its temp profile |

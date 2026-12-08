@@ -233,12 +233,14 @@ pub async fn fallback(State(state): State<Arc<AppState>>, req: Request<Body>) ->
         return r;
     }
     let index = state.settings().general.static_dir.join("index.html");
-    // F139: read as UTF-8 (Python uses the locale encoding)
+    // F139: read as UTF-8 (Python uses the locale encoding); text mode's
+    // universal newlines turn CRLF and CR into LF
     let Ok(html) = tokio::fs::read_to_string(&index).await else {
         let mut r = (StatusCode::NOT_FOUND, "Frontend not found").into_response();
         r.headers_mut().remove(header::CONTENT_TYPE);
         return r;
     };
+    let html = html.replace("\r\n", "\n").replace('\r', "\n");
     let script = runtime_config_script(&state);
     let html = html.replacen("</head>", &format!("{script}</head>"), 1);
     let mut r = Html(html).into_response();

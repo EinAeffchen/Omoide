@@ -100,6 +100,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }  # key order mirrors Python dicts; floats parse exactly like Python
 indexmap = { version = "2.14.2", features = ["serde"] }
 serde_norway = "0.9.42"
+toml = "0.8.23"  # rust/tools/contract/ignore.toml
+url = "2.5.9"
 
 # infra
 tracing = "0.1.44"

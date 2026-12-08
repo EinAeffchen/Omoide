@@ -66,7 +66,7 @@ async fn fixture() -> Fixture {
     }
     std::fs::write(
         root.join("web/index.html"),
-        "<html><head><title>x</title></head><body></body></html>",
+        "<html><head><title>x</title></head>\r\n<body></body></html>\r",
     )
     .unwrap();
     std::fs::write(root.join("web/assets/app.js"), "console.log(1)").unwrap();
@@ -122,6 +122,8 @@ async fn unmatched_paths_fall_back_like_starlette() {
         );
         assert_eq!(headers[header::CONTENT_TYPE], "text/html; charset=utf-8");
         let html = String::from_utf8(body).unwrap();
+        // Python reads the page in text mode: universal newlines
+        assert!(html.ends_with("</head>\n<body></body></html>\n"), "{html}");
         assert!(html.contains(&format!(
             "<script>window.runtimeConfig = {{\"VITE_API_PRESENTATION_MODE\": \"false\", \
              \"VITE_API_ENABLE_PEOPLE\": \"true\", \"VITE_API_MEME_MODE\": \"false\", \

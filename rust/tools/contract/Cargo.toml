@@ -11,4 +11,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+url.workspace = true
+sha2.workspace = true
+reqwest = { workspace = true, features = ["blocking", "multipart", "json"] }
+sqlx.workspace = true
+tokio.workspace = true
