@@ -20,7 +20,7 @@ use crate::error::method_not_allowed;
 use crate::files;
 use crate::presentation;
 use crate::routes::media::{core, desktop, folders, geotagging, listing, playback, scenes};
-use crate::routes::processors;
+use crate::routes::{processors, search};
 use crate::state::AppState;
 
 /// Puts the presentation guard on a route's handlers. It is a
@@ -112,11 +112,16 @@ fn guarded_api(state: &Arc<AppState>) -> Router<Arc<AppState>> {
             r(get(playback::converted)),
         )
         .route("/api/media/{media_id}/stream", r(get(playback::stream)))
+        // api/search.py (`/by-image` is in `read_only_api`)
+        .route("/api/search/combined", r(get(search::search_combined)))
+        .route("/api/search/scenes", r(get(search::search_scenes)))
+        .route("/api/search/person", r(get(search::search_people)))
+        .route("/api/search/tags", r(get(search::search_tags)))
 }
 
 /// Non-GET routes that only read (`@allow_in_presentation_mode`).
 fn read_only_api() -> Router<Arc<AppState>> {
-    Router::new()
+    Router::new().route("/api/search/by-image", post(search::search_by_image))
 }
 
 /// `/static/{path}` with the prefix stripped, for `ServeDir`.
@@ -149,6 +154,9 @@ pub fn router_with_cors(state: Arc<AppState>, cors_config: Cors) -> Router {
         .fallback(files::fallback)
         .method_not_allowed_fallback(|| async { method_not_allowed() })
         .with_state(state)
+        // Starlette reads bodies of any size (uploads to `/by-image`, …);
+        // axum's `Bytes` extractor would stop at 2 MB (F150)
+        .layer(axum::extract::DefaultBodyLimit::disable())
         .layer(from_fn_with_state(Arc::new(cors_config), cors))
         .layer(tower_http::catch_panic::CatchPanicLayer::custom(
             |_: Box<dyn std::any::Any + Send>| crate::error::internal_server_error(),

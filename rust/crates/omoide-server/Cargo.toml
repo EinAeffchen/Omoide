@@ -39,6 +39,7 @@ image.workspace = true
 turbojpeg.workspace = true
 base64.workspace = true
 percent-encoding.workspace = true
+regex.workspace = true
 chrono.workspace = true
 
 [features]

@@ -38,4 +38,4 @@ expected_replace = [["Ã—", "×"], ["â€™", "’"]]
 [[rule]]
 reason = "Q6: record timestamps are UTC and the Rust API marks them with a Z suffix (Python sends naive values)"
 targets = ["rust"]
-utc_suffix = ["/**/inserted_at"]
+utc_suffix = ["/**/inserted_at", "/**/missing_since"]

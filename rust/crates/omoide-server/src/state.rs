@@ -39,6 +39,8 @@ pub struct AppState {
     pub static_dir: PathBuf,
     scheduler: OnceLock<AutoScanScheduler>,
     contract_mode: AtomicBool,
+    /// `app/api/search.py`'s person name cache.
+    pub person_names: crate::person_names::PersonNames,
 }
 
 impl AppState {
@@ -60,6 +62,7 @@ impl AppState {
             static_dir,
             scheduler: OnceLock::new(),
             contract_mode: AtomicBool::new(false),
+            person_names: Default::default(),
         })
     }
 
@@ -81,6 +84,8 @@ impl AppState {
 
     pub fn set_pool(&self, pool: SqlitePool) {
         *self.pool.write().unwrap_or_else(|e| e.into_inner()) = pool;
+        // another profile's persons (Python keeps them up to a minute)
+        self.person_names.invalidate();
     }
 
     pub fn ffmpeg(&self) -> Option<PathBuf> {

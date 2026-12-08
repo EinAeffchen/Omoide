@@ -112,6 +112,7 @@ chrono = { version = "0.4.45", features = ["serde"] }
 uuid = { version = "1.29.3", features = ["v4"] }  # processingtask ids (uuid4 strings, like Python)
 base64 = "0.23.1"  # pagination cursors (P4-3)
 percent-encoding = "2.3.2"  # urllib.parse.quote (P4-3)
+regex = "1.13.2"  # search person-name matching (P4-4)
 thiserror = "2.0.21"
 anyhow = "1.0.105"
 

@@ -3811,6 +3811,7 @@ dependencies = [
  "omoide-ml",
  "omoide-tasks",
  "percent-encoding",
+ "regex",
  "serde",
  "serde_json",
  "sqlx",

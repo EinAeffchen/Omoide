@@ -116,10 +116,13 @@ fn read_json(path: &Path) -> Result<serde_json::Value, MlError> {
     serde_json::from_str(&text).map_err(|e| MlError::Model(format!("{}: {e}", path.display())))
 }
 
-/// `_normalize`: L2-normalizes each row (norm floored at 1e-12).
+/// `_normalize`: L2-normalizes each row (norm floored at 1e-12), the norm
+/// summed like `np.linalg.norm` (a sequential sum differs in the last bits
+/// and moves search distances, §16 F151).
 pub fn normalize_rows(mut features: Array2<f32>) -> Array2<f32> {
     for mut row in features.rows_mut() {
-        let norm = row.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-12);
+        let squares: Vec<f32> = row.iter().map(|x| x * x).collect();
+        let norm = crate::cv::np_pairwise_sum_f32(&squares).sqrt().max(1e-12);
         row.mapv_inplace(|x| x / norm);
     }
     features
@@ -448,4 +451,30 @@ pub fn get_clip_encoder(
 /// `reset_clip_encoder()`: the next use loads the configured model.
 pub fn reset_clip_encoder() {
     *SHARED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+#[cfg(test)]
+mod tests {
+
+    /// The squared norms NumPy computes for `((i*37) % 101 - 50) / 7.3` in
+    /// float32 (`np.add.reduce(v*v, axis=-1)`, bit patterns).
+    #[test]
+    fn row_norms_sum_like_numpy() {
+        for (n, bits) in [
+            (5, 1119235146u32),
+            (77, 1151051565),
+            (512, 1174390068),
+            (768, 1178590134),
+        ] {
+            let v: Vec<f32> = (0..n)
+                .map(|i| ((((i * 37) % 101) as f64 - 50.0) / 7.3) as f32)
+                .collect();
+            let squares: Vec<f32> = v.iter().map(|x| x * x).collect();
+            assert_eq!(
+                crate::cv::np_pairwise_sum_f32(&squares).to_bits(),
+                bits,
+                "{n}"
+            );
+        }
+    }
 }

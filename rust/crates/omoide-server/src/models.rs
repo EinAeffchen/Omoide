@@ -478,3 +478,243 @@ impl From<omoide_db::repo::tasks::TaskRow> for ProcessingTask {
         }
     }
 }
+
+/// Every `media` column, in the `Media` table's order (what SQLAlchemy
+/// selects for `select(Media)`).
+pub const MEDIA_COLUMNS: &str = "media.id, media.path, media.filename, media.thumbnail_path, \
+     media.size, media.duration, media.width, media.height, media.views, media.inserted_at, \
+     media.created_at, media.faces_extracted, media.embeddings_created, media.ran_auto_tagging, \
+     media.extracted_scenes, media.missing_since, media.missing_confirmed, \
+     media.processing_error, media.is_favorite, media.rating, media.label, media.title, \
+     media.description, media.xmp_state, media.derived_from_id, media.phash, \
+     media.laplacian_score";
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct MediaRow {
+    pub id: i64,
+    pub path: String,
+    pub filename: String,
+    pub thumbnail_path: Option<String>,
+    pub size: Option<i64>,
+    pub duration: Option<f64>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub views: i64,
+    pub inserted_at: String,
+    pub created_at: String,
+    pub faces_extracted: bool,
+    pub embeddings_created: bool,
+    pub ran_auto_tagging: bool,
+    pub extracted_scenes: bool,
+    pub missing_since: Option<String>,
+    pub missing_confirmed: bool,
+    pub processing_error: Option<String>,
+    pub is_favorite: bool,
+    pub rating: Option<i64>,
+    pub label: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub xmp_state: Option<String>,
+    pub derived_from_id: Option<i64>,
+    pub phash: Option<String>,
+    pub laplacian_score: Option<f64>,
+}
+
+/// The `Media` table as FastAPI serializes it (no relationships).
+#[derive(Debug, Clone, Serialize)]
+pub struct Media {
+    pub id: i64,
+    pub path: String,
+    pub filename: String,
+    pub thumbnail_path: Option<String>,
+    pub size: Option<i64>,
+    pub duration: Option<f64>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub views: i64,
+    /// A record timestamp: UTC, marked `Z` (Q6).
+    pub inserted_at: String,
+    pub created_at: String,
+    pub faces_extracted: bool,
+    pub embeddings_created: bool,
+    pub ran_auto_tagging: bool,
+    pub extracted_scenes: bool,
+    /// A record timestamp: UTC, marked `Z` (Q6).
+    pub missing_since: Option<String>,
+    pub missing_confirmed: bool,
+    pub processing_error: Option<String>,
+    pub is_favorite: bool,
+    pub rating: Option<i64>,
+    pub label: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub xmp_state: Value,
+    pub derived_from_id: Option<i64>,
+    pub phash: Option<String>,
+    pub laplacian_score: Option<f64>,
+}
+
+impl From<MediaRow> for Media {
+    fn from(r: MediaRow) -> Media {
+        Media {
+            id: r.id,
+            path: r.path,
+            filename: r.filename,
+            thumbnail_path: r.thumbnail_path,
+            size: r.size,
+            duration: r.duration,
+            width: r.width,
+            height: r.height,
+            views: r.views,
+            inserted_at: utc_dt(&r.inserted_at),
+            created_at: py_dt(&r.created_at),
+            faces_extracted: r.faces_extracted,
+            embeddings_created: r.embeddings_created,
+            ran_auto_tagging: r.ran_auto_tagging,
+            extracted_scenes: r.extracted_scenes,
+            missing_since: r.missing_since.as_deref().map(utc_dt),
+            missing_confirmed: r.missing_confirmed,
+            processing_error: r.processing_error,
+            is_favorite: r.is_favorite,
+            rating: r.rating,
+            label: r.label,
+            title: r.title,
+            description: r.description,
+            // SQLAlchemy's `JSON` column: the stored text parsed (SQL NULL
+            // and JSON `null` both read as None)
+            xmp_state: r
+                .xmp_state
+                .as_deref()
+                .and_then(|t| serde_json::from_str(t).ok())
+                .unwrap_or(Value::Null),
+            derived_from_id: r.derived_from_id,
+            phash: r.phash,
+            laplacian_score: r.laplacian_score,
+        }
+    }
+}
+
+/// `PersonReadSimple`.
+#[derive(Debug, Clone, Serialize)]
+pub struct PersonReadSimple {
+    pub id: i64,
+    pub name: Option<String>,
+    pub profile_face: Option<FaceRead>,
+}
+
+impl From<PersonRead> for PersonReadSimple {
+    fn from(p: PersonRead) -> PersonReadSimple {
+        PersonReadSimple {
+            id: p.id,
+            name: p.name,
+            profile_face: p.profile_face,
+        }
+    }
+}
+
+/// `TagRead`: the tag with its `selectin`-loaded media and persons.
+#[derive(Debug, Clone, Serialize)]
+pub struct TagRead {
+    pub id: i64,
+    pub name: String,
+    pub media: Vec<Media>,
+    pub persons: Vec<PersonReadSimple>,
+}
+
+/// SQLAlchemy's `selectin` loader batch size.
+const SELECTIN_CHUNK: usize = 500;
+
+#[derive(sqlx::FromRow)]
+struct TagPersonRow {
+    tag_1_id: i64,
+    #[sqlx(flatten)]
+    person: PersonRow,
+}
+
+#[derive(sqlx::FromRow)]
+struct TagMediaRow {
+    tag_1_id: i64,
+    #[sqlx(flatten)]
+    media: MediaRow,
+}
+
+/// `TagRead`s of the tags, in their order: `Tag.persons` then `Tag.media`
+/// (both `lazy="selectin"`, in SQLAlchemy's statements and batches), then
+/// the persons' profile faces.
+pub async fn tag_reads(c: &mut SqliteConnection, tags: &[TagSimple]) -> sqlx::Result<Vec<TagRead>> {
+    use std::collections::HashMap;
+    let mut persons: HashMap<i64, Vec<PersonRow>> = HashMap::new();
+    let mut media: HashMap<i64, Vec<MediaRow>> = HashMap::new();
+    for chunk in tags.chunks(SELECTIN_CHUNK) {
+        let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(format!(
+            "SELECT tag_1.id AS tag_1_id, {PERSON_COLUMNS} FROM tag AS tag_1 \
+             JOIN persontaglink AS persontaglink_1 ON tag_1.id = persontaglink_1.tag_id \
+             JOIN person ON person.id = persontaglink_1.person_id WHERE tag_1.id IN ("
+        ));
+        let mut list = q.separated(", ");
+        for t in chunk {
+            list.push_bind(t.id);
+        }
+        q.push(")");
+        let rows: Vec<TagPersonRow> = q.build_query_as().fetch_all(&mut *c).await?;
+        for r in rows {
+            persons.entry(r.tag_1_id).or_default().push(r.person);
+        }
+    }
+    for chunk in tags.chunks(SELECTIN_CHUNK) {
+        let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(format!(
+            "SELECT tag_1.id AS tag_1_id, {MEDIA_COLUMNS} FROM tag AS tag_1 \
+             JOIN mediataglink AS mediataglink_1 ON tag_1.id = mediataglink_1.tag_id \
+             JOIN media ON media.id = mediataglink_1.media_id WHERE tag_1.id IN ("
+        ));
+        let mut list = q.separated(", ");
+        for t in chunk {
+            list.push_bind(t.id);
+        }
+        q.push(")");
+        let rows: Vec<TagMediaRow> = q.build_query_as().fetch_all(&mut *c).await?;
+        for r in rows {
+            media.entry(r.tag_1_id).or_default().push(r.media);
+        }
+    }
+    // `Person.profile_face` (selectin) over every loaded person at once
+    let all: Vec<PersonRow> = tags
+        .iter()
+        .flat_map(|t| persons.get(&t.id).cloned().unwrap_or_default())
+        .collect();
+    let mut reads = person_reads(c, &all).await?.into_iter();
+    Ok(tags
+        .iter()
+        .map(|t| TagRead {
+            id: t.id,
+            name: t.name.clone(),
+            persons: persons
+                .get(&t.id)
+                .map(|ps| {
+                    ps.iter()
+                        .filter_map(|_| reads.next().map(PersonReadSimple::from))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            media: media
+                .remove(&t.id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(Media::from)
+                .collect(),
+        })
+        .collect())
+}
+
+/// `SceneSearchResult`.
+#[derive(Debug, Clone, Serialize)]
+pub struct SceneSearchResult {
+    pub scene_id: i64,
+    pub media_id: i64,
+    pub media_filename: String,
+    pub media_thumbnail_path: Option<String>,
+    pub scene_thumbnail_path: Option<String>,
+    pub start_time: f64,
+    pub end_time: Option<f64>,
+    pub distance: f64,
+}
