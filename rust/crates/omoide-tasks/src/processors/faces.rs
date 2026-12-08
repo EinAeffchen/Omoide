@@ -27,7 +27,7 @@ pub struct FaceProcessor {
     model: Option<FaceAnalyzer>,
 }
 
-fn detector_pack(model: FaceDetectionModel) -> &'static str {
+pub(crate) fn detector_pack(model: FaceDetectionModel) -> &'static str {
     match model {
         FaceDetectionModel::BuffaloL => "buffalo_l",
         FaceDetectionModel::BuffaloS => "buffalo_s",
@@ -35,7 +35,7 @@ fn detector_pack(model: FaceDetectionModel) -> &'static str {
 }
 
 /// `_stored_bbox_to_xyxy`: a stored `[x, y, w, h]` (JSON) as corners.
-fn stored_bbox_to_xyxy(bbox: Option<&str>) -> Option<[i64; 4]> {
+pub(crate) fn stored_bbox_to_xyxy(bbox: Option<&str>) -> Option<[i64; 4]> {
     let values: Vec<f64> = serde_json::from_str(bbox?).ok()?;
     if values.len() < 4 {
         return None;
@@ -45,7 +45,7 @@ fn stored_bbox_to_xyxy(bbox: Option<&str>) -> Option<[i64; 4]> {
 }
 
 /// `_iou` on integer corner boxes (Python floats).
-fn iou(a: &[i64; 4], b: &[i64; 4]) -> f64 {
+pub(crate) fn iou(a: &[i64; 4], b: &[i64; 4]) -> f64 {
     let (ix1, iy1) = (a[0].max(b[0]), a[1].max(b[1]));
     let (ix2, iy2) = (a[2].min(b[2]), a[3].min(b[3]));
     let inter = (ix2 - ix1).max(0) * (iy2 - iy1).max(0);

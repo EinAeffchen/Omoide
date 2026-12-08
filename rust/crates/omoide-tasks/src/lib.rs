@@ -1,8 +1,14 @@
 //! Processors, processing pipeline, background tasks and scheduler. PLAN.md §8.2, phase 3.
 
+pub mod backfill;
+pub mod blur_scores;
 pub mod concurrency;
+pub mod conversion;
+pub mod duplicates;
+pub mod export;
 pub mod maintenance;
 pub mod media_processing;
+pub mod organize;
 pub mod person_clustering;
 pub mod pipeline;
 pub mod processor;

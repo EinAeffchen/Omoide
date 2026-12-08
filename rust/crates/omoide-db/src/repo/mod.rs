@@ -7,7 +7,9 @@
 //! 0/1, JSON as compact `json.dumps` text.
 
 pub mod clustering;
+pub mod duplicates;
 pub mod embeddings;
+pub mod events;
 pub mod exif;
 pub mod faces;
 pub mod media;

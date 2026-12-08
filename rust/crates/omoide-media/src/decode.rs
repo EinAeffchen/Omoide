@@ -385,6 +385,24 @@ impl OpenedImage {
         self.decode_scaled(self.draft_scale(size))
     }
 
+    /// `image.draft("L", size)` then `load()`: like [`Self::decode_draft`],
+    /// but a YCbCr/RGB JPEG decodes straight to grayscale (Pillow switches
+    /// the raw mode to `L`, so libjpeg returns the luma). Other formats
+    /// decode in their own mode (the caller converts to `L`).
+    pub fn decode_draft_gray(&self, size: (u32, u32)) -> Result<DynamicImage, DecodeError> {
+        // RAW previews: Python loaded them in RGB already (F102), so
+        // `draft("L")` changes nothing there either.
+        if self.container != Container::Jpeg || self.loaded {
+            return self.decode_draft(size);
+        }
+        decode_jpeg_mode(&self.data, self.draft_scale(size), true).map_err(|message| {
+            DecodeError::Decode {
+                path: self.path.clone(),
+                message,
+            }
+        })
+    }
+
     /// Pillow's `JpegImageFile.draft` scale: `min(w // rw, h // rh)` rounded
     /// down to 8, 4, 2 or 1 (1 for other formats and for RAW previews,
     /// which Python has already loaded).
@@ -417,6 +435,11 @@ impl OpenedImage {
 /// file in: `L` for grayscale, `RGB` for YCbCr/RGB, `CMYK` (converted to RGB
 /// with Pillow's rules) for CMYK/YCCK.
 fn decode_jpeg(data: &[u8], denom: u32) -> Result<DynamicImage, String> {
+    decode_jpeg_mode(data, denom, false)
+}
+
+/// [`decode_jpeg`]; with `gray`, YCbCr/RGB files decode to grayscale.
+fn decode_jpeg_mode(data: &[u8], denom: u32, gray: bool) -> Result<DynamicImage, String> {
     let mut d = Decompressor::new().map_err(|e| e.to_string())?;
     let header = d.read_header(data).map_err(|e| e.to_string())?;
     let factor = ScalingFactor::new(1, denom as usize);
@@ -426,6 +449,7 @@ fn decode_jpeg(data: &[u8], denom: u32) -> Result<DynamicImage, String> {
     let format = match header.colorspace {
         Colorspace::Gray => PixelFormat::GRAY,
         Colorspace::CMYK | Colorspace::YCCK => PixelFormat::CMYK,
+        _ if gray => PixelFormat::GRAY,
         _ => PixelFormat::RGB,
     };
     let channels = format.size();

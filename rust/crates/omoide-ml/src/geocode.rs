@@ -117,6 +117,11 @@ impl Geocoder {
         self.places.is_empty()
     }
 
+    /// The dataset rows in CSV order.
+    pub fn places(&self) -> &[Place] {
+        &self.places
+    }
+
     /// The nearest place to `(lat, lon)` in degree space.
     pub fn search(&self, lat: f64, lon: f64) -> &Place {
         let mut best = (f64::INFINITY, usize::MAX);
