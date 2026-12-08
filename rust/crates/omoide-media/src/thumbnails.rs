@@ -531,6 +531,17 @@ pub fn prepare_photo_thumbnail(
     opened: &OpenedImage,
     auto_rotate: bool,
 ) -> Result<PreparedThumbnail, DecodeError> {
+    prepare_photo_thumbnail_from(opened, None, auto_rotate)
+}
+
+/// [`prepare_photo_thumbnail`] reusing `decoded` (`opened.decode()`, e.g.
+/// already decoded for the pHash) instead of decoding again; CMYK JPEGs
+/// are still read in CMYK.
+pub fn prepare_photo_thumbnail_from(
+    opened: &OpenedImage,
+    decoded: Option<DynamicImage>,
+    auto_rotate: bool,
+) -> Result<PreparedThumbnail, DecodeError> {
     let data = opened.data();
     let cmyk = if opened.container() == Container::Jpeg {
         decode_jpeg_cmyk(data)
@@ -543,7 +554,10 @@ pub fn prepare_photo_thumbnail(
             DynamicImage::ImageRgba8(RgbaImage::from_raw(w, h, px).expect("size")),
             true,
         ),
-        None => (opened.decode()?, false),
+        None => match decoded {
+            Some(img) => (img, false),
+            None => (opened.decode()?, false),
+        },
     };
     let img = if auto_rotate {
         exif_transpose(img, opened.orientation())
@@ -765,7 +779,7 @@ pub fn generate_thumbnail(
                     "Failed to process image {}, because of: {e}",
                     path.display()
                 );
-                return Err(format!("Unable to read image: {e}"));
+                return Err(format!("Unable to read image: {}", e.py_str()));
             }
         };
         let written = encode_thumbnail_jpeg(&thumb)

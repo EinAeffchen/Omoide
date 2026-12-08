@@ -35,6 +35,21 @@ pub enum DecodeError {
     Decode { path: PathBuf, message: String },
 }
 
+impl DecodeError {
+    /// `str(exc)` of the Python exception this stands for: the decoder's
+    /// message without the path for decode errors.
+    pub fn py_str(&self) -> String {
+        match self {
+            DecodeError::Decode { message, .. } => message.clone(),
+            DecodeError::Unidentified(path) => {
+                let p = path.to_string_lossy().replace('\\', "\\\\");
+                format!("cannot identify image file '{p}'")
+            }
+            DecodeError::Io { .. } => self.to_string(),
+        }
+    }
+}
+
 /// How an opened file is decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Container {
@@ -425,7 +440,7 @@ fn decode_jpeg(data: &[u8], denom: u32) -> Result<DynamicImage, String> {
             format,
         },
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| pillow_jpeg_error(e.to_string()))?;
     let (w32, h32) = (w as u32, h as u32);
     Ok(match format {
         PixelFormat::GRAY => {
@@ -434,6 +449,16 @@ fn decode_jpeg(data: &[u8], denom: u32) -> Result<DynamicImage, String> {
         PixelFormat::CMYK => DynamicImage::ImageRgb8(cmyk_to_rgb(w32, h32, &pixels)),
         _ => DynamicImage::ImageRgb8(RgbImage::from_raw(w32, h32, pixels).expect("size")),
     })
+}
+
+/// libjpeg's error as Pillow words it: a file that ends early is Pillow's
+/// `image file is truncated (0 bytes not processed)` (the JPEG decoder
+/// consumes everything it was given, so the count is 0).
+fn pillow_jpeg_error(message: String) -> String {
+    if message.contains("Premature end of JPEG file") {
+        return "image file is truncated (0 bytes not processed)".into();
+    }
+    message
 }
 
 /// `cv2.imdecode(buf, cv2.IMREAD_COLOR)` for a JPEG: libjpeg-turbo straight

@@ -683,7 +683,7 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), XmpError> {
 }
 
 /// `str(path.stat().st_mtime_ns)`.
-fn mtime_ns(path: &Path) -> Result<String, XmpError> {
+pub fn mtime_ns(path: &Path) -> Result<String, XmpError> {
     let modified = std::fs::metadata(path)?.modified()?;
     let ns = match modified.duration_since(std::time::UNIX_EPOCH) {
         Ok(d) => d.as_nanos() as i128,
@@ -1088,7 +1088,7 @@ pub struct DerivativeLink {
 }
 
 /// `os.path.normcase(os.path.abspath(path))`.
-fn path_key(path: &Path) -> String {
+pub fn path_key(path: &Path) -> String {
     let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
     // abspath also folds `..` lexically (Windows' absolute() already does).
     let mut norm = PathBuf::new();

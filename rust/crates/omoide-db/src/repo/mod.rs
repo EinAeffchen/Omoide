@@ -11,9 +11,11 @@ pub mod exif;
 pub mod faces;
 pub mod media;
 pub mod persons;
+pub mod scan;
 pub mod scenes;
 pub mod tagging;
 pub mod tasks;
+pub mod xmp;
 
 use chrono::{NaiveDateTime, Utc};
 

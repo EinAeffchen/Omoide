@@ -14,7 +14,6 @@ use omoide_db::repo::parse_sa_datetime;
 use omoide_db::repo::tagging::{self as repo, TaggingFeature};
 use omoide_media::frames::load_photo_scene;
 use omoide_media::pyfmt::py_json_dumps;
-use omoide_media::xmp::{XmpExif, XmpMedia, export_sidecar};
 use omoide_ml::clip::{ClipEncoder, get_clip_encoder};
 use omoide_ml::ram::{RamTagger, resolve_ram_model_path};
 use omoide_ml::tagging::{
@@ -396,67 +395,12 @@ pub fn apply_tag_predictions(
     Ok(changed)
 }
 
-/// `sync_sidecar`: automatic sidecar writes are opt-in.
+/// `sync_sidecar` ([`crate::sidecars::sync_sidecar`]) as a processor error.
 pub fn sync_sidecar(ctx: &Context, s: &mut Session, media_id: i64) -> Result<(), ProcessorError> {
-    if !ctx.settings.general.write_xmp_sidecars {
-        return Ok(());
-    }
-    let loaded = s.run(move |c| {
-        Box::pin(async move {
-            let Some(fields) = repo::sidecar_fields(c, media_id).await? else {
-                return Ok(None);
-            };
-            let tags = repo::tag_names_of_media(c, media_id).await?;
-            let people = repo::person_names_of_media(c, media_id).await?;
-            Ok(Some((fields, tags, people)))
-        })
-    })?;
-    let Some((fields, tags, people)) = loaded else {
-        return Ok(());
-    };
-    let xmp_state = fields
-        .xmp_state
-        .as_deref()
-        .and_then(|t| serde_json::from_str::<Value>(t).ok())
-        .and_then(|v| match v {
-            Value::Object(m) => Some(m),
-            _ => None,
-        });
-    let mut media = XmpMedia {
-        path: fields.path,
-        rating: fields.rating,
-        is_favorite: fields.is_favorite,
-        label: fields.label,
-        title: fields.title,
-        description: fields.description,
-        tags,
-        exif: fields.exif.map(
-            |(lat, lon, city, country, location_set_manually, extracted)| XmpExif {
-                lat,
-                lon,
-                city,
-                country,
-                location_set_manually,
-                extracted,
-            },
-        ),
-        xmp_state: xmp_state.clone(),
-    };
-    let general = &ctx.settings.general;
-    let ensure = |p: &Path| {
-        general
-            .ensure_media_path_writable(p)
-            .map_err(|e| e.to_string())
-    };
-    export_sidecar(&mut media, &people, &ensure)
-        .map_err(|e| ProcessorError::Other(e.to_string()))?;
-    if media.xmp_state != xmp_state
-        && let Some(state) = media.xmp_state
-    {
-        let text = py_json_dumps(&Value::Object(state));
-        s.run(move |c| Box::pin(async move { repo::set_xmp_state(c, media_id, &text).await }))?;
-    }
-    Ok(())
+    crate::sidecars::sync_sidecar(ctx, s, media_id).map_err(|e| match e {
+        crate::sidecars::SidecarError::Db(e) => ProcessorError::Db(e),
+        crate::sidecars::SidecarError::Xmp(m) => ProcessorError::Other(m),
+    })
 }
 
 impl MediaProcessor for AutoTagger {

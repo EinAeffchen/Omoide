@@ -103,6 +103,15 @@ pub async fn set_counts(
     Ok(())
 }
 
+pub async fn set_total(c: &mut SqliteConnection, id: &str, total: i64) -> sqlx::Result<()> {
+    sqlx::query("UPDATE processingtask SET total = ? WHERE id = ?")
+        .bind(total)
+        .bind(id)
+        .execute(c)
+        .await?;
+    Ok(())
+}
+
 /// Final status and `finished_at = now (UTC)`.
 pub async fn finish(c: &mut SqliteConnection, id: &str, status: &str) -> sqlx::Result<()> {
     sqlx::query("UPDATE processingtask SET status = ?, finished_at = ? WHERE id = ?")
