@@ -10,5 +10,37 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[dependencies]
+[lib]
+path = "src/lib.rs"
 
+[[bin]]
+name = "omoide-server"
+path = "src/main.rs"
+
+[dependencies]
+omoide-config.workspace = true
+omoide-db.workspace = true
+omoide-media.workspace = true
+omoide-ml.workspace = true
+omoide-tasks.workspace = true
+axum.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tracing.workspace = true
+mime_guess.workspace = true
+form_urlencoded.workspace = true
+http-body-util.workspace = true
+futures-util.workspace = true
+image.workspace = true
+turbojpeg.workspace = true
+
+[features]
+# Forwarded so tests can load onnxruntime from a path (ORT_DYLIB_PATH).
+load-dynamic = ["omoide-ml/load-dynamic", "omoide-tasks/load-dynamic"]
+
+[dev-dependencies]
+tempfile.workspace = true
