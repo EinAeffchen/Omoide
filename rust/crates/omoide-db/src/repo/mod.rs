@@ -28,13 +28,14 @@ pub fn sa_datetime(dt: NaiveDateTime) -> String {
 }
 
 /// `datetime.now(timezone.utc)` as SQLAlchemy stores it (UTC wall clock).
+///
+/// Every record timestamp (when the app created, inserted, updated or
+/// finished something) is written in UTC, also where Python wrote the
+/// local wall clock (F136); the frontend shows them in local time. Capture
+/// times (`exifdata.timestamp`, `media.created_at`) stay naive wall-clock
+/// dates, as EXIF has no time zone.
 pub fn utc_now() -> String {
     sa_datetime(Utc::now().naive_utc())
-}
-
-/// `datetime.now()` (local wall clock) as SQLAlchemy stores it.
-pub fn local_now() -> String {
-    sa_datetime(chrono::Local::now().naive_local())
 }
 
 /// Parses a stored datetime (SQLAlchemy writes microseconds; older rows or

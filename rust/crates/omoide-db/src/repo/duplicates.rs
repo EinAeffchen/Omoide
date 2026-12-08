@@ -105,7 +105,7 @@ pub async fn video_hashes(c: &mut SqliteConnection) -> sqlx::Result<Vec<(i64, St
 
 /// `_create_or_update_group(media_ids)`: puts the media into one group,
 /// the smallest group any of them is in already (whose other groups' members
-/// move along) or a new one. `created_at` is the local time of a new group.
+/// move along) or a new one. `created_at` (UTC, F136) is the creation time of a new group.
 pub async fn create_or_update_group(
     c: &mut SqliteConnection,
     media_ids: &[i64],

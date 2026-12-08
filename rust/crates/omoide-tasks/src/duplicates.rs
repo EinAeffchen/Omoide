@@ -18,7 +18,7 @@ use indexmap::IndexMap;
 use omoide_config::{DuplicateHandlingRule, DuplicateKeepRule};
 use omoide_db::repo::duplicates::{self as repo, DuplicateCandidate};
 use omoide_db::repo::tasks::{self, status};
-use omoide_db::repo::{local_now, parse_sa_datetime};
+use omoide_db::repo::{parse_sa_datetime, utc_now};
 use omoide_media::decode::open_image;
 use omoide_media::video::video_perceptual_hash;
 use omoide_ml::phash::phash_image;
@@ -227,7 +227,7 @@ fn auto_resolve(
 
 /// `_create_or_update_group` in its own transaction.
 fn store_group(s: &mut Session, ids: Vec<i64>) -> Result<(), TaskError> {
-    let now = local_now();
+    let now = utc_now();
     s.tx(move |c| Box::pin(async move { repo::create_or_update_group(c, &ids, &now).await }))?;
     Ok(())
 }

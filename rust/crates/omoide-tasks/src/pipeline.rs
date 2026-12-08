@@ -25,6 +25,17 @@ pub struct Followups<'a> {
     pub convert_videos: Option<TaskFn<'a>>,
 }
 
+impl Followups<'static> {
+    /// Every follow-up step, as the scheduler and the scan endpoint run
+    /// the chain.
+    pub fn ported() -> Followups<'static> {
+        Followups {
+            cluster_persons: Some(&crate::person_clustering::cluster_persons),
+            convert_videos: Some(&crate::conversion::convert_videos),
+        }
+    }
+}
+
 fn new_task(s: &mut Session, task_type: &'static str) -> Result<String, TaskError> {
     Ok(s.run(move |c| Box::pin(async move { tasks::create(c, task_type).await }))?)
 }

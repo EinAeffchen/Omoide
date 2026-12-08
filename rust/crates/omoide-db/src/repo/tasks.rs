@@ -25,8 +25,8 @@ pub struct TaskRow {
 }
 
 /// A new pending task (`ProcessingTask(task_type=…, total=0, processed=0)`):
-/// a uuid4 id, `created_at` = `datetime.now()` (local wall clock, the
-/// model's default factory).
+/// a uuid4 id, `created_at` = now in UTC (Python's default factory writes
+/// the local wall clock; F136).
 pub async fn create(c: &mut SqliteConnection, task_type: &str) -> sqlx::Result<String> {
     let id = uuid::Uuid::new_v4().to_string();
     sqlx::query(
@@ -36,7 +36,7 @@ pub async fn create(c: &mut SqliteConnection, task_type: &str) -> sqlx::Result<S
     .bind(&id)
     .bind(task_type)
     .bind(status::PENDING)
-    .bind(super::local_now())
+    .bind(super::utc_now())
     .execute(c)
     .await?;
     Ok(id)
@@ -147,4 +147,38 @@ pub async fn set_status(c: &mut SqliteConnection, id: &str, status: &str) -> sql
         .execute(c)
         .await?;
     Ok(())
+}
+
+/// `_cleanup_tasks_on_startup` / `_cleanup_tasks_on_shutdown`: running tasks
+/// become cancelled with `finished_at` = now in UTC (Python: the local wall
+/// clock; F136), pending ones are deleted.
+/// Returns `(cancelled, deleted)`.
+pub async fn cleanup_stale(c: &mut SqliteConnection) -> sqlx::Result<(u64, u64)> {
+    let cancelled =
+        sqlx::query("UPDATE processingtask SET status = ?, finished_at = ? WHERE status = ?")
+            .bind(status::CANCELLED)
+            .bind(super::utc_now())
+            .bind(status::RUNNING)
+            .execute(&mut *c)
+            .await?
+            .rows_affected();
+    let deleted = sqlx::query("DELETE FROM processingtask WHERE status = ?")
+        .bind(status::PENDING)
+        .execute(c)
+        .await?
+        .rows_affected();
+    Ok((cancelled, deleted))
+}
+
+/// `scheduled_scan_job`'s guard: the id of a running or pending task created
+/// after `since` (a stored local datetime string), if any.
+pub async fn active_since(c: &mut SqliteConnection, since: &str) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar(
+        "SELECT id FROM processingtask WHERE (status = ? OR status = ?) AND created_at > ? LIMIT 1",
+    )
+    .bind(status::RUNNING)
+    .bind(status::PENDING)
+    .bind(since)
+    .fetch_optional(c)
+    .await
 }

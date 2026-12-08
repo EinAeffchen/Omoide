@@ -15,6 +15,7 @@ pub mod processor;
 pub mod processors;
 pub mod registry;
 pub mod scan;
+pub mod scheduler;
 pub mod session;
 pub mod sidecars;
 pub mod state;

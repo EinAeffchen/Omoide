@@ -2,7 +2,7 @@
 //! write in `media` (`app/tasks/scan.py`, `app/tasks/maintenance.py`,
 //! `app/xmp.py::link_derivatives`).
 
-use super::{local_now, placeholders, sa_datetime};
+use super::{placeholders, sa_datetime, utc_now};
 use chrono::NaiveDateTime;
 use sqlx::{Row, SqliteConnection};
 
@@ -21,7 +21,7 @@ pub struct NewMedia {
 }
 
 /// Inserts `m` with the model defaults (`views` 0, flags false,
-/// `inserted_at = datetime.now()`, `xmp_state` the JSON `null` SQLAlchemy's
+/// `inserted_at` = now in UTC (Python: local, F136), `xmp_state` the JSON `null` SQLAlchemy's
 /// JSON type writes for `None`); `None` when the path already exists
 /// (Python's `IntegrityError`).
 pub async fn insert_media(c: &mut SqliteConnection, m: &NewMedia) -> sqlx::Result<Option<i64>> {
@@ -39,7 +39,7 @@ pub async fn insert_media(c: &mut SqliteConnection, m: &NewMedia) -> sqlx::Resul
     .bind(m.duration)
     .bind(m.width)
     .bind(m.height)
-    .bind(local_now())
+    .bind(utc_now())
     .bind(sa_datetime(m.created_at))
     .bind(&m.phash)
     .execute(c)
