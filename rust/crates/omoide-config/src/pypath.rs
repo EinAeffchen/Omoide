@@ -57,6 +57,34 @@ pub fn normalize_str(s: &str, windows: bool) -> String {
     }
 }
 
+/// `str(pathlib.Path(s).parent)`: the anchor (drive/UNC prefix and root)
+/// stays, a relative single name gives `.`.
+pub fn parent_str(s: &str, windows: bool) -> String {
+    let normalized = normalize_str(s, windows);
+    let sep = if windows { '\\' } else { '/' };
+    let (prefix, rest) = if windows {
+        split_windows_prefix(&normalized)
+    } else {
+        ("", normalized.as_str())
+    };
+    let root_len = rest.len() - rest.trim_start_matches(sep).len();
+    let (root, body) = rest.split_at(root_len);
+    if body.is_empty() || body == "." {
+        return normalized;
+    }
+    // a UNC anchor carries its root even when the name was its only part
+    let root = if windows && prefix.starts_with("\\\\") && root.is_empty() {
+        "\\"
+    } else {
+        root
+    };
+    match body.rfind(sep) {
+        Some(i) => format!("{prefix}{root}{}", &body[..i]),
+        None if prefix.is_empty() && root.is_empty() => ".".to_owned(),
+        None => format!("{prefix}{root}"),
+    }
+}
+
 /// Splits a (backslash-only) Windows path into its drive or UNC prefix and the rest.
 fn split_windows_prefix(s: &str) -> (&str, &str) {
     let b = s.as_bytes();
@@ -180,6 +208,21 @@ fn component_eq(a: Component, b: Component) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parents_like_pathlib() {
+        // values checked with PureWindowsPath / PurePosixPath
+        assert_eq!(parent_str(r"D:\a\b.jpg", true), r"D:\a");
+        assert_eq!(parent_str("D:/a//b.jpg", true), r"D:\a");
+        assert_eq!(parent_str(r"D:\b.jpg", true), r"D:\");
+        assert_eq!(parent_str(r"D:\", true), r"D:\");
+        assert_eq!(parent_str("b.jpg", true), ".");
+        assert_eq!(parent_str("D:b.jpg", true), "D:");
+        assert_eq!(parent_str(r"\\srv\share\x.jpg", true), r"\\srv\share\");
+        assert_eq!(parent_str("/a/b.jpg", false), "/a");
+        assert_eq!(parent_str("/b.jpg", false), "/");
+        assert_eq!(parent_str("", false), ".");
+    }
 
     #[test]
     fn windows_normalization() {

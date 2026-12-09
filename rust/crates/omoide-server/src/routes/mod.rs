@@ -17,6 +17,7 @@ pub mod media;
 pub mod person;
 pub mod places;
 pub mod processors;
+pub mod review;
 pub mod search;
 pub mod tags;
 pub mod tasks;

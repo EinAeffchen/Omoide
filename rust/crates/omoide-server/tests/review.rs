@@ -1,0 +1,312 @@
+//! P4-9: the review routes (`/api/blur`, `/untagged`, `/missing`,
+//! `/duplicates`, ...) on the test library. The contract tool checks them
+//! against the Python recordings; these pin the resolve validation, the
+//! read-only skip, the missing flags and the duplicate-group resolve.
+//!
+//! `cargo test -p omoide-server --features load-dynamic`
+
+mod common;
+
+use axum::http::StatusCode;
+use common::{Fixture, fixture, ids};
+use serde_json::json;
+
+async fn count(f: &Fixture, sql: &str) -> i64 {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_string()))
+        .fetch_one(&f.state.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn untagged_lists_and_resolves() {
+    let f = fixture().await;
+    let (status, _, page) = f.get("/api/untagged").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (ids(&page), page["total"].as_i64()),
+        (vec![4, 3, 1], Some(3))
+    );
+    let keys: Vec<&str> = page["items"][0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "id",
+            "filename",
+            "path",
+            "size",
+            "thumbnail_path",
+            "width",
+            "height",
+            "duration",
+            "inserted_at"
+        ]
+    );
+    let (_, _, page) = f.get("/api/untagged?media_type=video").await;
+    assert_eq!(ids(&page), [4]);
+    let (_, _, page) = f.get("/api/untagged?limit=2").await;
+    assert_eq!(ids(&page), [4, 3]);
+    let cursor = page["next_cursor"].as_str().unwrap().to_owned();
+    let (_, _, page) = f
+        .get(&format!("/api/untagged?limit=2&cursor={cursor}"))
+        .await;
+    assert_eq!(ids(&page), [1]);
+
+    let (status, _, _) = f
+        .json("POST", "/api/untagged/resolve", json!({"action": "NOPE"}))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _, r) = f
+        .json(
+            "POST",
+            "/api/untagged/resolve",
+            json!({"action": "DELETE_RECORDS"}),
+        )
+        .await;
+    assert_eq!(
+        (status, r),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"detail": "No media IDs provided."})
+        )
+    );
+    // media 2 is tagged, so it does not match the filter
+    let (status, _, r) = f
+        .json(
+            "POST",
+            "/api/untagged/resolve",
+            json!({"action": "DELETE_RECORDS", "media_ids": [2]}),
+        )
+        .await;
+    assert_eq!(
+        (status, r),
+        (
+            StatusCode::NOT_FOUND,
+            json!({"detail": "No matching media found."})
+        )
+    );
+    let (status, _, r) = f
+        .json(
+            "POST",
+            "/api/untagged/resolve",
+            json!({"action": "DELETE_RECORDS", "media_ids": [3, 2]}),
+        )
+        .await;
+    assert_eq!((status, r), (StatusCode::OK, json!({"removed": 1})));
+    let (_, _, page) = f.get("/api/untagged").await;
+    assert_eq!(ids(&page), [4, 1]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn blacklisting_a_path_twice_keeps_one_row() {
+    let f = fixture().await;
+    let (_, _, r) = f
+        .json(
+            "POST",
+            "/api/untagged/resolve",
+            json!({"action": "BLACKLIST_RECORDS", "media_ids": [1]}),
+        )
+        .await;
+    assert_eq!(r, json!({"removed": 1}));
+    // the same file imported again and blacklisted again (Python raised an
+    // IntegrityError here)
+    f.exec(
+        "INSERT INTO media (id, path, filename, size, inserted_at, created_at, views, is_favorite, \
+         faces_extracted, embeddings_created, ran_auto_tagging, extracted_scenes, missing_confirmed) \
+         VALUES (9, 'D:\\lib\\a\\1.jpg', '1.jpg', 10, '2026-02-05 00:00:00.000000', \
+         '2026-01-01 10:00:00.000000', 0, 0, 1, 1, 1, 1, 0)",
+    )
+    .await;
+    let (status, _, r) = f
+        .json(
+            "POST",
+            "/api/untagged/resolve",
+            json!({"action": "BLACKLIST_RECORDS", "media_ids": [9]}),
+        )
+        .await;
+    assert_eq!((status, r), (StatusCode::OK, json!({"removed": 1})));
+    assert_eq!(count(&f, "SELECT COUNT(*) FROM blacklist").await, 1);
+    assert_eq!(
+        count(&f, "SELECT COUNT(*) FROM media WHERE id IN (1, 9)").await,
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delete_files_skips_read_only_folders() {
+    let f = fixture().await;
+    let lib = f.state.settings().general.media_dirs[0].path.clone();
+    std::fs::create_dir_all(&lib).unwrap();
+    let file = lib.join("blurry.jpg");
+    std::fs::write(&file, b"x").unwrap();
+    f.exec(&format!(
+        "INSERT INTO media (id, path, filename, size, inserted_at, created_at, views, is_favorite, \
+         faces_extracted, embeddings_created, ran_auto_tagging, extracted_scenes, missing_confirmed, \
+         laplacian_score) VALUES (20, '{}', 'blurry.jpg', 1, '2026-02-05 00:00:00.000000', \
+         '2026-01-01 10:00:00.000000', 0, 0, 1, 1, 1, 1, 0, 5.0)",
+        file.display()
+    ))
+    .await;
+    let (_, _, page) = f.get("/api/blur").await;
+    assert_eq!(ids(&page), [20]);
+    assert_eq!(page["items"][0]["laplacian_score"], 5.0);
+
+    let body = json!({"action": "DELETE_FILES", "media_ids": [20]});
+    let (status, _, r) = f.json("POST", "/api/blur/resolve", body.clone()).await;
+    assert_eq!((status, r), (StatusCode::OK, json!({"removed": 0})));
+    assert!(file.exists());
+    assert_eq!(
+        count(&f, "SELECT COUNT(*) FROM media WHERE id = 20").await,
+        1
+    );
+
+    let mut s = (*f.state.settings()).clone();
+    s.general.media_dirs[0].read_only = false;
+    f.state.set_settings(s);
+    let (_, _, r) = f.json("POST", "/api/blur/resolve", body).await;
+    assert_eq!(r, json!({"removed": 1}));
+    assert!(!file.exists());
+    assert_eq!(
+        count(&f, "SELECT COUNT(*) FROM media WHERE id = 20").await,
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_flags_reset_and_confirm() {
+    let f = fixture().await;
+    f.exec("UPDATE media SET missing_since = '2026-03-01 00:00:00.000000' WHERE id IN (1, 3)")
+        .await;
+    let (status, _, page) = f.get("/api/missing/").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!((ids(&page), page["total"].as_i64()), (vec![3, 1], Some(2)));
+
+    let (status, _, r) = f.json("POST", "/api/missing/confirm", json!({})).await;
+    assert_eq!(
+        (status, r),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"detail": "No media selected"})
+        )
+    );
+    // media 2 is not flagged, so only 1 is cleared
+    let (_, _, r) = f
+        .json("POST", "/api/missing/reset", json!({"media_ids": [1, 2]}))
+        .await;
+    assert_eq!(r, json!({"cleared": 1}));
+    let (_, _, r) = f
+        .json("POST", "/api/missing/confirm", json!({"select_all": true}))
+        .await;
+    assert_eq!(r, json!({"deleted": 1}));
+    assert_eq!(
+        count(&f, "SELECT COUNT(*) FROM media WHERE id = 3").await,
+        0
+    );
+    let (_, _, page) = f.get("/api/missing/").await;
+    assert_eq!(page["total"], 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn duplicate_groups_resolve() {
+    let f = fixture().await;
+    f.exec(
+        "INSERT INTO duplicategroup (id, created_at) VALUES (1, '2026-03-01 00:00:00.000000'), \
+         (2, '2026-03-01 00:00:00.000000'), (3, '2026-03-01 00:00:00.000000')",
+    )
+    .await;
+    f.exec(
+        "INSERT INTO duplicatemedia (group_id, media_id) VALUES (1, 2), (1, 1), (2, 1), (2, 3), (3, 4)",
+    )
+    .await;
+    let (status, _, page) = f.get("/api/duplicates").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page["items"].as_array().unwrap().len() >= 2);
+
+    let (status, _, _) = f
+        .json(
+            "POST",
+            "/api/duplicates/resolve",
+            json!({"group_id": 99, "action": "MARK_NOT_DUPLICATE"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, r) = f
+        .json(
+            "POST",
+            "/api/duplicates/resolve",
+            json!({"group_id": 3, "action": "MARK_NOT_DUPLICATE"}),
+        )
+        .await;
+    assert_eq!(
+        (status, r),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"detail": "Duplicate group must contain at least two items."})
+        )
+    );
+
+    let (status, _, _) = f
+        .json(
+            "POST",
+            "/api/duplicates/resolve",
+            json!({"group_id": 1, "action": "MARK_NOT_DUPLICATE"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        count(
+            &f,
+            "SELECT COUNT(*) FROM duplicateignore WHERE media_id_a = 1 AND media_id_b = 2"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(&f, "SELECT COUNT(*) FROM duplicategroup WHERE id = 1").await,
+        0
+    );
+
+    let (status, _, r) = f
+        .json(
+            "POST",
+            "/api/duplicates/resolve",
+            json!({"group_id": 2, "action": "DELETE_RECORDS"}),
+        )
+        .await;
+    assert_eq!(
+        (status, r),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"detail": "master_media_id is required."})
+        )
+    );
+    let (status, _, _) = f
+        .json(
+            "POST",
+            "/api/duplicates/resolve",
+            json!({"group_id": 2, "action": "DELETE_RECORDS", "master_media_id": 2}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = f
+        .json(
+            "POST",
+            "/api/duplicates/resolve",
+            json!({"group_id": 2, "action": "DELETE_RECORDS", "master_media_id": 1}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        count(&f, "SELECT COUNT(*) FROM media WHERE id IN (1, 3)").await,
+        1
+    );
+    assert_eq!(
+        count(&f, "SELECT COUNT(*) FROM duplicategroup WHERE id = 2").await,
+        0
+    );
+}

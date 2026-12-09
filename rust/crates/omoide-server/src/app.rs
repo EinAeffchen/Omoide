@@ -21,6 +21,7 @@ use crate::files;
 use crate::presentation;
 use crate::routes::media::{core, desktop, folders, geotagging, listing, playback, scenes};
 use crate::routes::person::{appearances, merging, relationships, timeline};
+use crate::routes::review::{broken, duplicates, missing, simple};
 use crate::routes::{albums, events, faces, person, places, processors, search, tags, tasks};
 use crate::state::AppState;
 
@@ -303,6 +304,46 @@ fn guarded_api(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         )
         .route("/api/places", r(get(places::list_places)))
         .route("/api/places/media", r(get(places::list_place_media)))
+        // the review pages (api/blur.py, duplicates.py, missing.py, ...)
+        .route("/api/blur", r(get(simple::get_blurry_media)))
+        .route("/api/blur/resolve", r(post(simple::resolve_blurry)))
+        .route("/api/duplicates", r(get(duplicates::get_duplicates)))
+        .route(
+            "/api/duplicates/stats",
+            r(get(duplicates::get_duplicate_stats)),
+        )
+        .route(
+            "/api/duplicates/resolve",
+            r(post(duplicates::resolve_duplicate_group)),
+        )
+        .route("/api/missing/", r(get(missing::list_missing_media)))
+        .route("/api/missing/confirm", r(post(missing::confirm_missing)))
+        .route("/api/missing/reset", r(post(missing::reset_missing_flags)))
+        .route("/api/nopersons", r(get(simple::get_no_persons_media)))
+        .route(
+            "/api/nopersons/resolve",
+            r(post(simple::resolve_no_persons)),
+        )
+        .route("/api/untagged", r(get(simple::get_untagged_media)))
+        .route("/api/untagged/resolve", r(post(simple::resolve_untagged)))
+        .route("/api/shortvideos", r(get(simple::get_short_videos)))
+        .route(
+            "/api/shortvideos/resolve",
+            r(post(simple::resolve_short_videos)),
+        )
+        .route("/api/lowresolution", r(get(simple::get_low_res_media)))
+        .route(
+            "/api/lowresolution/resolve",
+            r(post(simple::resolve_low_res)),
+        )
+        .route("/api/noexifdate", r(get(simple::get_no_exif_date_media)))
+        .route(
+            "/api/noexifdate/resolve",
+            r(post(simple::resolve_no_exif_date)),
+        )
+        .route("/api/broken", r(get(broken::list_broken_media)))
+        .route("/api/broken/resolve", r(post(broken::resolve_broken)))
+        .route("/api/broken/retry", r(post(broken::retry_broken)))
 }
 
 /// Non-GET routes that only read (`@allow_in_presentation_mode`).

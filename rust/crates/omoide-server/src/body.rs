@@ -282,6 +282,46 @@ impl Body {
         out
     }
 
+    /// A `list[int] = []` field.
+    pub fn int_list_or_empty(&self, checks: &mut Checks, name: &str) -> Option<Vec<i64>> {
+        if self.object.is_some() && !self.has(name) {
+            return Some(Vec::new());
+        }
+        self.int_list(checks, name)
+    }
+
+    /// A `bool = default` field.
+    pub fn bool_or(&self, checks: &mut Checks, name: &str, default: bool) -> Option<bool> {
+        if self.object.is_some() && !self.has(name) {
+            return Some(default);
+        }
+        self.bool(checks, name)
+    }
+
+    /// A `float = default` field.
+    pub fn float_or(&self, checks: &mut Checks, name: &str, default: f64) -> Option<f64> {
+        if self.object.is_some() && !self.has(name) {
+            return Some(default);
+        }
+        self.float(checks, name)
+    }
+
+    /// An `int = default` field.
+    pub fn int_or(&self, checks: &mut Checks, name: &str, default: i64) -> Option<i64> {
+        if self.object.is_some() && !self.has(name) {
+            return Some(default);
+        }
+        self.int(checks, name)
+    }
+
+    /// A `str = default` field.
+    pub fn str_or(&self, checks: &mut Checks, name: &str, default: &str) -> Option<String> {
+        if self.object.is_some() && !self.has(name) {
+            return Some(default.to_string());
+        }
+        self.str(checks, name)
+    }
+
     /// pydantic's `min_length`/`max_length` on a parsed `str` field
     /// (lengths in code points); `None` when it fails (reported).
     pub fn check_len(

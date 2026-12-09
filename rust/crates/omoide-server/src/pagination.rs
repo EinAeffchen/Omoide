@@ -19,6 +19,7 @@ use crate::pyjson::{dumps_compact, py_dt};
 pub enum KeyKind {
     DateTime,
     Int,
+    Float,
     Text,
 }
 
@@ -214,6 +215,11 @@ fn row_key_values(row: &SqliteRow, keys: &[SortKey]) -> Vec<Value> {
                 },
                 KeyKind::Int => row
                     .try_get::<Option<i64>, _>(col.as_str())
+                    .ok()
+                    .flatten()
+                    .map_or(Value::Null, Value::from),
+                KeyKind::Float => row
+                    .try_get::<Option<f64>, _>(col.as_str())
                     .ok()
                     .flatten()
                     .map_or(Value::Null, Value::from),
