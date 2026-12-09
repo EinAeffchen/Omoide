@@ -149,3 +149,8 @@ omoide.env
 # Rust port: generated fixtures contain library paths/names (never commit)
 /docs/rust-port/fixtures/*
 !/docs/rust-port/fixtures/README.md
+
+# Local Dioxus tooling and isolated frontend verification artifacts.
+/out/tools/
+/out/dx-web-session/
+/out/web-smoke/

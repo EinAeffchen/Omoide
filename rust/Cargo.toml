@@ -49,8 +49,10 @@ omoide-server = { path = "crates/omoide-server" }
 # frontend
 dioxus = "0.7.10"
 wasm-bindgen = "0.2.130"
+js-sys = "0.3.107"
 web-sys = "0.3.107"
 gloo-net = "0.8.0"
+gloo-timers = "0.3.0"
 
 # ONNX Runtime (release candidate: pinned exactly)
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "download-binaries", "copy-dylibs", "tls-native", "api-24"] }

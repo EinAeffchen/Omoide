@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0f172a" />
+    <title></title>
+    <script>
+      // Apply the existing UI preference before WASM loads. Storage can be
+      // unavailable in private/sandboxed browsing; dark remains the default.
+      try {
+        const mode = localStorage.getItem("themeMode") === "light" ? "light" : "dark";
+        document.documentElement.dataset.theme = mode;
+        document.documentElement.classList.toggle("dark", mode === "dark");
+      } catch (_) {}
+    </script>
+  </head>
+  <body>
+    <div id="main"></div>
+    <noscript>Omoide requires JavaScript to display your library.</noscript>
+  </body>
+</html>

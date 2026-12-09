@@ -1,0 +1,18 @@
+.interop-frame { position: relative; width: 100%; min-width: 0; height: 440px; border: 1px solid var(--color-divider); border-radius: 12px; overflow: hidden; background: var(--color-paper); isolation: isolate; }
+.interop-host, .interop-surface { width: 100%; height: 100%; }
+.interop-host canvas { display: block; }
+.interop-status { position: absolute; inset: 0; display: grid; place-content: center; padding: 24px; text-align: center; gap: 16px; background: var(--color-paper); z-index: 1000; }
+.interop-demo { display: grid; gap: 24px; }
+.interop-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 16px; margin-bottom: 16px; }
+.interop-toolbar .ui-field { width: min(100%, 220px); }
+.interop-readout { font-size: .875rem; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.interop-people { display: flex; flex-wrap: wrap; gap: 12px; padding: 0; list-style: none; }
+.omoide-map-cluster, .omoide-map-marker, .omoide-map-selection { display: grid !important; place-items: center; border-radius: 50%; font: 700 14px system-ui; box-shadow: 0 1px 8px #0008; }
+.omoide-map-cluster { background: #6c9eff; color: #142038; border: 3px solid #c7d8ff; }
+.omoide-map-marker { background: #465f9d; color: white; border: 3px solid #d6e2ff; }
+.omoide-map-selection { background: #f6bd16; color: #202c3d; border: 3px solid white; }
+.leaflet-popup-content img { display: block; object-fit: cover; border-radius: 8px; margin: 0 auto 8px; }
+.leaflet-popup-content button { cursor: pointer; padding: 8px; }
+.leaflet-control a { color: #202c3d; }
+[data-theme="dark"] .interop-host .leaflet-tile-pane { filter: brightness(.6) invert(1) contrast(3) hue-rotate(200deg) saturate(.3) brightness(.7); }
+@media (max-width: 600px) { .interop-frame { height: 380px; } }

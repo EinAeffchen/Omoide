@@ -1,0 +1,33 @@
+[application]
+name = "omoide-web"
+default_platform = "web"
+
+[web.app]
+title = "Omoide"
+base_path = "static"
+
+[web.watcher]
+index_on_404 = true
+
+# The backend serves /static from general.static_dir. Keep generated WASM,
+# JS, and asset! resources under that mount when deployed behind axum.
+[web]
+pre_compress = true
+
+[web.wasm_opt]
+level = "z"
+
+[[web.proxy]]
+backend = "http://127.0.0.1:8123/api/"
+[[web.proxy]]
+backend = "http://127.0.0.1:8123/thumbnails/"
+[[web.proxy]]
+backend = "http://127.0.0.1:8123/originals/"
+[[web.proxy]]
+backend = "http://127.0.0.1:8123/converted/"
+[[web.proxy]]
+backend = "http://127.0.0.1:8123/stream/"
+# A backend SPA fallback supplies its injected runtimeConfig. No API endpoint
+# or config duplication is needed; the client parses only the injected JSON.
+[[web.proxy]]
+backend = "http://127.0.0.1:8123/__omoide_runtime/"

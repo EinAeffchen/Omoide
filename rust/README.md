@@ -26,5 +26,7 @@ cargo check -p omoide-web --target wasm32-unknown-unknown
 ```
 
 The toolchain is pinned in `rust-toolchain.toml` (rustup installs it automatically).
+Frontend development and deployment commands are in
+[`omoide-web/README.md`](crates/omoide-web/README.md).
 Parity fixtures are generated locally (see `docs/rust-port/fixtures/README.md`);
 without them the parity tests skip themselves.

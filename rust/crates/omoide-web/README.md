@@ -1,0 +1,193 @@
+# Omoide web
+
+Client-rendered Dioxus 0.7.10 and the axum REST API. P5-1 provides the shell,
+router, runtime flags, theme and API services. P5-2 adds the shared UI kit and
+interactive demo at `/_ui` (also linked in development navigation). P5-3 adds
+Leaflet/G6 rendering islands with an API-backed demo at `/_interop`. P5-4
+completes the shell task manager and shared task-completion subscriptions. The library
+page routes currently show placeholders; their ports are the next tasks in
+[`PLAN.md`](../../../docs/rust-port/PLAN.md).
+
+Use the pinned Rust toolchain and Dioxus CLI 0.7.11:
+
+```sh
+cargo install dioxus-cli --locked --version 0.7.11
+cd rust/crates/omoide-web
+dx serve --package omoide-web --platform web --base-path / --port 8080
+```
+
+The explicit package avoids a Dioxus CLI bug resolving this workspace's
+`default-members` from a member directory. CLI 0.7.11 also prints an
+"incompatible" version message for library 0.7.10, despite being a CLI-only
+patch release; it still builds successfully. Keep both plan pins.
+
+Run a backend on `127.0.0.1:8123` using a disposable profile or a profile copy
+for testing (see the plan's data policy). `Dioxus.toml` proxies `/api/`, media
+file routes and `/__omoide_runtime/` to it. Change the proxy URLs if your backend
+uses another port. No API base URL is stored in the browser.
+
+The backend must have an `index.html` in its `general.static_dir`: build this
+app once with `dx build --package omoide-web --platform web` and set the
+backend's `OMOIDE_GENERAL__STATIC_DIR` to the absolute
+`rust/target/dx/omoide-web/debug/web/public` directory. During development the
+frontend reads the JSON injected into the backend's SPA fallback through
+`/__omoide_runtime/`. It never executes the fetched HTML. If configuration
+cannot be loaded, the app shows an error with a retry button before mounting
+the shell. Production reads `window.runtimeConfig` directly from its page.
+
+Development uses `--base-path /` because `dx serve` mounts the app at its asset
+base. Deployment uses the configured `/static` asset base while page routes
+remain at `/` (an explicit `WebHistory` prefix keeps existing bookmarks).
+
+```sh
+dx bundle --package omoide-web --platform web --release
+```
+
+Point axum's `general.static_dir` at the resulting
+`rust/target/dx/omoide-web/release/web/public` directory. The server mounts that
+directory at `/static`, injects runtime flags into its `index.html`, and serves
+page URLs through its SPA fallback. CSS, brand images, JavaScript and WASM all
+stay under `/static`; no backend route changes are needed.
+
+From `rust/`:
+
+```sh
+cargo test -p omoide-web --lib --locked
+cargo check -p omoide-web --target wasm32-unknown-unknown --locked
+cargo clippy -p omoide-web --target wasm32-unknown-unknown --locked -- -D warnings
+```
+
+`api::ApiClient` supports typed JSON responses, empty successful responses,
+JSON/multipart bodies, repeated and explicitly empty query parameters,
+`AbortSignal`, FastAPI error details and the presentation-mode write guard.
+`api::media` starts the typed services with detail and image/video/favorite
+cursor listings using `omoide-types`. Runtime settings live in context; only
+the existing `themeMode` UI preference uses localStorage.
+
+The component kit lives in `src/ui/`: buttons and icons, controlled text/select/
+switch/slider inputs, tabs and panels, removable chips, autocomplete, dialogs,
+confirmation dialogs, drawers, popover menus, cards, badges, tooltips, skeletons,
+progress indicators, snackbars/toasts and an infinite list. The shell uses the
+same AppBar, modal Drawer, IconButton, Button and Chip components as the demo.
+
+Form state and API requests belong to the page. Use `Choice` for select/menu/
+tab/autocomplete options. `AutocompleteSelection` distinguishes an existing id
+from a new name; tag-specific normalization and server search belong to TagAdder.
+Mount `ToastProvider` above consumers and use `use_toasts().push(tone, message)`;
+messages remain until dismissed. Keep Dialog/Drawer mounted, control `open`, and
+handle `onclose`; native modal behavior plus keyboard wrapping provides focus
+containment and return. `ConfirmDialog.loading` prevents closure and repeat
+confirmation while a write is pending.
+
+`InfiniteList` owns no data or cursor. Pass `item_count`, `has_more`, `loading`,
+`error` and `onloadmore`; update these from your resource. Supply `cursor_key`
+from the current cursor plus a reset generation when a page can be empty or
+the list can restart with the same count. The sentinel uses Dioxus's built-in
+`onvisible` IntersectionObserver and suppresses repeat requests for that key.
+Errors pause automatic loading and expose a retry; Load more remains a keyboard
+fallback. All controls support the shared light/dark palette and reduced motion.
+
+The Chrome interaction checks are in `tests/browser`. Serve a built frontend
+with an isolated Rust backend (default test URL `http://127.0.0.1:8136`), then:
+
+```sh
+cd rust/crates/omoide-web/tests/browser
+npm ci
+npm test
+```
+
+The runner uses installed **Google Chrome**, Playwright **1.62.1**, a temporary
+browser profile, and local sample data. It tests nine interaction groups,
+including modal focus/Escape/backdrop, menu and tab keyboard navigation,
+autocomplete and tag creation, validation and native controls, notifications,
+infinite loading/error/retry, theme persistence, reduced motion and a 390-pixel
+viewport. Reports and dark/light/mobile screenshots go to
+`out/web-smoke/p5-2/browser`. Override `OMOIDE_WEB_TEST_URL` or
+`OMOIDE_WEB_TEST_OUTPUT` if needed; set `HEADED=1` for a visible Chrome test run.
+An existing Playwright installation can be supplied as an ES module URL using
+`PLAYWRIGHT_MODULE`.
+
+The map/graph components are `interop::leaflet::LeafletMap` and
+`interop::g6::RelationshipCanvas`. Pass shared `MediaLocation`/`RelationshipGraph`
+DTOs, options and a `RendererEvent` handler. The map reports a debounced viewport,
+media popup activation, map clicks and marker drags. Enable `editable` only in
+writable flows; `selection` is controlled and the component never saves it.
+Its clustering matches the React hook: 80-pixel projected grid, individual
+markers at zoom 18, cluster activation fits bounds. `MapOptions::default()` uses
+OpenStreetMap; `tile_url: None` works offline. Tile attribution is retained.
+
+The graph supports weighted edges, labels, theme changes, drag/pan/zoom, hover
+highlighting and person-click events. Nodes are capped at the configured limit
+(maximum 500), preserving the root and removing dangling edges. This provides
+the rendering boundary and a deterministic overview layout; the complete
+PersonRelationshipGraph controls, clustering and weighted spring layout belong
+to P5-8. Full map/geotagger pages and save workflows belong to P5-9. Both
+components resize with their container; `fit_revision` requests a reset/fit.
+An accessible list of people accompanies the demo's canvas.
+
+The versioned Leaflet 1.9.4 and G6 5.0.51 distributions, licenses and checksums
+live in `assets/vendor/`. They load lazily from the same origin, with a retry
+on failure. Rust synchronously owns a JS handle before loading begins; dropping
+it cancels late initialization, disconnects observers/listeners, clears timers,
+detaches callbacks and destroys the renderer. G6 updates are serialized and
+coalesced. Each instance owns its DOM surface so delayed disposal cannot remove
+a replacement canvas. No user-provided names are inserted as HTML.
+
+P5-3's separate Chrome suite requires an **empty isolated profile** at
+`out/web-smoke/p5-3/appdata/omoide`, initialized by the Rust server. Set
+`APPDATA` and `XDG_CONFIG_HOME` to the absolute `out/web-smoke/p5-3/appdata`
+path before starting the server; clear inherited `OMOIDE_*`/`IS_DOCKER`
+variables and disable `scan.auto_scan`, `tagging.auto_tagging` and
+`processors.image_embedding_processor_active`. Enable people and point
+`general.static_dir` at the built frontend as above. Keep port 8136 (or supply
+`OMOIDE_WEB_TEST_URL`). Then, from the repository root:
+
+```sh
+python rust/crates/omoide-web/tests/browser/seed-interop.py
+cd rust/crates/omoide-web/tests/browser
+npm ci
+npm run test:interop
+```
+
+The seed refuses nonempty media/person tables and writes only the fixed
+disposable path. The suite uses real Rust API responses for three media and
+three people, with Unicode thumbnail paths and literal HTML in a person's
+name. Only public map tiles are stubbed for reliable offline tests. Eight
+groups cover lazy loading, clusters/popups, viewport queries, editor callbacks,
+graph events/filtering/empty data, responsive themes, navigation/unmount,
+library-load retry and initialization cancellation/node limits. Reports and
+screenshots go to `out/web-smoke/p5-3/browser`; the same environment overrides
+and `HEADED=1` apply.
+
+The header's Tasks & Processing button opens the right drawer. `tasks::TaskEventsProvider`
+owns one serialized poller for `/api/tasks/active` and `/completed`, shared by all
+subscribers. It polls every two seconds while visible, pauses requests while
+hidden, resumes on visibility changes and backs off to 30 seconds after errors.
+`use_task_events(enabled)` subscribes for the component's lifetime; use
+`events.snapshot.read().version(&["scan", "run_processor"])` to refresh page data
+after relevant jobs finish. The first completed snapshot is a baseline; later
+snapshots also detect jobs that start and finish between active polls.
+
+The panel supports the React job/processor actions, force reprocessing, active
+counts, pending/running cancellation, merge/clustering progress, stalled/indexing
+fallbacks, readable steps/filenames and retryable failure details. Mutation guards
+remain held through the following status refresh. Presentation mode hides controls
+and starts no header subscription. The existing session key
+`smol_lastSeenScanTaskId` suppresses repeat scan notices after successful failure
+retrieval; failed reads can be retried. Header selection and image-search actions
+are integrated with their consuming library/search pages in P5-5/P5-7.
+
+For the task suite, use the isolated server setup above with **p5-4** in place of
+p5-3, no media directories and `--contract`. From `tests/browser`, run
+`npm run test:tasks`. The runner verifies the server's `general.data_dir` before
+any task writes and resets only the fixed disposable profile's task fixture.
+Build the current backend first; a stale executable can serve the SPA fallback
+for routes implemented since that binary was built, and the config safety check
+will refuse to proceed.
+`task-fixture.py` manages synthetic task rows without importing Python `app`.
+Browser requests supply the contract header so heavyweight jobs are not executed.
+Launch/cancel/poll APIs use the real Rust server; merge progress and failure bodies
+are explicitly stubbed for UI scenarios, including failed-detail retries and HTML
+escaping. Eight groups cover behavior, polling/backoff/visibility, session storage,
+read-only/people flags, modal focus, navigation and mobile layout. Reports and
+screenshots go to `out/web-smoke/p5-4/browser`.

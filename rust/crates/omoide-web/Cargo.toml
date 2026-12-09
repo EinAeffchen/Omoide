@@ -12,5 +12,13 @@ workspace = true
 
 [dependencies]
 dioxus = { workspace = true, features = ["web", "router"] }
-web-sys = { workspace = true, features = ["Window"] }
+omoide-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+form_urlencoded.workspace = true
+gloo-net = { workspace = true, features = ["http"] }
+gloo-timers = { workspace = true, features = ["futures"] }
+futures-util.workspace = true
+web-sys = { workspace = true, features = ["Window", "Storage", "Document", "Element", "HtmlElement", "HtmlDialogElement", "NodeList", "DomTokenList", "AbortSignal", "AbortController", "FormData"] }
 wasm-bindgen = { workspace = true }
+js-sys.workspace = true
