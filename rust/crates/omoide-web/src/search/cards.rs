@@ -1,0 +1,118 @@
+use super::{model::scene_timestamp, use_search_store};
+use crate::{
+    api::ApiClient,
+    config::RuntimeConfig,
+    interop::thumbnail_url,
+    library::{MediaNavigation, use_library_store},
+    routes::{Route, RouteQuery},
+    ui::{Button, ButtonVariant, Dialog},
+};
+use dioxus::prelude::*;
+use omoide_types::{PersonRead, SceneSearchResult, TagRead};
+
+#[component]
+pub fn PersonResultCard(person: PersonRead) -> Element {
+    let api = use_context::<ApiClient>();
+    let config = use_context::<RuntimeConfig>();
+    let mut store = use_search_store();
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let favorite = store
+        .person_favorites
+        .read()
+        .get(&person.id)
+        .copied()
+        .unwrap_or(person.is_favorite);
+    let label = person
+        .name
+        .clone()
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "Unknown".into());
+    let initials = label
+        .split_whitespace()
+        .filter_map(|p| p.chars().next())
+        .take(2)
+        .collect::<String>()
+        .to_uppercase();
+    let id = person.id;
+    rsx! {article{class:"search-person", "data-person-id":"{id}",aria_label:label.clone(),
+        Link{to:Route::PersonDetail{id:id.to_string()},class:"search-person-link",
+            if let Some(face)=person.profile_face{img{src:thumbnail_url(&face.thumbnail_path),alt:label.clone(),loading:"lazy"}}else{span{class:"person-initials",aria_hidden:"true","{initials}"}}
+            div{class:"search-card-caption",strong{"{label}"}if let Some(count)=person.appearance_count.filter(|v|*v>0){span{"{count} media"}}}
+        }
+        if !config.presentation_mode{button{r#type:"button",class:"search-card-favorite",aria_label:if favorite{"Remove person from favorites"}else{"Add person to favorites"},aria_pressed:favorite.to_string(),disabled:busy(),onclick:move |_|{
+            if *busy.peek(){return;}busy.set(true);error.set(None);spawn(async move{match api.person_favorite(id,!favorite).await{Ok(())=>{store.person_favorites.write().insert(id,!favorite);},Err(e)=>error.set(Some(e.message))}busy.set(false);});
+        },if favorite{"♥"}else{"♡"}}}else if favorite{span{class:"search-card-favorite",aria_label:"Favorite person","♥"}}
+        if let Some(e)=error(){div{class:"search-card-error",role:"alert",p{"{e}"}button{r#type:"button",aria_label:"Dismiss person error",onclick:move |_|error.set(None),"Dismiss"}}}
+    }}
+}
+#[component]
+pub fn TagResultCard(tag: TagRead, ondelete: EventHandler<i64>) -> Element {
+    let api = use_context::<ApiClient>();
+    let config = use_context::<RuntimeConfig>();
+    let store = use_search_store();
+    let mut library = use_library_store();
+    let mut open = use_signal(|| false);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let id = tag.id;
+    let name = tag.name.clone();
+    let media_count = tag.media.len();
+    let person_count = tag.persons.len();
+    let previews = tag
+        .media
+        .iter()
+        .take(4)
+        .map(|m| {
+            thumbnail_url(
+                m.thumbnail_path
+                    .as_deref()
+                    .unwrap_or(&format!("{}.jpg", m.id)),
+            )
+        })
+        .chain(
+            tag.persons
+                .iter()
+                .filter_map(|p| p.profile_face.as_ref())
+                .take(4)
+                .map(|f| thumbnail_url(&f.thumbnail_path)),
+        )
+        .take(4)
+        .collect::<Vec<_>>();
+    rsx! {article{class:"search-tag", "data-tag-id":"{id}",aria_label:name.clone(),
+        Link{to:Route::TagDetail{id:id.to_string()},class:"search-tag-link",
+            if !previews.is_empty(){div{class:"tag-collage",for (i,src) in previews.into_iter().enumerate(){img{key:"{i}",src,alt:"",loading:"lazy"}}}}
+            div{class:"search-card-caption",strong{"{name}"}span{"{media_count} media · {person_count} people"}}
+        }
+        if !config.presentation_mode{button{r#type:"button",class:"search-card-delete",aria_label:"Delete tag {name}",onclick:move |_|{error.set(None);open.set(true);},"×"}}
+        Dialog{open:open(),title:"Delete Tag?",busy:busy(),onclose:move |_|open.set(false),
+            p{"Permanently delete the tag \"{name}\"? This cannot be undone."}
+            if let Some(e)=error(){p{role:"alert","{e}"}}
+            div{class:"ui-dialog-actions",Button{variant:ButtonVariant::Quiet,disabled:busy(),onclick:move |_|open.set(false),"Cancel"}Button{variant:ButtonVariant::Danger,loading:busy(),onclick:move |_|{if *busy.peek() || config.presentation_mode{return;}busy.set(true);error.set(None);let store=store.clone();spawn(async move{match api.delete_tag(id).await{Ok(())=>{store.remove_tag(id);library.tag_version+=1;open.set(false);ondelete.call(id);},Err(e)=>error.set(Some(e.message))}busy.set(false);});},"Delete tag"}}
+        }
+    }}
+}
+#[component]
+pub fn SceneResultCard(scene: SceneSearchResult, list_key: String, ids: Vec<i64>) -> Element {
+    let store = use_library_store();
+    let mut navigation = store.navigation;
+    let current = use_route::<Route>();
+    let nav = use_navigator();
+    let id = scene.media_id;
+    let target = Route::MediaDetail {
+        id: id.to_string(),
+        params: RouteQuery(vec![("t".into(), scene.start_time.to_string())]),
+    };
+    let thumb = thumbnail_url(
+        scene
+            .scene_thumbnail_path
+            .as_deref()
+            .or(scene.media_thumbnail_path.as_deref())
+            .unwrap_or(&format!("{id}.jpg")),
+    );
+    rsx! {article{class:"search-scene", "data-scene-id":"{scene.scene_id}",
+        a{href:target.to_string(),class:"search-scene-link",aria_label:format!("Play {} at {}",scene.media_filename,scene_timestamp(scene.start_time)),onclick:move |e|{
+            if !e.modifiers().ctrl() && !e.modifiers().meta() && !e.modifiers().shift(){e.prevent_default();navigation.set(MediaNavigation{key:list_key.clone(),ids:ids.clone(),return_to:current.to_string()});nav.push(target.clone());}
+        },img{src:thumb,alt:format!("Scene from {}",scene.media_filename),loading:"lazy"}div{class:"search-card-caption",strong{"{scene.media_filename}"}span{"▶ {scene_timestamp(scene.start_time)}"}if let Some(end)=scene.end_time{span{"to {scene_timestamp(end)}"}}}}
+    }}
+}

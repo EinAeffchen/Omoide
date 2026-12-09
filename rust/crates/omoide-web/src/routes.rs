@@ -289,7 +289,7 @@ page!(BrokenMedia, "Broken media");
 
 #[component]
 fn Search(params: RouteQuery) -> Element {
-    rsx! { PageStub { title: "Search" } }
+    rsx! { crate::search::SearchResultsPage { params } }
 }
 #[component]
 fn MediaDetail(id: String, params: RouteQuery) -> Element {

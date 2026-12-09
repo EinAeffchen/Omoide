@@ -46,6 +46,7 @@ pub enum IconKind {
     More,
     Check,
     Search,
+    Image,
     Tasks,
 }
 
@@ -62,6 +63,7 @@ pub fn Icon(kind: IconKind) -> Element {
         IconKind::More => "M5 11v2m7-2v2m7-2v2",
         IconKind::Check => "m5 12 4 4L19 6",
         IconKind::Search => "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0m-2 5 6 6",
+        IconKind::Image => "M4 5h16v14H4zM4 15l5-5 7 9M14 13l3-3 3 4M15 8h.01",
         IconKind::Tasks => "M9 4h6v4H9zM7 6H5v16h14V6h-2M8 12h8M8 17h8",
     };
     rsx! { svg { class: "ui-icon", view_box: "0 0 24 24", fill: "none", stroke: "currentColor",

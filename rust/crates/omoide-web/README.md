@@ -6,8 +6,8 @@ interactive demo at `/_ui` (also linked in development navigation). P5-3 adds
 Leaflet/G6 rendering islands with an API-backed demo at `/_interop`. P5-4
 completes the shell task manager and shared task-completion subscriptions. P5-5
 adds Home, Images, Videos and Favorites, home widgets and bulk selection actions.
-P5-6 adds the media-detail viewer and editing tabs. Search and the remaining
-product pages follow in
+P5-6 adds the media-detail viewer and editing tabs. P5-7 adds media/people/tag/scene
+search and header image upload. The remaining product pages follow in
 [`PLAN.md`](../../../docs/rust-port/PLAN.md).
 
 Use the pinned Rust toolchain and Dioxus CLI 0.7.11:
@@ -297,3 +297,60 @@ flags are injected. Every API request carries the task-suppression contract head
 including scene creation and conversion endpoints. Reports/screenshots go to
 `out/web-smoke/p5-6/browser`. Native WebViews and installed-app launching remain
 P6-3 checks.
+
+Search lives in `src/search/` and `api::search`. `SearchProvider` keeps typed
+category/query/order caches, first-page matched people, local result filters,
+scroll positions, person favorite overrides and uploaded-image result lists.
+The combined endpoint's generated arrays are untyped; the web adapter decodes
+them into shared `PersonRead` and `MediaPreview` DTOs. Scene results retain their
+scene IDs, so multiple matches from one video remain distinct. Scene links carry
+`t` and the loaded video navigation context into media detail. Shared result cards
+are exported for the following people/organize ports.
+
+Results load 30 items per cursor, deduplicate IDs, retain loaded pages on errors
+and reject stalled cursors. Changed queries/sorts mount keyed scopes; cancelled
+reads and reset generations reject stale responses. Back navigation restores the
+cache/filter/scroll; submitting a query explicitly refreshes it. Tags refetch on
+entry, and tag edits/processor completions refresh affected media/tag results.
+Detail deletion removes media and scene hits from search/image caches after the
+server confirms success. `searchOrderBy` and `peopleThumbSize` retain their existing
+localStorage UI preferences. Person favorites and confirmed tag deletion have
+write guards and visible retryable errors. Disabled people features hide the
+matched strip and direct people searches.
+
+Header image search sends a native file as multipart `file`, with no manually set
+Content-Type. Loading/warmup, cancel and errors remain visible; cancellation and
+navigation abort obsolete uploads. Resetting the file input permits choosing the
+same image again. Results stay in memory under an opaque `image` query token;
+refreshing or sharing that URL asks for the image again instead of accidentally
+running a text search for "Image Search". No uploaded bytes enter localStorage.
+Presentation mode permits this read-only POST and hides mutation controls.
+
+For `npm run test:search`, initialize an empty **p5-7** disposable profile as above
+with no media directories, people enabled, auto-scan/auto-tagging/all processors
+disabled and `--contract`. Stop the server and seed from the repository root:
+
+```sh
+.venv/Scripts/python.exe rust/crates/omoide-web/tests/browser/search-fixture.py seed
+```
+
+On Unix use `.venv/bin/python`. ffmpeg must be on PATH. The fixture refuses nonempty
+media and creates 80 originals/thumbnails, 65 people, 65 tags, two scenes and an
+upload image. Its reset touches only the fixed profile's tag links, favorites and
+task fixture. Restart the server on port 8136, then run from `tests/browser`:
+
+```sh
+npm run test:search
+```
+
+The runner checks `data_dir` and empty `media_dirs` before writes and uses Chrome
+with a temporary profile. Eleven groups cover query encoding/header sync, paging,
+filters/cache, sorting/repeated queries, people/favorites/sizes, tag collage and
+delete retry, scene deep links/playback, errors/stale requests, warmup/task refresh,
+multipart/image-state recovery, cancellation/repeat selection and mobile/read-only
+flags. Filename/person-only combined searches, people/tags, favorite/delete APIs,
+media playback and corrupt-image upload rejection use the actual Rust server.
+Semantic text/scene/image successes use contract-shaped fixtures assembled from
+real profile DTOs; this suite does **not** run CLIP inference. Backend search/ML
+parity remains P4-4/Phase 2, and whole-app testing remains P5-13. Reports and
+screenshots go to `out/web-smoke/p5-7/browser`; the usual environment overrides apply.

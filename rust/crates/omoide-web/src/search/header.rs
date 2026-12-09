@@ -1,0 +1,105 @@
+use super::use_search_store;
+use crate::{
+    api::{ApiClient, RequestAbort, search::SearchCategory},
+    config::RuntimeConfig,
+    routes::{Route, RouteQuery},
+    ui::{Button, ButtonVariant, IconButton, IconKind},
+};
+use dioxus::prelude::*;
+use std::rc::Rc;
+
+#[component]
+pub fn HeaderSearch() -> Element {
+    let config = use_context::<RuntimeConfig>();
+    let api = use_context::<ApiClient>();
+    let mut store = use_search_store();
+    let route = use_route::<Route>();
+    let nav = use_navigator();
+    let mut query = use_signal(String::new);
+    let mut category = use_signal(|| "media".to_owned());
+    let mut file = use_signal(|| None::<web_sys::File>);
+    let mut input = use_signal(|| None::<Rc<MountedData>>);
+    use_effect(use_reactive((&route,), move |(route,)| {
+        file.set(None);
+        if let Route::Search { params } = route {
+            query.set(params.get("query").unwrap_or("").into());
+            let value = SearchCategory::parse(params.get("category"));
+            category.set(
+                if value == SearchCategory::Person && !config.enable_people {
+                    "media"
+                } else {
+                    value.key()
+                }
+                .into(),
+            );
+        }
+    }));
+    let upload = use_resource(move || {
+        let file = file();
+        async move {
+            let Some(file) = file else {
+                return Ok(());
+            };
+            let abort = RequestAbort::new();
+            let items = api.image_search(file, abort.signal()).await?;
+            store.image_sequence += 1;
+            let token = store.image_sequence.peek().to_string();
+            store.images.write().insert(token.clone(), items);
+            nav.push(Route::Search {
+                params: RouteQuery(vec![
+                    ("category".into(), "media".into()),
+                    ("query".into(), "Image Search".into()),
+                    ("image".into(), token),
+                ]),
+            });
+            Ok::<(), crate::api::ApiError>(())
+        }
+    });
+    let pending = file.read().is_some() && upload.pending();
+    let warmup = use_resource(use_reactive((&pending,), move |(pending,)| async move {
+        #[cfg(target_arch = "wasm32")]
+        if pending {
+            gloo_timers::future::TimeoutFuture::new(700).await;
+        }
+        pending
+    }));
+    rsx! {div{class:"search-wrap",
+        form{class:"search-form",role:"search",onsubmit:move |e|{e.prevent_default();let query=query().trim().to_owned();if query.is_empty(){return;}file.set(None);let category=SearchCategory::parse(Some(&category()));store.begin_text(category,query.clone());nav.push(Route::Search{params:RouteQuery(vec![("category".into(),category.key().into()),("query".into(),query)])});},
+            label{class:"sr-only",r#for:"search-category","Search category"}
+            select{id:"search-category",value:category(),onchange:move |e|category.set(e.value()),
+                option{value:"media",selected:category()=="media","Media"}
+                if config.enable_people{option{value:"person",selected:category()=="person","People"}}
+                option{value:"tag",selected:category()=="tag","Tags"}option{value:"scene",selected:category()=="scene","Scenes"}
+            }
+            label{class:"sr-only",r#for:"library-search","Search your library"}
+            input{id:"library-search",r#type:"search",placeholder:"Search your library…",value:query(),oninput:move |e|query.set(e.value())}
+            IconButton{label:"Search by image",icon:IconKind::Image,onclick:move |_|{if let Some(data)=input.peek().as_ref(){open_file(data);}}}
+            Button{kind:"submit","Search"}
+        }
+        input{id:"search-image-file",r#type:"file",accept:"image/*",hidden:true,onmounted:move |e|input.set(Some(e.data())),onchange:move |e|{
+            if let Some(data)=e.files().first() && let Some(selected)=data.inner().downcast_ref::<web_sys::File>(){file.set(Some(selected.clone()));}
+            if let Some(data)=input.peek().as_ref(){clear_file(data);}
+        }}
+        if pending{div{class:"search-upload-status",role:"status",if warmup()==Some(true){"Warming up AI models for image search. The first search can take a minute."}else{"Searching by image…"}Button{variant:ButtonVariant::Quiet,onclick:move |_|file.set(None),"Cancel image search"}}}
+        if file.read().is_some() && !upload.pending() && let Some(Err(error))=upload(){div{class:"search-upload-status",role:"alert","Image search failed: {error}" Button{variant:ButtonVariant::Quiet,onclick:move |_|file.set(None),"Dismiss image search error"}}}
+    }}
+}
+fn open_file(data: &MountedData) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(input) = file_element(data) {
+        input.click();
+    }
+    let _ = data;
+}
+fn clear_file(data: &MountedData) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(input) = file_element(data) {
+        input.set_value("");
+    }
+    let _ = data;
+}
+#[cfg(target_arch = "wasm32")]
+fn file_element(data: &MountedData) -> Option<&web_sys::HtmlInputElement> {
+    use wasm_bindgen::JsCast;
+    data.downcast::<web_sys::Element>()?.dyn_ref()
+}

@@ -2,6 +2,7 @@
 pub mod detail;
 pub mod library;
 pub mod media;
+pub mod search;
 pub mod tasks;
 pub mod visualizations;
 
@@ -191,7 +192,7 @@ impl ApiClient {
             ));
         }
         let read = matches!(method, Method::Get | Method::Head | Method::Options)
-            || path.split('?').next() == Some("/api/search/by-image");
+            || method == Method::Post && path.split('?').next() == Some("/api/search/by-image");
         if self.presentation_mode && !read {
             return Err(ApiError::http(
                 403,
@@ -333,6 +334,11 @@ mod tests {
             Some(403)
         );
         assert!(client.check(Method::Get, "/api/media/images").is_ok());
+        assert!(
+            client
+                .check(Method::Delete, "/api/search/by-image")
+                .is_err()
+        );
         assert!(
             client
                 .check(Method::Post, "/api/search/by-image?limit=2")

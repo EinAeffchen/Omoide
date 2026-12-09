@@ -6,6 +6,7 @@ pub mod detail;
 pub mod interop;
 pub mod library;
 pub mod routes;
+pub mod search;
 mod shell;
 pub mod tasks;
 pub mod theme;
@@ -27,6 +28,7 @@ pub fn App() -> Element {
         document::Stylesheet { href: asset!("/assets/tasks.css") }
         document::Stylesheet { href: asset!("/assets/library.css") }
         document::Stylesheet { href: asset!("/assets/detail.css") }
+        document::Stylesheet { href: asset!("/assets/search.css") }
         match boot() {
             None => rsx! { main { class: "boot", role: "status", "Connecting to Omoide…" } },
             Some(Err(error)) => rsx! {
@@ -47,7 +49,7 @@ fn ReadyApp(config: RuntimeConfig) -> Element {
     use_context_provider(|| api::ApiClient::new(config.presentation_mode));
     let mode = use_context_provider(|| Signal::new(ThemeMode::load()));
     use_effect(move || mode().apply());
-    rsx! { ui::ToastProvider { tasks::TaskEventsProvider { library::LibraryProvider { Router::<Route> {} } } } }
+    rsx! { ui::ToastProvider { tasks::TaskEventsProvider { library::LibraryProvider { search::SearchProvider { Router::<Route> {} } } } } }
 }
 
 #[cfg(test)]

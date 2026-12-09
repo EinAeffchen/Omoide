@@ -2,7 +2,7 @@ use crate::{
     config::RuntimeConfig,
     routes::{Route, RouteQuery},
     theme::ThemeMode,
-    ui::{AppBar, Button, Chip, Drawer, Icon, IconButton, IconKind},
+    ui::{AppBar, Chip, Drawer, Icon, IconButton, IconKind},
 };
 use dioxus::prelude::*;
 
@@ -48,7 +48,7 @@ pub fn Layout() -> Element {
                     button { class: "mobile-only ui-icon-button", r#type: "button", aria_label: "Open navigation",
                         aria_haspopup: "dialog", aria_expanded: drawer().to_string(),
                         onclick: move |_| drawer.set(true), Icon { kind: IconKind::Menu } }
-                    SearchForm {}
+                    crate::search::HeaderSearch {}
                     if !config.presentation_mode { crate::library::SelectionControls {} }
                     if !config.presentation_mode { crate::tasks::TaskControls {} }
                     if config.presentation_mode { Chip { label: "Read-only" } }
@@ -69,51 +69,6 @@ pub fn Layout() -> Element {
                     if !config.presentation_mode { crate::library::SelectionActionBar {} }
                 }
             }
-        }
-    }
-}
-
-#[component]
-fn SearchForm() -> Element {
-    let config = use_context::<RuntimeConfig>();
-    let route = use_route::<Route>();
-    let mut query = use_signal(String::new);
-    let mut category = use_signal(|| "media".to_owned());
-    use_effect(use_reactive((&route,), move |(route,)| {
-        if let Route::Search { params } = route {
-            for (key, value) in params.0 {
-                if key == "query" {
-                    query.set(value.clone());
-                }
-                if key == "category"
-                    && ["media", "person", "tag", "scene"].contains(&value.as_str())
-                {
-                    category.set(value);
-                }
-            }
-        }
-    }));
-    let navigator = use_navigator();
-    rsx! {
-        form { class: "search-form", role: "search", onsubmit: move |event| {
-            event.prevent_default();
-            let text = query().trim().to_owned();
-            if !text.is_empty() {
-                navigator.push(Route::Search { params: RouteQuery(vec![
-                    ("category".into(), category()), ("query".into(), text)]) });
-            }
-        },
-            label { class: "sr-only", r#for: "search-category", "Search category" }
-            select { id: "search-category", value: category(), onchange: move |event| category.set(event.value()),
-                option { value: "media", "Media" }
-                if config.enable_people { option { value: "person", "People" } }
-                option { value: "tag", "Tags" }
-                option { value: "scene", "Scenes" }
-            }
-            label { class: "sr-only", r#for: "library-search", "Search your library" }
-            input { id: "library-search", r#type: "search", placeholder: "Search your library…",
-                value: query(), oninput: move |event| query.set(event.value()) }
-            Button { kind: "submit", "Search" }
         }
     }
 }

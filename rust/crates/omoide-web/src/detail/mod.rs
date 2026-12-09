@@ -48,6 +48,7 @@ fn DetailRoute(id: i64, params: RouteQuery, mut tab: Signal<String>) -> Element 
     let api = use_context::<ApiClient>();
     let config = use_context::<RuntimeConfig>();
     let store = use_library_store();
+    let search_store = crate::search::use_search_store();
     let nav = use_navigator();
     let toast = use_toasts();
     let mut data = use_signal(|| None::<MediaDetail>);
@@ -174,6 +175,7 @@ fn DetailRoute(id: i64, params: RouteQuery, mut tab: Signal<String>) -> Element 
         error.set(None);
         notice.set(None);
         let mut store = store.clone();
+        let mut search_store = search_store.clone();
         let return_to = return_to.clone();
         spawn(async move {
             let result = match kind.as_str() {
@@ -189,6 +191,7 @@ fn DetailRoute(id: i64, params: RouteQuery, mut tab: Signal<String>) -> Element 
                 "deleteRecord" | "deleteFile" => {
                     api.delete_media(id, kind == "deleteFile").await.map(|_| {
                         store.remove_media(id);
+                        search_store.remove_media(id);
                         nav.replace(return_to);
                     })
                 }
