@@ -1,7 +1,8 @@
-//! P4-11: `/api/stats` and `/api/memories` on the test library. The
-//! contract tool checks them against the Python recordings; these pin the
-//! totals, the earlier-years rule of "on this day", the highlight ranking
-//! and the query validation.
+//! P4-11/P4-12: `/api/stats`, `/api/memories` and `/api/version/update` on
+//! the test library. The contract tool checks them against the Python
+//! recordings; these pin the totals, the earlier-years rule of "on this
+//! day", the highlight ranking, the query validation and the disabled
+//! version check.
 //!
 //! `cargo test -p omoide-server --features load-dynamic`
 
@@ -123,4 +124,18 @@ async fn highlights_rank_favorites_then_faces() {
 
     let (_, _, r) = f.get("/api/memories/highlights/years").await;
     assert_eq!(r, json!([{"year": 2026, "count": 3}]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn version_check_can_be_disabled() {
+    let f = fixture().await;
+    let mut s = (*f.state.settings()).clone();
+    s.general.update_check_repo = None;
+    f.state.set_settings(s);
+    let (status, _, r) = f.get("/api/version/update").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        r,
+        json!({"update_check_enabled": false, "current_version": f.state.version})
+    );
 }

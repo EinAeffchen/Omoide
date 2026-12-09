@@ -23,7 +23,8 @@ use crate::routes::media::{core, desktop, folders, geotagging, listing, playback
 use crate::routes::person::{appearances, merging, relationships, timeline};
 use crate::routes::review::{broken, duplicates, missing, simple};
 use crate::routes::{
-    albums, config, events, faces, memories, person, places, processors, search, stats, tags, tasks,
+    albums, config, events, faces, memories, person, places, processors, search, stats, tags,
+    tasks, version,
 };
 use crate::state::AppState;
 
@@ -346,6 +347,8 @@ fn guarded_api(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         .route("/api/broken", r(get(broken::list_broken_media)))
         .route("/api/broken/resolve", r(post(broken::resolve_broken)))
         .route("/api/broken/retry", r(post(broken::retry_broken)))
+        // main.py
+        .route("/api/version/update", r(get(version::get_version_update)))
         // api/stats.py, api/memories.py
         .route("/api/stats", r(get(stats::get_stats)))
         .route("/api/stats/cameras", r(get(stats::list_cameras)))

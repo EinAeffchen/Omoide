@@ -24,6 +24,7 @@ pub mod search;
 pub mod stats;
 pub mod tags;
 pub mod tasks;
+pub mod version;
 
 /// Runs `f` with a task session on a blocking thread (the task crates'
 /// synchronous code: deletes, sidecars, ffmpeg).

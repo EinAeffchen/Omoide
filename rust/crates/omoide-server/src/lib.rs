@@ -14,6 +14,7 @@ pub mod params;
 pub mod person_names;
 pub mod presentation;
 pub mod pyjson;
+pub mod releases;
 pub mod routes;
 pub mod startup;
 pub mod state;
