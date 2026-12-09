@@ -95,13 +95,14 @@ pub fn TextField(
     #[props(default)] hint: Option<String>,
     #[props(default)] disabled: bool,
     #[props(default)] required: bool,
+    #[props(default)] readonly: bool,
     #[props(default = "text".into())] kind: String,
 ) -> Element {
     let described_by = (error.is_some() || hint.is_some()).then(|| format!("{id}-help"));
     let invalid = error.is_some();
     rsx! { div { class: "ui-field",
         label { r#for: id.clone(), "{label}" if required { span { aria_hidden: "true", " *" } } }
-        input { id: id.clone(), class: "ui-input", r#type: kind, value, placeholder, disabled, required,
+        input { id: id.clone(), class: "ui-input", r#type: kind, value, placeholder, disabled, required, readonly,
             aria_invalid: invalid.to_string(), aria_describedby: described_by,
             oninput: move |event| oninput.call(event.value()) }
         if let Some(message) = error { span { id: "{id}-help", class: "ui-field-error", "{message}" } }

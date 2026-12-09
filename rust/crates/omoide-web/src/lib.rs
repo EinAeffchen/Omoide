@@ -12,7 +12,9 @@ pub mod people;
 pub mod review;
 pub mod routes;
 pub mod search;
+pub mod settings;
 mod shell;
+pub mod statistics;
 pub mod tasks;
 pub mod theme;
 pub mod ui;
@@ -37,6 +39,7 @@ pub fn App() -> Element {
         document::Stylesheet { href: asset!("/assets/people.css") }
         document::Stylesheet { href: asset!("/assets/organize.css") }
         document::Stylesheet { href: asset!("/assets/review.css") }
+        document::Stylesheet { href: asset!("/assets/settings.css") }
         match boot() {
             None => rsx! { main { class: "boot", role: "status", "Connecting to Omoide…" } },
             Some(Err(error)) => rsx! {
@@ -100,7 +103,7 @@ mod tests {
                 .iter()
                 .filter(|text| *text == "Configuration")
                 .count(),
-            3 // Desktop nav, closed mobile drawer, and page heading.
+            2 // Dynamic nav labels; the page heading now lives in its static RSX template.
         );
         let readonly = render_text("/configuration", true);
         assert!(

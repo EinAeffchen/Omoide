@@ -68,3 +68,19 @@ fn focus_id(id: &str) {
 }
 #[cfg(not(target_arch = "wasm32"))]
 fn focus_id(_: &str) {}
+
+/// Match the reference app's binary byte scale and B/KB/MB/GB/TB labels.
+pub fn format_bytes(size: i64) -> String {
+    let size = size.max(0) as f64;
+    if size < 1024. {
+        return format!("{} B", size as i64);
+    }
+    let units = ["KB", "MB", "GB", "TB"];
+    let mut value = size / 1024.;
+    let mut index = 0;
+    while value >= 1024. && index + 1 < units.len() {
+        value /= 1024.;
+        index += 1;
+    }
+    format!("{value:.1} {}", units[index])
+}

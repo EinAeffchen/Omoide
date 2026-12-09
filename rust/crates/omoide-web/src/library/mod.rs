@@ -7,6 +7,11 @@ use dioxus::prelude::*;
 pub use grid::{CardMedia, CursorMediaGrid, MediaCard, MediaListPage, SelectableMediaTile};
 pub use home::HomePage;
 pub use model::MediaListState;
+pub fn model_widgets(
+    saved: &[omoide_types::HomeWidgetSetting],
+) -> Vec<omoide_types::HomeWidgetSetting> {
+    model::merge_widgets(saved, None, None)
+}
 pub use selection::{SelectionActionBar, SelectionControls};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 

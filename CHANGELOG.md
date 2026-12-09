@@ -18,6 +18,8 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 - Dioxus albums, events, places, highlights, tags and map pages, including album selection actions, event conversion, location search and guarded geotag editing with write-protection feedback.
 - Dioxus maintenance pages for duplicates, blur, untagged media, short videos, low resolution, missing EXIF dates, missing files and broken media, with filtered bulk confirmations, master selection, retryable errors and thumbnail recovery.
 
+- Dioxus configuration and statistics pages with persistent settings, face presets, widgets, processor controls, profile management, directory/video acknowledgements, charts and linked library breakdowns. All 31 product pages are implemented.
+
 ### Changed
 
 ### Fixed

@@ -38,15 +38,7 @@ fn copy(action: &str) -> (&'static str, &'static str) {
         ),
     }
 }
-pub fn bytes(value: i64) -> String {
-    let value = value.max(0) as f64;
-    for (unit, scale) in [("GB", 1e9), ("MB", 1e6), ("KB", 1e3)] {
-        if value >= scale {
-            return format!("{:.1} {unit}", value / scale);
-        }
-    }
-    format!("{} B", value as i64)
-}
+pub use crate::ui::format_bytes as bytes;
 pub fn toggle(mut selected: Signal<Vec<i64>>, id: i64) {
     let mut ids = selected.write();
     if let Some(index) = ids.iter().position(|v| *v == id) {

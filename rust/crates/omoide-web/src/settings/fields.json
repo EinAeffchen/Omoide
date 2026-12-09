@@ -1,0 +1,748 @@
+[
+  {
+    "section": "general",
+    "key": "port",
+    "label": "Port",
+    "kind": "number",
+    "help": "HTTP port for the API/UI server (requires restart if running manually)",
+    "options": [],
+    "nullable": false,
+    "integer": true
+  },
+  {
+    "section": "general",
+    "key": "domain",
+    "label": "Domain",
+    "kind": "string",
+    "help": "Base URL used for generating links and API calls",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "general",
+    "key": "enable_people",
+    "label": "Enable People",
+    "kind": "bool",
+    "help": "Enables face detection, recognition, and person clustering features.",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "general",
+    "key": "meme_mode",
+    "label": "Meme Mode",
+    "kind": "bool",
+    "help": "Displays animated GIFs in grids by loading the original files.",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "general",
+    "key": "write_location_to_files",
+    "label": "Write Locations into Files",
+    "kind": "bool",
+    "help": "Locations set in the map editor are also written into the photo's EXIF data. When off they are only stored in Omoide's database; the files stay untouched (this also works for read-only directories).",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "general",
+    "key": "write_xmp_sidecars",
+    "label": "Write XMP Sidecars",
+    "kind": "bool",
+    "help": "Write favorites, tags, people and GPS to XMP sidecars. Takes precedence over writing locations into originals. RAW originals are always left untouched.",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "general",
+    "key": "tinge_executable",
+    "label": "Tinge executable",
+    "kind": "string",
+    "help": "Path to tinge-app (no arguments). Enables Open in Tinge for local sessions. Leave empty to hide the action.",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "general",
+    "key": "thumb_dir_folder_size",
+    "label": "Thumbs per Folder",
+    "kind": "number",
+    "help": "Max thumbnails per subfolder (tune for filesystem inode limits)",
+    "options": [],
+    "nullable": false,
+    "integer": true,
+    "min": 1
+  },
+  {
+    "section": "general",
+    "key": "person_relationship_max_nodes",
+    "label": "Relationship Graph Node Limit",
+    "kind": "number",
+    "help": "Maximum people to load when rendering the relationship graph",
+    "options": [],
+    "nullable": false,
+    "integer": true,
+    "min": 1
+  },
+  {
+    "section": "events",
+    "key": "events_enabled",
+    "label": "Enable Events tab",
+    "kind": "bool",
+    "help": "Shows the Events tab and lets the library be clustered into trips and moments.",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "events",
+    "key": "preserve_renamed_on_rebuild",
+    "label": "Preserve renamed events on rebuild",
+    "kind": "bool",
+    "help": "",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "events",
+    "key": "event_gap_hours",
+    "label": "Gap Between Events (hours)",
+    "kind": "number",
+    "help": "A new event starts when consecutive media are further apart than this",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "events",
+    "key": "event_min_media",
+    "label": "Minimum Media per Event",
+    "kind": "number",
+    "help": "Clusters smaller than this are discarded as noise",
+    "options": [],
+    "nullable": false,
+    "integer": true
+  },
+  {
+    "section": "scan",
+    "key": "scan_interval_minutes",
+    "label": "Scan Interval (minutes)",
+    "kind": "number",
+    "help": "How often to look for new/changed files when Auto Scan is on",
+    "options": [],
+    "nullable": false,
+    "integer": true
+  },
+  {
+    "section": "scan",
+    "key": "auto_scan",
+    "label": "Auto Scan",
+    "kind": "bool",
+    "help": "Periodically scans media directories in the background.",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "scan",
+    "key": "auto_clean_on_scan",
+    "label": "Auto Clean on Scan",
+    "kind": "bool",
+    "help": "Flags missing files after each scan so you can review or auto-remove them later.",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "scan",
+    "key": "auto_cleanup_without_review",
+    "label": "Auto Cleanup Without Review",
+    "kind": "bool",
+    "help": "When enabled, missing files are deleted automatically after the grace period below.",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "scan",
+    "key": "auto_cleanup_grace_hours",
+    "label": "Cleanup Grace Period (hours)",
+    "kind": "number",
+    "help": "Hours a file can remain missing before auto cleanup removes it.",
+    "options": [],
+    "nullable": false,
+    "integer": true
+  },
+  {
+    "section": "scan",
+    "key": "auto_cluster_on_scan",
+    "label": "Auto Cluster on Scan",
+    "kind": "bool",
+    "help": "Automatically clusters new faces into persons after each scan.",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "scan",
+    "key": "auto_rotate",
+    "label": "Auto Rotate",
+    "kind": "bool",
+    "help": "Applies EXIF orientation to files and normalizes rotation.",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "scan",
+    "key": "skip_thumbnails_on_scan",
+    "label": "Skip Thumbnails on Scan",
+    "kind": "bool",
+    "help": "Ignores files and folders named like thumbnails (for example, thumb_* or a thumbnails folder).",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "scan",
+    "key": "IMAGE_SUFFIXES",
+    "label": "Image Formats",
+    "kind": "list",
+    "help": "Comma-separated image extensions (e.g. .jpg, .heic, .png)",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "scan",
+    "key": "VIDEO_SUFFIXES",
+    "label": "Video Formats",
+    "kind": "list",
+    "help": "Comma-separated video extensions (e.g. .mp4, .mov, .mkv)",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "ai",
+    "key": "clip_model",
+    "label": "Clip Model",
+    "kind": "readonly",
+    "help": "Clip model is locked. Set OMOIDE_AI__CLIP_MODEL in the environment to change it.",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "ai",
+    "key": "min_search_dist",
+    "label": "Min Search Distance",
+    "kind": "number",
+    "help": "Higher = stricter similarity for search (fewer, more accurate results)",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "ai",
+    "key": "min_similarity_dist",
+    "label": "Min Similarity Distance",
+    "kind": "number",
+    "help": "Higher = stronger match needed to count media as similar",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "tagging",
+    "key": "custom_tags",
+    "label": "Custom Tags",
+    "kind": "list",
+    "help": "Comma-separated list of tags",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "tagging",
+    "key": "auto_tagging",
+    "label": "Auto Tagging",
+    "kind": "bool",
+    "help": "Detects descriptive tags in photos and video scenes.",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "tagging",
+    "key": "use_default_tags",
+    "label": "Use Default Tags",
+    "kind": "bool",
+    "help": "Includes a curated set of common tags alongside your custom list.",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "tagging",
+    "key": "learn_from_feedback",
+    "label": "Learn from tag corrections",
+    "kind": "bool",
+    "help": "Tunes future runs using explicitly added and removed tags when enough examples exist. Removed tags stay excluded even with learning off.",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "tagging",
+    "key": "photo_views",
+    "label": "Photo coverage",
+    "kind": "select",
+    "help": "Full image preserves the edges. Multiple views also inspect crops and take longer.",
+    "options": [
+      {
+        "value": "center",
+        "label": "Center crop"
+      },
+      {
+        "value": "full",
+        "label": "Full image"
+      },
+      {
+        "value": "multi",
+        "label": "Full image and crops"
+      }
+    ],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "tagging",
+    "key": "backend",
+    "label": "Tag detector",
+    "kind": "select",
+    "help": "RAM++ tags photos; other tags and video scenes use CLIP.",
+    "options": [
+      {
+        "value": "clip",
+        "label": "CLIP"
+      },
+      {
+        "value": "hybrid",
+        "label": "RAM++ and CLIP"
+      }
+    ],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "tagging",
+    "key": "ram_model_path",
+    "label": "RAM++ model file",
+    "kind": "string",
+    "help": "Optional local model override. Leave blank to download RAM++ automatically after saving (about 908 MB).",
+    "options": [],
+    "nullable": true,
+    "integer": false
+  },
+  {
+    "section": "tagging",
+    "key": "similarity_threshold",
+    "label": "CLIP similarity cutoff",
+    "kind": "number",
+    "help": "Used for tags without a measured cutoff. Lower finds more matches and can add incorrect tags.",
+    "options": [],
+    "nullable": false,
+    "integer": false,
+    "min": 0,
+    "max": 1
+  },
+  {
+    "section": "duplicates",
+    "key": "duplicate_auto_handling",
+    "label": "Auto Handling",
+    "kind": "select",
+    "help": "",
+    "options": [
+      {
+        "value": "keep",
+        "label": "keep (do nothing automatically)"
+      },
+      {
+        "value": "remove",
+        "label": "remove (resolve without deleting files)"
+      },
+      {
+        "value": "blacklist",
+        "label": "blacklist duplicates"
+      },
+      {
+        "value": "delete",
+        "label": "delete duplicates"
+      }
+    ],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "duplicates",
+    "key": "duplicate_auto_keep_rule",
+    "label": "Auto Keep Rule",
+    "kind": "select",
+    "help": "",
+    "options": [
+      {
+        "value": "biggest",
+        "label": "biggest file size"
+      },
+      {
+        "value": "smallest",
+        "label": "smallest file size"
+      },
+      {
+        "value": "highest_res",
+        "label": "highest resolution"
+      },
+      {
+        "value": "lowest_res",
+        "label": "lowest resolution"
+      },
+      {
+        "value": "oldest",
+        "label": "oldest file date"
+      },
+      {
+        "value": "newest",
+        "label": "newest file date"
+      }
+    ],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "video",
+    "key": "max_frames_per_video",
+    "label": "Max Frames per Video",
+    "kind": "number",
+    "help": "Fallback frame sampling count when scene detection fails",
+    "options": [],
+    "nullable": false,
+    "integer": true
+  },
+  {
+    "section": "video",
+    "key": "auto_scene_detection",
+    "label": "Auto Scene Detection",
+    "kind": "bool",
+    "help": "Detects scene changes and uses those frames for thumbnails and search.",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "video",
+    "key": "convert_on_the_fly",
+    "label": "Convert Unplayable Videos While Playing",
+    "kind": "bool",
+    "help": "Videos your browser cannot show (e.g. HEVC phone videos, AVI, WMV) are converted by ffmpeg while they play. Files are not changed. Jumping to another position restarts the conversion, which takes a moment, and playback uses CPU or GPU time. Without this, such videos offer a one-off “Play converted version” button.",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "face_recognition",
+    "key": "face_recognition_min_confidence",
+    "label": "Min Confidence",
+    "kind": "number",
+    "help": "Lower = detect more faces (including low-quality), higher = stricter",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "face_recognition",
+    "key": "existing_person_cosine_threshold",
+    "label": "Existing Person Cosine Threshold",
+    "kind": "number",
+    "help": "Stricter threshold when attaching to already-established persons",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "face_recognition",
+    "key": "existing_person_min_cosine_margin",
+    "label": "Existing Person Min Cosine Margin",
+    "kind": "number",
+    "help": "Require a gap between best and 2nd-best match to avoid ambiguity",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "face_recognition",
+    "key": "rerun_face_iou_dedupe_threshold",
+    "label": "Rerun Face IoU Dedup Threshold",
+    "kind": "number",
+    "help": "On face rerun, skip detections overlapping existing faces above this IoU",
+    "options": [],
+    "nullable": false,
+    "integer": false,
+    "min": 0.0,
+    "max": 1.0
+  },
+  {
+    "section": "face_recognition",
+    "key": "face_recognition_min_face_pixels",
+    "label": "Min Face Pixels",
+    "kind": "number",
+    "help": "Minimum face area (in pixels) to be considered detectible",
+    "options": [],
+    "nullable": false,
+    "integer": true
+  },
+  {
+    "section": "face_recognition",
+    "key": "face_sharpness_min_variance",
+    "label": "Sharpness Min Variance",
+    "kind": "number",
+    "help": "Laplacian variance threshold — lower = accept more blur (try 20–40)",
+    "options": [],
+    "nullable": false,
+    "integer": false,
+    "min": 0.0
+  },
+  {
+    "section": "face_recognition",
+    "key": "person_min_face_count",
+    "label": "Min Face Count per Person",
+    "kind": "number",
+    "help": "Faces required to automatically create a new person",
+    "options": [],
+    "nullable": false,
+    "integer": true
+  },
+  {
+    "section": "face_recognition",
+    "key": "person_min_media_count",
+    "label": "Min Media Count per Person",
+    "kind": "number",
+    "help": "Distinct media items required before a cluster becomes a person",
+    "options": [],
+    "nullable": false,
+    "integer": true
+  },
+  {
+    "section": "face_recognition",
+    "key": "person_merge_search_k",
+    "label": "Merge search candidates",
+    "kind": "number",
+    "help": "How many persons to compare against for merging known people upon clustering",
+    "options": [],
+    "nullable": false,
+    "integer": true
+  },
+  {
+    "section": "face_recognition",
+    "key": "person_cluster_max_l2_radius",
+    "label": "Person Cluster Max L2 Radius",
+    "kind": "number",
+    "help": "Max allowed L2 distance around centroid when forming a new person",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "face_recognition",
+    "key": "person_merge_percent_similarity",
+    "label": "Person Merge  Similarity % Threshold",
+    "kind": "number",
+    "help": "After clustering, merge two persons when their similarity percent exceeds this threshold",
+    "options": [],
+    "nullable": false,
+    "integer": true,
+    "min": 0.0,
+    "max": 100.0
+  },
+  {
+    "section": "face_recognition",
+    "key": "cluster_batch_size",
+    "label": "Cluster Batch Size",
+    "kind": "number",
+    "help": "Faces processed per clustering batch (memory vs. speed)",
+    "options": [],
+    "nullable": false,
+    "integer": true
+  },
+  {
+    "section": "face_recognition",
+    "key": "cw_threshold",
+    "label": "Chinese Whispers Threshold",
+    "kind": "number",
+    "help": "Threshold for vector distance. Smaller = stricter matching",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "face_recognition",
+    "key": "cw_iterations",
+    "label": "Chinese Whispers Iterations",
+    "kind": "number",
+    "help": "Iterations for clustering. Usually 20 should be sufficient.",
+    "options": [],
+    "nullable": false,
+    "integer": true
+  },
+  {
+    "section": "face_recognition",
+    "key": "cw_k_neighbors",
+    "label": "Chinese Whispers K nearest neighbors",
+    "kind": "number",
+    "help": "K neirest neighbors for clustering graph.",
+    "options": [],
+    "nullable": false,
+    "integer": true
+  },
+  {
+    "section": "face_recognition",
+    "key": "hdbscan_min_cluster_size",
+    "label": "HDBSCAN Min Cluster Size",
+    "kind": "number",
+    "help": "Minimum faces to form a cluster; larger merges clusters (fewer small identities)",
+    "options": [],
+    "nullable": false,
+    "integer": true
+  },
+  {
+    "section": "face_recognition",
+    "key": "hdbscan_min_samples",
+    "label": "HDBSCAN Min Samples",
+    "kind": "number",
+    "help": "Higher = more conservative (more points marked as noise/outliers)",
+    "options": [],
+    "nullable": false,
+    "integer": true
+  },
+  {
+    "section": "face_recognition",
+    "key": "hdbscan_cluster_selection_epsilon",
+    "label": "HDBSCAN Selection Epsilon",
+    "kind": "number",
+    "help": "Extra split sensitivity; larger values produce more, smaller clusters",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "face_recognition",
+    "key": "face_sharpness_filter_enabled",
+    "label": "Sharpness filter",
+    "kind": "bool",
+    "help": "Skip blurry face crops before embedding. Disable to accept soft-focus faces.",
+    "options": [],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "face_recognition",
+    "key": "face_detection_model",
+    "label": "Face Detection Model",
+    "kind": "select",
+    "help": "The faster detector may miss small or partly hidden faces. Recognition stays the same.",
+    "options": [
+      {
+        "value": "buffalo_l",
+        "label": "Accurate (buffalo_l)"
+      },
+      {
+        "value": "buffalo_s",
+        "label": "Fast (buffalo_s)"
+      }
+    ],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "face_recognition",
+    "key": "hdbscan_cluster_selection_method",
+    "label": "HDBSCAN Cluster Selection Method",
+    "kind": "select",
+    "help": "Leaf gives finer clusters; eom gives more stable clusters.",
+    "options": [
+      {
+        "value": "leaf",
+        "label": "leaf"
+      },
+      {
+        "value": "eom",
+        "label": "eom"
+      }
+    ],
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "processors",
+    "key": "exif_processor_active",
+    "label": "EXIF Processor",
+    "kind": "bool",
+    "help": "",
+    "options": [],
+    "processor": true,
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "processors",
+    "key": "face_processor_active",
+    "label": "Face Processor",
+    "kind": "bool",
+    "help": "",
+    "options": [],
+    "processor": true,
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "processors",
+    "key": "image_embedding_processor_active",
+    "label": "Image Embedding Processor",
+    "kind": "bool",
+    "help": "",
+    "options": [],
+    "processor": true,
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "tagging",
+    "key": "auto_tagging",
+    "label": "Auto Tagger",
+    "kind": "bool",
+    "help": "",
+    "options": [],
+    "processor": true,
+    "nullable": false,
+    "integer": false
+  },
+  {
+    "section": "processors",
+    "key": "blur_processor_active",
+    "label": "Blur Detector",
+    "kind": "bool",
+    "help": "",
+    "options": [],
+    "processor": true,
+    "nullable": false,
+    "integer": false
+  }
+]

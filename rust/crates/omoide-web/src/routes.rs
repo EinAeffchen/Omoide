@@ -230,29 +230,6 @@ impl Route {
 }
 
 #[component]
-fn PageStub(title: String) -> Element {
-    rsx! {
-        document::Title { "{title} · Omoide" }
-        section { class: "page",
-            h1 { "{title}" }
-            div { class: "empty-state",
-                h2 { "This page is being rebuilt" }
-                p { "Your photos and videos are still available in the current Omoide app." }
-                Link { to: Route::Home { params: RouteQuery::default() }, "Back to home" }
-            }
-        }
-    }
-}
-
-macro_rules! page {
-    ($name:ident, $title:literal) => {
-        #[component]
-        fn $name() -> Element {
-            rsx! { PageStub { title: $title } }
-        }
-    };
-}
-#[component]
 fn Home(params: RouteQuery) -> Element {
     rsx! {crate::library::HomePage{params}}
 }
@@ -292,7 +269,10 @@ fn OrphanFaces() -> Element {
 fn Highlights() -> Element {
     rsx! {crate::organize::HighlightsPage{}}
 }
-page!(Statistics, "Statistics");
+#[component]
+fn Statistics() -> Element {
+    rsx! {crate::statistics::StatisticsPage{}}
+}
 #[component]
 fn Albums() -> Element {
     rsx! {crate::organize::AlbumsPage{}}
@@ -313,7 +293,10 @@ fn Blurry() -> Element {
 fn Duplicates() -> Element {
     rsx! {crate::review::DuplicatesPage{}}
 }
-page!(Configuration, "Configuration");
+#[component]
+fn Configuration() -> Element {
+    rsx! {crate::settings::ConfigurationPage{}}
+}
 #[component]
 fn MissingFiles() -> Element {
     rsx! {crate::review::MissingPage{}}

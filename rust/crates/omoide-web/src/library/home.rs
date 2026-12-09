@@ -248,14 +248,7 @@ fn HomeWidget(kind: String) -> Element {
     }}
 }
 fn format_bytes(size: i64) -> String {
-    let mut value = size.max(0) as f64;
-    let units = ["B", "KB", "MB", "GB", "TB"];
-    let mut index = 0;
-    while value >= 1024.0 && index < units.len() - 1 {
-        value /= 1024.0;
-        index += 1;
-    }
-    format!("{value:.1} {}", units[index])
+    crate::ui::format_bytes(size)
 }
 fn current_year() -> i64 {
     #[cfg(target_arch = "wasm32")]
