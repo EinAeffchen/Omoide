@@ -1,7 +1,7 @@
 //! Cancel-safe shared cursor resources for product pages.
 use crate::api::{ApiClient, Query, RequestAbort};
 use dioxus::prelude::*;
-use omoide_types::CursorPage;
+
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::HashSet;
 
@@ -9,6 +9,8 @@ use std::collections::HashSet;
 pub struct PageState<T> {
     pub items: Vec<T>,
     pub cursor: Option<String>,
+    pub total: Option<i64>,
+    pub summary: Vec<omoide_types::MissingSummaryEntry>,
     pub loading: bool,
     pub initialized: bool,
     pub error: Option<String>,
@@ -19,6 +21,8 @@ impl<T> Default for PageState<T> {
         Self {
             items: vec![],
             cursor: None,
+            total: None,
+            summary: vec![],
             loading: false,
             initialized: false,
             error: None,
@@ -57,6 +61,16 @@ impl<T: 'static> Pager<T> {
         ))
     }
 }
+#[derive(serde::Deserialize)]
+struct PageResponse<T> {
+    #[serde(alias = "groups")]
+    items: Vec<T>,
+    next_cursor: Option<String>,
+    #[serde(default)]
+    total: Option<i64>,
+    #[serde(default)]
+    summary: Vec<omoide_types::MissingSummaryEntry>,
+}
 pub fn use_paged<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static>(
     path: String,
     query: Query,
@@ -92,7 +106,7 @@ pub fn use_paged<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static>(
                 }
                 let abort = RequestAbort::new();
                 let result = api
-                    .get::<CursorPage<T>>(
+                    .get::<PageResponse<T>>(
                         &path,
                         query.optional("cursor", cursor.clone()),
                         abort.signal(),
@@ -107,6 +121,10 @@ pub fn use_paged<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static>(
                             .extend(page.items.into_iter().filter(|v| seen.insert(row_key(v))));
                         let stalled = page.next_cursor.is_some() && page.next_cursor == cursor;
                         s.cursor = page.next_cursor;
+                        s.total = page.total;
+                        if cursor.is_none() {
+                            s.summary = page.summary;
+                        }
                         s.initialized = true;
                         s.error = stalled
                             .then(|| "The server repeated a cursor. Refresh to continue.".into());
@@ -143,6 +161,7 @@ fn row_key<T: Serialize>(item: &T) -> String {
     v.get("id")
         .filter(|v| !v.is_null())
         .or_else(|| v.get("scene_id"))
+        .or_else(|| v.get("group_id"))
         .map(|v| v.to_string())
         .unwrap_or_else(|| v.to_string())
 }

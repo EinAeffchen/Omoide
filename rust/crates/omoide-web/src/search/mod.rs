@@ -31,6 +31,10 @@ impl SearchStore {
         let seq = self.fresh.peek().2 + 1;
         self.fresh.set((category, query, seq));
     }
+    pub fn invalidate_media(&mut self) {
+        self.cache.borrow_mut().clear();
+        self.images.write().clear();
+    }
     pub fn remove_media(&mut self, id: i64) {
         for state in self.cache.borrow_mut().values_mut() {
             state.items.retain(|v| {

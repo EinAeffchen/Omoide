@@ -13,6 +13,7 @@ pub fn InfiniteList(
     onloadmore: EventHandler<()>,
     children: Element,
     #[props(default)] error: Option<String>,
+    #[props(default = true)] automatic: bool,
     #[props(default)] cursor_key: Option<String>,
 ) -> Element {
     let mut requested = use_signal(|| None::<String>);
@@ -38,7 +39,7 @@ pub fn InfiniteList(
             div { class: "ui-list-status", role: "status", "Loading more…" }
         } else if has_more {
             div { key: "sentinel-{sentinel_key}", class: "ui-list-status",
-                onvisible: move |event| { if event.is_intersecting().unwrap_or(false) { request.call(()); } },
+                onvisible: move |event| { if automatic && event.is_intersecting().unwrap_or(false) { request.call(()); } },
                 Button { variant: ButtonVariant::Secondary, onclick: move |_| request.call(()), "Load more" }
             }
         } else {

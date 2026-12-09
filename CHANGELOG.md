@@ -16,6 +16,7 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 - Dioxus media, people, tag and scene search with paging, filters, saved sorting, cached navigation and image upload; includes upload cancellation/errors, person favorites, and confirmed tag deletion.
 - Dioxus people pages with filtering, profile edits, face curation, similarity merges, timelines, tags, relationship graphs and acknowledged media export; verified in Chrome using an isolated Rust server.
 - Dioxus albums, events, places, highlights, tags and map pages, including album selection actions, event conversion, location search and guarded geotag editing with write-protection feedback.
+- Dioxus maintenance pages for duplicates, blur, untagged media, short videos, low resolution, missing EXIF dates, missing files and broken media, with filtered bulk confirmations, master selection, retryable errors and thumbnail recovery.
 
 ### Changed
 

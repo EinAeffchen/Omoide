@@ -305,16 +305,43 @@ fn Events() -> Element {
 fn Places() -> Element {
     rsx! {crate::organize::PlacesPage{}}
 }
-page!(Blurry, "Blurry media");
-page!(Duplicates, "Duplicates");
+#[component]
+fn Blurry() -> Element {
+    rsx! {crate::review::ReviewPage{kind:"blur"}}
+}
+#[component]
+fn Duplicates() -> Element {
+    rsx! {crate::review::DuplicatesPage{}}
+}
 page!(Configuration, "Configuration");
-page!(MissingFiles, "Missing files");
-page!(NoPersons, "No persons detected");
-page!(Untagged, "Untagged media");
-page!(ShortVideos, "Short videos");
-page!(LowResolution, "Low resolution");
-page!(NoExifDate, "No EXIF date");
-page!(BrokenMedia, "Broken media");
+#[component]
+fn MissingFiles() -> Element {
+    rsx! {crate::review::MissingPage{}}
+}
+#[component]
+fn NoPersons() -> Element {
+    rsx! {crate::review::ReviewPage{kind:"nopersons"}}
+}
+#[component]
+fn Untagged() -> Element {
+    rsx! {crate::review::ReviewPage{kind:"untagged"}}
+}
+#[component]
+fn ShortVideos() -> Element {
+    rsx! {crate::review::ReviewPage{kind:"shortvideos"}}
+}
+#[component]
+fn LowResolution() -> Element {
+    rsx! {crate::review::ReviewPage{kind:"lowresolution"}}
+}
+#[component]
+fn NoExifDate() -> Element {
+    rsx! {crate::review::ReviewPage{kind:"noexifdate"}}
+}
+#[component]
+fn BrokenMedia() -> Element {
+    rsx! {crate::review::BrokenPage{}}
+}
 
 #[component]
 fn Search(params: RouteQuery) -> Element {

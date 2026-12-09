@@ -384,3 +384,18 @@ albums, selection, events, task refresh, places, tags, highlights, focused maps,
 lookup, coordinate save/retry, blocked writes and mobile/feature flags. Public
 tiles and Nominatim responses are fixtures; Rust API successes are unmocked.
 Reports: `out/web-smoke/p5-9/browser`. `OMOIDE_WEB_BLOCKED_URL` overrides port 8137.
+
+
+For `npm run test:review`, initialize a new **p5-10** disposable profile with
+disabled auto-scan/processors and `--contract`. Configure exactly one writable
+media directory: `out/web-smoke/p5-10/appdata/omoide/fixture-media` under this
+checkout. Seed the empty DB with `.venv/Scripts/python.exe
+rust/crates/omoide-web/tests/browser/review-fixture.py seed`, then serve on 8136.
+The runner refuses other data/media directories before any mutations. Fourteen
+Chrome groups cover review filters/totals/cursors, frozen selected/all-matching
+actions, real record/file removal, cached-grid invalidation, processor launches,
+duplicate master/resolution, missing status cleanup, broken thumbnail recovery
+and no-progress/error handling, plus mobile/read-only boundaries. Reset restores
+only fixed synthetic rows/originals/thumbnails. Partial duplicate feedback and
+zero-progress retry are explicit response fixtures; task workers are skipped.
+Reports: `out/web-smoke/p5-10/browser`.
