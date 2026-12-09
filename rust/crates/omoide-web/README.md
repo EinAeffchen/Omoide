@@ -7,7 +7,9 @@ Leaflet/G6 rendering islands with an API-backed demo at `/_interop`. P5-4
 completes the shell task manager and shared task-completion subscriptions. P5-5
 adds Home, Images, Videos and Favorites, home widgets and bulk selection actions.
 P5-6 adds the media-detail viewer and editing tabs. P5-7 adds media/people/tag/scene
-search and header image upload. The remaining product pages follow in
+search and header image upload. P5-8 through P5-11 complete people, organize/maps, review, settings and stats.
+P5-12 optimizes the release/large grids; P5-13 completes every-page and actual
+CLIP smoke tests. Build and native integration work now follows in
 [`PLAN.md`](../../../docs/rust-port/PLAN.md).
 
 Use the pinned Rust toolchain and Dioxus CLI 0.7.11:
@@ -420,3 +422,26 @@ After server initialization run `performance-fixture.py`, then `performance.mjs`
 from tests/browser with PLAYWRIGHT_MODULE if using the supplied runtime. It
 reads actual cursor pages, combines them into an explicit 10k response fixture,
 and records mount/scroll/restore/resize/fallback results under that scratch root.
+
+The P5-13 release smoke uses port 8138, fixed data/config roots under
+`out/web-smoke/p5-13/appdata`, empty media_dirs, auto_scan/automatic tagging
+off, prefer_gpu false, embedding processor active, and min_search_dist 0
+(broad recall for synthetic test pictures). Initialize that isolated server,
+then run `whole-app-fixture.py` and `whole-app.mjs` from tests/browser. Copy the
+XLM-R Base ViT-B-32 model export into the isolated computed models_dir first;
+never point the test at a personal profile/model cache. On the older Windows
+MSVC dev box, set ORT_DYLIB_PATH as described in PLAN F47. The suite launches
+one real selected-media embedding worker, checks three media/two scene vectors
+and zero worker failures, then visits all 31 pages and tests actual CLIP text,
+image and scene search. Only public map tiles are intercepted. It records
+console/HTTP errors, mobile light screenshots and normalized vector evidence
+under the fixed P5-13 scratch root. This is an integration check; the existing
+Phase 2 parity suite owns numerical accuracy/retrieval compatibility.
+
+The web path is complete. Actual Docker and Windows/macOS/Linux WebView/package
+checks, native folder picking and signing remain Phase 6. Presentation mode is
+a Docker-only runtime setting; non-Docker finalize intentionally resets it.
+
+For the shared UI runner against a release bundle, set
+`OMOIDE_WEB_TEST_RELEASE=1`; development-only demo navigation is intentionally
+hidden in release, and the runner opens those test routes directly.

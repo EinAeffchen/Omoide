@@ -3,10 +3,12 @@
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const base = process.env.OMOIDE_WEB_TEST_URL || "http://127.0.0.1:8136";
-const output = path.resolve(process.env.OMOIDE_WEB_TEST_OUTPUT || "../../../../../out/web-smoke/p5-2/browser");
+const output = path.resolve(process.env.OMOIDE_WEB_TEST_OUTPUT || fileURLToPath(new URL("../../../../../out/web-smoke/p5-2/browser", import.meta.url)));
+const release = process.env.OMOIDE_WEB_TEST_RELEASE === "1";
 await mkdir(output, { recursive: true });
 const browser = await chromium.launch({ channel: "chrome", headless: process.env.HEADED !== "1" });
 const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
@@ -32,7 +34,8 @@ try {
   await check("root bookmarks, assets, and shell", async () => {
     await page.goto(`${base}/images`);
     await page.getByRole("heading", { name: "Images", exact: true }).waitFor();
-    await page.getByRole("link", { name: "UI components", exact: true }).click();
+    if (release) { assert.equal(await page.getByRole("link", { name: "UI components", exact: true }).count(), 0); await demo(); }
+    else await page.getByRole("link", { name: "UI components", exact: true }).click();
     await page.getByRole("heading", { name: "UI components", exact: true }).waitFor();
     assert.equal(new URL(page.url()).pathname, "/_ui");
     assert.equal(await page.locator(".brand img").first().evaluate(el => el.complete && el.naturalWidth > 0), true);
@@ -174,7 +177,8 @@ try {
     assert.equal(await navigation.isVisible(), false);
     assert.equal(new URL(page.url()).pathname, "/images");
     await page.getByRole("button", { name: "Open navigation" }).click();
-    await navigation.getByRole("link", { name: "UI components", exact: true }).click();
+    if (release) { assert.equal(await navigation.getByRole("link", { name: "UI components", exact: true }).count(), 0); await page.keyboard.press("Escape"); await demo(); }
+    else await navigation.getByRole("link", { name: "UI components", exact: true }).click();
     await page.getByRole("heading", { name: "UI components", exact: true }).waitFor();
     await page.screenshot({ path: path.join(output, "mobile-light.png"), fullPage: true });
   });

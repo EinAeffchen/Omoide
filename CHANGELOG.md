@@ -7,7 +7,7 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Added
 
-- Initial Rust/Dioxus frontend foundation with existing page URLs, responsive navigation, runtime feature flags, light/dark theme, and a typed API client. Page content is still being ported.
+- Initial Rust/Dioxus frontend foundation with existing page URLs, responsive navigation, runtime feature flags, light/dark theme, and a typed API client.
 - Shared Dioxus UI components and an interactive demo with keyboard navigation, dialogs, autocomplete, notifications, and infinite loading; verified in Chrome at desktop and mobile sizes.
 - Dioxus map and relationship graph components with clustered media markers, location selection, weighted relationships, and an API-backed demo; verified in Chrome using an isolated Rust server.
 - Dioxus task manager with job and processor controls, progress, cancellation, skipped-file details, and shared background-task completion updates.
@@ -19,6 +19,8 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 - Dioxus maintenance pages for duplicates, blur, untagged media, short videos, low resolution, missing EXIF dates, missing files and broken media, with filtered bulk confirmations, master selection, retryable errors and thumbnail recovery.
 
 - Dioxus configuration and statistics pages with persistent settings, face presets, widgets, processor controls, profile management, directory/video acknowledgements, charts and linked library breakdowns. All 31 product pages are implemented.
+
+- Completed frontend validation against the Rust backend: every product page plus real CLIP text, image and scene search, verified in Chrome with disposable data.
 
 ### Changed
 
