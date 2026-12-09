@@ -272,6 +272,37 @@ impl Checks {
         }
     }
 
+    /// A `list[int]` query parameter (every occurrence, bad items reported
+    /// at their index): `Query(...)` when `required` (absent: `missing`),
+    /// else `Query([])`.
+    pub fn query_int_list(&mut self, q: &QueryMap, name: &str, required: bool) -> Option<Vec<i64>> {
+        let raw = q.get_all(name);
+        if raw.is_empty() && required {
+            self.push(ValidationItem::missing(loc("query", name)));
+            return None;
+        }
+        let mut out = Some(Vec::with_capacity(raw.len()));
+        for (i, item) in raw.iter().enumerate() {
+            match py_int(item) {
+                Some(n) => {
+                    if let Some(list) = out.as_mut() {
+                        list.push(n);
+                    }
+                }
+                None => {
+                    self.push(ValidationItem::new(
+                        "int_parsing",
+                        vec![Value::from("query"), Value::from(name), Value::from(i)],
+                        INT_MSG,
+                        Value::from(*item),
+                    ));
+                    out = None;
+                }
+            }
+        }
+        out
+    }
+
     pub fn finish(self) -> ApiResult<()> {
         if self.items.is_empty() {
             Ok(())

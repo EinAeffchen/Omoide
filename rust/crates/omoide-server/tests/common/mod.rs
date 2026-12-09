@@ -80,6 +80,8 @@ pub async fn fixture() -> Fixture {
     std::fs::create_dir_all(root.join("data")).unwrap();
     let mut settings = AppSettings::default();
     settings.general.data_dir = root.join("data");
+    // models (a search falling back to CLIP downloads one) stay in the temp dir
+    settings.general.config_dir = root.join("config");
     settings.general.media_dirs = vec![MediaDirectory {
         path: root.join("lib"),
         read_only: true,

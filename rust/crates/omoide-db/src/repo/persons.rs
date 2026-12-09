@@ -182,6 +182,43 @@ pub async fn compute_person_centroid(
     Ok(Some(centroid))
 }
 
+/// `get_person_embedding`: the person's stored centroid blob, else the
+/// centroid computed from their face embeddings; `None` without usable ones.
+pub async fn get_person_embedding(
+    c: &mut SqliteConnection,
+    person_id: i64,
+) -> sqlx::Result<Option<Vec<u8>>> {
+    let stored: Option<Option<Vec<u8>>> =
+        sqlx::query_scalar("SELECT embedding FROM person_embeddings WHERE person_id=?")
+            .bind(person_id)
+            .fetch_optional(&mut *c)
+            .await?;
+    if let Some(blob) = stored.flatten().filter(|b| !b.is_empty()) {
+        return Ok(Some(blob));
+    }
+    match compute_person_centroid(c, person_id).await? {
+        Some(centroid) => Ok(Some(crate::vectors::vector_to_blob(&centroid))),
+        None => {
+            tracing::debug!("No usable face embeddings for person {person_id}");
+            Ok(None)
+        }
+    }
+}
+
+/// `delete_face_embeddings`: drops the faces' rows of the vec table.
+pub async fn delete_face_embeddings(
+    c: &mut SqliteConnection,
+    face_ids: &[i64],
+) -> sqlx::Result<()> {
+    for face_id in face_ids {
+        sqlx::query("DELETE FROM face_embeddings WHERE face_id=?")
+            .bind(face_id)
+            .execute(&mut *c)
+            .await?;
+    }
+    Ok(())
+}
+
 /// `person_has_appearances`: a face or a manual media link points at the
 /// person.
 pub async fn person_has_appearances(

@@ -13,14 +13,15 @@ use axum::extract::{Request, State};
 use axum::http::Uri;
 use axum::middleware::from_fn_with_state;
 use axum::response::Response;
-use axum::routing::{MethodRouter, any, delete, get, patch, post};
+use axum::routing::{MethodRouter, any, delete, get, patch, post, put};
 
 use crate::cors::{Cors, cors};
 use crate::error::method_not_allowed;
 use crate::files;
 use crate::presentation;
 use crate::routes::media::{core, desktop, folders, geotagging, listing, playback, scenes};
-use crate::routes::{processors, search};
+use crate::routes::person::{appearances, merging, relationships, timeline};
+use crate::routes::{faces, person, processors, search};
 use crate::state::AppState;
 
 /// Puts the presentation guard on a route's handlers. It is a
@@ -117,6 +118,88 @@ fn guarded_api(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         .route("/api/search/scenes", r(get(search::search_scenes)))
         .route("/api/search/person", r(get(search::search_people)))
         .route("/api/search/tags", r(get(search::search_tags)))
+        // api/person: core, timeline, appearances, merging, relationships
+        .route("/api/person/", r(get(person::core::list_persons)))
+        .route(
+            "/api/person/{person_id}",
+            r(get(person::core::get_person)
+                .patch(person::core::update_person)
+                .delete(person::core::delete_person)),
+        )
+        .route(
+            "/api/person/{person_id}/favorite",
+            r(patch(person::core::update_person_favorite)),
+        )
+        .route(
+            "/api/person/{person_id}/profile_face/auto",
+            r(post(person::core::auto_profile_face)),
+        )
+        .route(
+            "/api/person/bulk-delete",
+            r(post(person::core::delete_persons_bulk)),
+        )
+        .route(
+            "/api/person/{person_id}/timeline",
+            r(get(timeline::get_person_timeline)),
+        )
+        .route(
+            "/api/person/{person_id}/events",
+            r(post(timeline::create_person_event)),
+        )
+        .route(
+            "/api/person/{person_id}/events/{event_id}",
+            r(put(timeline::update_person_event).delete(timeline::delete_person_event)),
+        )
+        .route(
+            "/api/person/{person_id}/suggest-faces",
+            r(get(appearances::suggest_faces)),
+        )
+        .route(
+            "/api/person/{person_id}/media/{media_id}/detach",
+            r(post(appearances::detach_media_from_person)),
+        )
+        .route(
+            "/api/person/{person_id}/faces",
+            r(get(appearances::get_faces)),
+        )
+        .route(
+            "/api/person/{person_id}/media-appearances",
+            r(get(appearances::get_appearances)),
+        )
+        .route(
+            "/api/person/{person_id}/export-media",
+            r(post(appearances::export_person_media)),
+        )
+        .route(
+            "/api/person/{person_id}/media",
+            r(post(appearances::add_media_appearance)),
+        )
+        .route("/api/person/merge", r(post(merging::merge_persons)))
+        .route(
+            "/api/person/{person_id}/merge-multiple",
+            r(post(merging::merge_multiple_persons)),
+        )
+        .route(
+            "/api/person/{person_id}/similarities",
+            r(get(merging::get_similarities)),
+        )
+        .route(
+            "/api/person/{person_id}/merge-similar",
+            r(post(merging::auto_merge_similar_persons)),
+        )
+        .route(
+            "/api/person/{person_id}/relationships",
+            r(get(relationships::get_person_relationships)),
+        )
+        // api/face.py
+        .route("/api/faces/assign", r(post(faces::assign_faces)))
+        .route("/api/faces/detach", r(post(faces::detach_faces)))
+        .route("/api/faces/", r(delete(faces::delete_faces)))
+        .route("/api/faces/orphans", r(get(faces::get_orphans)))
+        .route(
+            "/api/faces/create_person",
+            r(post(faces::create_person_from_faces)),
+        )
 }
 
 /// Non-GET routes that only read (`@allow_in_presentation_mode`).

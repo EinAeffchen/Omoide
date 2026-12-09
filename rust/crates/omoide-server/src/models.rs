@@ -718,3 +718,94 @@ pub struct SceneSearchResult {
     pub end_time: Option<f64>,
     pub distance: f64,
 }
+
+/// The `person` table as FastAPI serializes the SQLModel (`Person`).
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct Person {
+    pub id: i64,
+    pub name: Option<String>,
+    pub age: Option<i64>,
+    pub gender: Option<String>,
+    pub views: Option<i64>,
+    pub is_favorite: bool,
+    pub profile_face_id: Option<i64>,
+    pub appearance_count: Option<i64>,
+}
+
+/// `session.get(Person, id)` after a refresh.
+pub async fn person_model(
+    c: &mut SqliteConnection,
+    person_id: i64,
+) -> sqlx::Result<Option<Person>> {
+    sqlx::query_as(
+        "SELECT person.id, person.name, person.age, person.gender, person.views, \
+         person.is_favorite, person.profile_face_id, person.appearance_count \
+         FROM person WHERE person.id = ?",
+    )
+    .bind(person_id)
+    .fetch_optional(c)
+    .await
+}
+
+/// `PersonRow` of one person.
+pub async fn person_row(
+    c: &mut SqliteConnection,
+    person_id: i64,
+) -> sqlx::Result<Option<PersonRow>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {PERSON_COLUMNS} FROM person WHERE person.id = ?"
+    )))
+    .bind(person_id)
+    .fetch_optional(c)
+    .await
+}
+
+/// `PersonMedia`.
+#[derive(Debug, Clone, Serialize)]
+pub struct PersonMedia {
+    pub id: i64,
+    pub path: String,
+    pub duration: Option<f64>,
+    pub filename: String,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub thumbnail_path: Option<String>,
+}
+
+impl From<MediaRow> for PersonMedia {
+    fn from(r: MediaRow) -> PersonMedia {
+        PersonMedia {
+            id: r.id,
+            path: r.path,
+            duration: r.duration,
+            filename: r.filename,
+            width: r.width,
+            height: r.height,
+            thumbnail_path: r.thumbnail_path,
+        }
+    }
+}
+
+/// Rows by an `id IN (…)` list (`column` is the qualified id column);
+/// no query for an empty list.
+pub async fn rows_by_ids<T>(
+    c: &mut SqliteConnection,
+    select_from: &str,
+    column: &str,
+    ids: &[i64],
+) -> sqlx::Result<Vec<T>>
+where
+    T: for<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow> + Send + Unpin,
+{
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut q =
+        sqlx::QueryBuilder::<sqlx::Sqlite>::new(format!("{select_from} WHERE {column} IN ("));
+    let mut list = q.separated(", ");
+    for id in ids {
+        list.push_bind(*id);
+    }
+    q.push(")");
+    q.build_query_as().fetch_all(c).await
+}

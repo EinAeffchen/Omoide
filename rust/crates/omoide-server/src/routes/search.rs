@@ -42,7 +42,7 @@ pub struct CombinedMediaSearchResult {
 
 /// How many rows `rows[:limit]` keeps (Python slicing: a negative limit
 /// counts from the end).
-fn py_head(len: usize, limit: i64) -> usize {
+pub(crate) fn py_head(len: usize, limit: i64) -> usize {
     if limit >= 0 {
         usize::try_from(limit).map_or(len, |l| l.min(len))
     } else {
@@ -51,7 +51,7 @@ fn py_head(len: usize, limit: i64) -> usize {
 }
 
 /// `len(rows) > limit`.
-fn more_than(len: usize, limit: i64) -> bool {
+pub(crate) fn more_than(len: usize, limit: i64) -> bool {
     i64::try_from(len).unwrap_or(i64::MAX) > limit
 }
 
@@ -587,7 +587,7 @@ pub async fn search_scenes(
 
 /// `name_contains_all_terms`: every whitespace-separated term somewhere in
 /// the name (`LIKE`, escaped); `None` for a blank query.
-fn name_terms(query: &str) -> Option<Vec<String>> {
+pub(crate) fn name_terms(query: &str) -> Option<Vec<String>> {
     let terms: Vec<String> = query
         .split(py_is_space)
         .filter(|t| !t.is_empty())
