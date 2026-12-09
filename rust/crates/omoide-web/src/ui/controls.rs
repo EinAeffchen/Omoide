@@ -116,10 +116,11 @@ pub fn Select(
     onchange: EventHandler<String>,
     #[props(default)] disabled: bool,
 ) -> Element {
+    let selected_value = value.clone();
     rsx! { div { class: "ui-field",
         label { r#for: id.clone(), "{label}" }
         select { id, class: "ui-input", value, disabled, onchange: move |event| onchange.call(event.value()),
-            for option in options { option { key: "{option.value}", value: option.value, disabled: option.disabled, "{option.label}" } }
+            for option in options { option { key: "{option.value}", selected:option.value==selected_value, value: option.value, disabled: option.disabled, "{option.label}" } }
         }
     } }
 }

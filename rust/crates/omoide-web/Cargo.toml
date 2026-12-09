@@ -19,6 +19,6 @@ form_urlencoded.workspace = true
 gloo-net = { workspace = true, features = ["http"] }
 gloo-timers = { workspace = true, features = ["futures"] }
 futures-util.workspace = true
-web-sys = { workspace = true, features = ["Window", "Storage", "Document", "Element", "HtmlElement", "HtmlDialogElement", "NodeList", "DomTokenList", "AbortSignal", "AbortController", "FormData"] }
+web-sys = { workspace = true, features = ["Window", "Storage", "Document", "Element", "HtmlElement", "HtmlDialogElement", "HtmlMediaElement", "Location", "NodeList", "DomTokenList", "AbortSignal", "AbortController", "FormData"] }
 wasm-bindgen = { workspace = true }
 js-sys.workspace = true

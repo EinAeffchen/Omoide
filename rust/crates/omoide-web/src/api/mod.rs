@@ -1,4 +1,5 @@
 //! Same-origin REST client. `Dioxus.toml` supplies development proxies.
+pub mod library;
 pub mod media;
 pub mod tasks;
 pub mod visualizations;

@@ -26,7 +26,7 @@ pub fn Layout() -> Element {
         a { class: "skip-link", href: "#main-content", "Skip to content" }
         div { class: "app-shell",
             aside { id: "sidebar", class: "sidebar",
-                Link { to: Route::Home {}, class: "brand", aria_label: "Omoide home",
+                Link { to: Route::Home { params: RouteQuery::default() }, class: "brand", aria_label: "Omoide home",
                     img {
                         src: if theme() == ThemeMode::Dark { asset!("/assets/omoide_header_dark.png") }
                             else { asset!("/assets/omoide_header_light.png") },
@@ -37,7 +37,7 @@ pub fn Layout() -> Element {
                 footer { class: "sidebar-footer", "Omoide · {config.app_version}" }
             }
             Drawer { open: drawer(), title: "Navigation", onclose: move |_| drawer.set(false),
-                Link { to: Route::Home {}, class: "brand", aria_label: "Omoide home",
+                Link { to: Route::Home { params: RouteQuery::default() }, class: "brand", aria_label: "Omoide home",
                     img { src: if theme() == ThemeMode::Dark { asset!("/assets/omoide_header_dark.png") }
                         else { asset!("/assets/omoide_header_light.png") }, alt: "Omoide", width: "140" }
                 }
@@ -49,6 +49,7 @@ pub fn Layout() -> Element {
                         aria_haspopup: "dialog", aria_expanded: drawer().to_string(),
                         onclick: move |_| drawer.set(true), Icon { kind: IconKind::Menu } }
                     SearchForm {}
+                    if !config.presentation_mode { crate::library::SelectionControls {} }
                     if !config.presentation_mode { crate::tasks::TaskControls {} }
                     if config.presentation_mode { Chip { label: "Read-only" } }
                     IconButton {
@@ -62,9 +63,10 @@ pub fn Layout() -> Element {
                         section { class: "page empty-state",
                             h1 { "Read-only mode" }
                             p { "These tools are disabled while Omoide is in presentation mode." }
-                            Link { to: Route::Home {}, "Back to home" }
+                            Link { to: Route::Home { params: RouteQuery::default() }, "Back to home" }
                         }
                     } else { Outlet::<Route> {} }
+                    if !config.presentation_mode { crate::library::SelectionActionBar {} }
                 }
             }
         }
@@ -125,9 +127,24 @@ fn Navigation() -> Element {
         (
             "Library",
             vec![
-                ("Images", Route::Images {}),
-                ("Videos", Route::Videos {}),
-                ("Favorites", Route::Favorites {}),
+                (
+                    "Images",
+                    Route::Images {
+                        params: RouteQuery::default(),
+                    },
+                ),
+                (
+                    "Videos",
+                    Route::Videos {
+                        params: RouteQuery::default(),
+                    },
+                ),
+                (
+                    "Favorites",
+                    Route::Favorites {
+                        params: RouteQuery::default(),
+                    },
+                ),
                 ("Albums", Route::Albums {}),
                 ("Events", Route::Events {}),
                 ("Highlights", Route::Highlights {}),

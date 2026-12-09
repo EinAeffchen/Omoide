@@ -11,6 +11,7 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 - Shared Dioxus UI components and an interactive demo with keyboard navigation, dialogs, autocomplete, notifications, and infinite loading; verified in Chrome at desktop and mobile sizes.
 - Dioxus map and relationship graph components with clustered media markers, location selection, weighted relationships, and an API-backed demo; verified in Chrome using an isolated Rust server.
 - Dioxus task manager with job and processor controls, progress, cancellation, skipped-file details, and shared background-task completion updates.
+- Dioxus Home, Images, Videos and Favorites pages with cursor paging, sorting, folder/camera filters, home widgets, favorite controls, and bulk album/processor actions; verified in Chrome at desktop and mobile sizes.
 
 ### Changed
 

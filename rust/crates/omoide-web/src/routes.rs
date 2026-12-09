@@ -7,6 +7,24 @@ use std::fmt;
 /// Retain all query keys, including repeats, for search and place bookmarks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RouteQuery(pub Vec<(String, String)>);
+impl RouteQuery {
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+    pub fn updated(&self, updates: &[(&str, Option<String>)]) -> Self {
+        let mut pairs = self.0.clone();
+        for (key, value) in updates {
+            pairs.retain(|(k, _)| k != key);
+            if let Some(value) = value {
+                pairs.push(((*key).into(), value.clone()));
+            }
+        }
+        Self(pairs)
+    }
+}
 
 impl From<&str> for RouteQuery {
     fn from(value: &str) -> Self {
@@ -55,14 +73,14 @@ macro_rules! routes {
 #[rustfmt::skip]
 pub enum PathRoute {
     #[layout(Layout)]
-    #[route("/")] Home {},
+    #[route("/?:..params")] Home { params: RouteQuery },
     #[route("/_ui")] UiDemo {},
     #[route("/_interop")] InteropDemo {},
     #[route("/searchresults?:..params")] Search { params: RouteQuery },
     #[route("/medium/:id?:..params")] MediaDetail { id: String, params: RouteQuery },
-    #[route("/images")] Images {},
-    #[route("/videos")] Videos {},
-    #[route("/favorites")] Favorites {},
+    #[route("/images?:..params")] Images { params: RouteQuery },
+    #[route("/videos?:..params")] Videos { params: RouteQuery },
+    #[route("/favorites?:..params")] Favorites { params: RouteQuery },
     #[route("/people")] People {},
     #[route("/person/:id")] PersonDetail { id: String },
     #[route("/tags")] Tags {},
@@ -92,14 +110,14 @@ pub enum PathRoute {
 }
 
 routes! {
-    "/" => Home {},
+    "/?:..params" => Home { params: RouteQuery },
     "/_ui" => UiDemo {},
     "/_interop" => InteropDemo {},
     "/searchresults?:..params" => Search { params: RouteQuery },
     "/medium/:id?:..params" => MediaDetail { id: String, params: RouteQuery },
-    "/images" => Images {},
-    "/videos" => Videos {},
-    "/favorites" => Favorites {},
+    "/images?:..params" => Images { params: RouteQuery },
+    "/videos?:..params" => Videos { params: RouteQuery },
+    "/favorites?:..params" => Favorites { params: RouteQuery },
     "/people" => People {},
     "/person/:id" => PersonDetail { id: String },
     "/tags" => Tags {},
@@ -136,7 +154,11 @@ impl std::str::FromStr for Route {
         let (path, query) = url.split_once('?').unwrap_or((url, ""));
         let mut route = Self::from(path.parse::<PathRoute>()?);
         match &mut route {
-            Self::Search { params }
+            Self::Home { params }
+            | Self::Images { params }
+            | Self::Videos { params }
+            | Self::Favorites { params }
+            | Self::Search { params }
             | Self::MediaDetail { params, .. }
             | Self::PlaceMedia { params } => {
                 *params = RouteQuery::from(query);
@@ -181,12 +203,12 @@ impl Route {
 
     pub fn nav_path(&self) -> Option<&'static str> {
         match self {
-            Self::Home {} => Some("/"),
+            Self::Home { .. } => Some("/"),
             Self::UiDemo {} => Some("/_ui"),
             Self::InteropDemo {} => Some("/_interop"),
-            Self::Images {} => Some("/images"),
-            Self::Videos {} => Some("/videos"),
-            Self::Favorites {} => Some("/favorites"),
+            Self::Images { .. } => Some("/images"),
+            Self::Videos { .. } => Some("/videos"),
+            Self::Favorites { .. } => Some("/favorites"),
             Self::People {} | Self::PersonDetail { .. } => Some("/people"),
             Self::Tags {} | Self::TagDetail { .. } => Some("/tags"),
             Self::Albums {} | Self::AlbumDetail { .. } => Some("/albums"),
@@ -214,7 +236,7 @@ fn PageStub(title: String) -> Element {
             div { class: "empty-state",
                 h2 { "This page is being rebuilt" }
                 p { "Your photos and videos are still available in the current Omoide app." }
-                Link { to: Route::Home {}, "Back to home" }
+                Link { to: Route::Home { params: RouteQuery::default() }, "Back to home" }
             }
         }
     }
@@ -228,10 +250,22 @@ macro_rules! page {
         }
     };
 }
-page!(Home, "Home");
-page!(Images, "Images");
-page!(Videos, "Videos");
-page!(Favorites, "Favorites");
+#[component]
+fn Home(params: RouteQuery) -> Element {
+    rsx! {crate::library::HomePage{params}}
+}
+#[component]
+fn Images(params: RouteQuery) -> Element {
+    rsx! {crate::library::MediaListPage{collection:"images",params}}
+}
+#[component]
+fn Videos(params: RouteQuery) -> Element {
+    rsx! {crate::library::MediaListPage{collection:"videos",params}}
+}
+#[component]
+fn Favorites(params: RouteQuery) -> Element {
+    rsx! {crate::library::MediaListPage{collection:"favorites",params}}
+}
 page!(People, "People");
 page!(Tags, "Tags");
 page!(Map, "Map");
@@ -285,7 +319,7 @@ fn PlaceMedia(params: RouteQuery) -> Element {
 fn NotFound(segments: Vec<String>) -> Element {
     rsx! { section { class: "page empty-state",
         h1 { "Page not found" }
-        Link { to: Route::Home {}, "Back to home" }
+        Link { to: Route::Home { params: RouteQuery::default() }, "Back to home" }
     } }
 }
 

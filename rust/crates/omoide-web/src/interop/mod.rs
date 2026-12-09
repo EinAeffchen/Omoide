@@ -39,7 +39,8 @@ pub enum RendererEvent {
 
 /// Encode path segments, preserving thumbnail subdirectories and Unicode.
 pub fn thumbnail_url(path: &str) -> String {
-    let encoded = path
+    let normalized = path.replace('\\', "/");
+    let encoded = normalized
         .split('/')
         .map(|part| {
             form_urlencoded::byte_serialize(part.as_bytes())

@@ -4,8 +4,9 @@ Client-rendered Dioxus 0.7.10 and the axum REST API. P5-1 provides the shell,
 router, runtime flags, theme and API services. P5-2 adds the shared UI kit and
 interactive demo at `/_ui` (also linked in development navigation). P5-3 adds
 Leaflet/G6 rendering islands with an API-backed demo at `/_interop`. P5-4
-completes the shell task manager and shared task-completion subscriptions. The library
-page routes currently show placeholders; their ports are the next tasks in
+completes the shell task manager and shared task-completion subscriptions. P5-5
+adds Home, Images, Videos and Favorites, home widgets and bulk selection actions.
+Media detail and the remaining product pages follow in
 [`PLAN.md`](../../../docs/rust-port/PLAN.md).
 
 Use the pinned Rust toolchain and Dioxus CLI 0.7.11:
@@ -61,8 +62,10 @@ cargo clippy -p omoide-web --target wasm32-unknown-unknown --locked -- -D warnin
 JSON/multipart bodies, repeated and explicitly empty query parameters,
 `AbortSignal`, FastAPI error details and the presentation-mode write guard.
 `api::media` starts the typed services with detail and image/video/favorite
-cursor listings using `omoide-types`. Runtime settings live in context; only
-the existing `themeMode` UI preference uses localStorage.
+cursor listings using `omoide-types`. `api::library` provides the home, folder,
+camera, favorite and selection endpoints. Runtime settings live in context;
+localStorage holds UI preferences such as `themeMode`, `mediaSortOrder` and
+`otd_collapsed`, with legacy widget keys read only as a fallback.
 
 The component kit lives in `src/ui/`: buttons and icons, controlled text/select/
 switch/slider inputs, tabs and panels, removable chips, autocomplete, dialogs,
@@ -174,8 +177,9 @@ fallbacks, readable steps/filenames and retryable failure details. Mutation guar
 remain held through the following status refresh. Presentation mode hides controls
 and starts no header subscription. The existing session key
 `smol_lastSeenScanTaskId` suppresses repeat scan notices after successful failure
-retrieval; failed reads can be retried. Header selection and image-search actions
-are integrated with their consuming library/search pages in P5-5/P5-7.
+retrieval; failed reads can be retried. The library integrates header selection;
+image-search actions follow with the search pages in P5-7. Presentation-mode
+library pages still subscribe to task reads so automatic imports can be noticed.
 
 For the task suite, use the isolated server setup above with **p5-4** in place of
 p5-3, no media directories and `--contract`. From `tests/browser`, run
@@ -191,3 +195,45 @@ are explicitly stubbed for UI scenarios, including failed-detail retries and HTM
 escaping. Eight groups cover behavior, polling/backoff/visibility, session storage,
 read-only/people flags, modal focus, navigation and mobile layout. Reports and
 screenshots go to `out/web-smoke/p5-4/browser`.
+
+The library components live in `src/library/`. `LibraryProvider` stays above the
+router and owns selection, favorite overrides, list caches and media navigation
+context. `CursorMediaGrid` caches pages and scroll positions by collection, sort,
+folder and camera. Query changes mount a keyed grid; scope cancellation and reset
+generations discard stale requests. Pagination keeps loaded items on errors,
+deduplicates IDs and detects repeated cursors. Completed scan/process jobs offer
+a refresh. Square cards support lazy thumbnails, muted video hover previews,
+GIF meme mode, drag payloads and keyboard selection. Selection preserves click
+order; album and processor dialogs guard writes and show retryable errors.
+After an album is created, a failed add retries against that album.
+
+Home preserves folder/camera/sort query URLs and renders the six existing widget
+types in configured order. Widget settings come from `general.home_widgets`;
+`home_widgets_v1` and `otd_enabled` are fallback reads only. Full widget editing
+remains with Configuration (P5-11). Album/highlight/statistic links lead to their
+later page ports, and media detail remains the P5-6 placeholder.
+
+For the library suite, initialize an **empty isolated profile** at
+`out/web-smoke/p5-5/appdata/omoide` using the server setup above, with no media
+directories and `--contract`. Enable people and all six `general.home_widgets`
+entries (`on_this_day`, `recent_media`, `favorites_strip`, `highlights_strip`,
+`albums_preview`, `statistics_snapshot`). Stop the server, ensure ffmpeg is on
+PATH, seed the profile, then restart the server on port 8136:
+
+```sh
+python rust/crates/omoide-web/tests/browser/library-fixture.py seed
+cd rust/crates/omoide-web/tests/browser
+npm run test:library
+```
+
+The seed refuses nonempty media and writes only the fixed disposable path. It
+uses SQLite and the Python standard library without importing `app`: 125 media,
+SVG thumbnails, a GIF, short generated videos, camera/folder metadata and an
+album. Chrome verifies the server data directory before writes. Ten groups cover
+paging/cache/scroll, sorting, favorites, keyboard selection, real album/processor
+requests, partial album failure recovery, widgets, Unicode folder/camera queries,
+stale responses, retry, hover/drag/fallback, completion refresh and mobile/read-only
+layouts. Successful responses use the Rust API; only error/stale-response cases
+are intercepted. The task contract header suppresses heavyweight execution.
+Reports and screenshots go to `out/web-smoke/p5-5/browser`; the same environment
+overrides and `HEADED=1` apply.

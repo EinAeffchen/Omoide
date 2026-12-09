@@ -1,6 +1,6 @@
 //! First typed services, ready for the library and detail page ports.
 use super::{ApiClient, ApiError, Method, Query};
-use omoide_types::{CursorPage, MediaDetail, MediaRead};
+use omoide_types::{CursorPage, MediaDetail, MediaPreview};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SortOrder {
@@ -10,7 +10,7 @@ pub enum SortOrder {
 }
 
 impl SortOrder {
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Newest => "newest",
             Self::Latest => "latest",
@@ -43,7 +43,7 @@ impl ApiClient {
         cursor: Option<&str>,
         sort: SortOrder,
         signal: Option<web_sys::AbortSignal>,
-    ) -> Result<CursorPage<MediaRead>, ApiError> {
+    ) -> Result<CursorPage<MediaPreview>, ApiError> {
         let path = match collection {
             MediaCollection::Images => "/api/media/images",
             MediaCollection::Videos => "/api/media/videos",

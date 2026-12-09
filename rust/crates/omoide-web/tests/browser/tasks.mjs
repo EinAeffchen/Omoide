@@ -120,16 +120,16 @@ try{
   });
   await check('presentation boundary and people feature flag',async()=>{
     for(const readonly of [true,false]){
-      const ctx=await browser.newContext();const tab=await ctx.newPage();let taskRequests=0;
+      const ctx=await browser.newContext();const tab=await ctx.newPage();let taskRequests=0;let taskWrites=0;
       tab.on('pageerror',error=>errors.push(error.message));
-      tab.on('request',r=>{if(r.url().includes('/api/tasks/'))taskRequests++;});
+      tab.on('request',r=>{if(r.url().includes('/api/tasks/')){taskRequests++;if(r.method()!=='GET')taskWrites++;}});
       await ctx.route(`${base}/images`,async route=>{
         const response=await route.fetch();let body=await response.text();
         body=body.replace(/("VITE_API_PRESENTATION_MODE"\s*:\s*)"[^"]*"/,`$1"${readonly}"`).replace(/("VITE_API_ENABLE_PEOPLE"\s*:\s*)"[^"]*"/,'$1"false"');
         await route.fulfill({response,body});
       });
       await tab.goto(`${base}/images`);await tab.getByRole('heading',{name:'Images',exact:true}).waitFor();
-      if(readonly){assert.equal(await tab.getByRole('button',{name:'Tasks & Processing',exact:true}).count(),0);await tab.waitForTimeout(250);assert.equal(taskRequests,0);}
+      if(readonly){assert.equal(await tab.getByRole('button',{name:'Tasks & Processing',exact:true}).count(),0);await tab.waitForTimeout(250);assert(taskRequests>=2,'Library consumers still observe import completions in read-only mode');assert.equal(taskWrites,0);}
       else{await tab.getByRole('button',{name:'Tasks & Processing',exact:true}).click();const drawer=tab.getByRole('dialog',{name:'Task Manager',exact:true});assert.equal(await drawer.getByRole('button',{name:'Cluster All Persons',exact:true}).count(),0);assert.equal(await drawer.getByRole('button',{name:'Backfill Face Timestamps',exact:true}).count(),0);}
       await ctx.close();
     }

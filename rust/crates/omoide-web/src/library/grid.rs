@@ -1,0 +1,311 @@
+use super::{
+    MediaNavigation, model::duration_label, preference, save_preference, scroll_to, scroll_y,
+    use_library_store,
+};
+use crate::{
+    api::{ApiClient, RequestAbort, library::LibraryQuery},
+    config::RuntimeConfig,
+    routes::{Route, RouteQuery},
+    tasks::use_task_events,
+    ui::{Button, ButtonVariant, Choice, InfiniteList, Select, Skeleton, Tone, use_toasts},
+};
+use dioxus::prelude::*;
+use omoide_types::MediaPreview;
+
+pub fn thumb(media: &MediaPreview) -> String {
+    crate::interop::thumbnail_url(
+        media
+            .thumbnail_path
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&format!("{}.jpg", media.id)),
+    )
+}
+pub fn original(path: &str) -> String {
+    crate::interop::thumbnail_url(path).replacen("/thumbnails/", "/originals/", 1)
+}
+
+#[component]
+pub fn MediaListPage(collection: String, params: RouteQuery) -> Element {
+    let title = match collection.as_str() {
+        "images" => "Images",
+        "videos" => "Videos",
+        _ => "Favorites",
+    };
+    let sort = params
+        .get("sort")
+        .filter(|s| ["newest", "latest"].contains(s))
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            preference("mediaSortOrder")
+                .filter(|s| ["newest", "latest"].contains(&s.as_str()))
+                .unwrap_or_else(|| "newest".into())
+        });
+    let spec = LibraryQuery {
+        collection: collection.clone(),
+        sort: sort.clone(),
+        ..Default::default()
+    };
+    let nav = use_navigator();
+    rsx! {document::Title{"{title} · Omoide"}section{class:"page library-page",h1{"{title}"}
+        div{class:"library-toolbar",
+            Select{id:"library-sort",label:"Sort by",value:sort,options:vec![Choice::new("newest","Newest first"),Choice::new("latest","Recently added")],onchange:move |value:String|{
+                save_preference("mediaSortOrder",&value);let params=params.updated(&[("sort",Some(value))]);
+                nav.push(match collection.as_str(){"images"=>Route::Images{params},"videos"=>Route::Videos{params},_=>Route::Favorites{params}});
+            }}
+        }
+        for (key,spec) in [(spec.key(),spec)]{CursorMediaGrid{key:"{key}",spec}}
+    }}
+}
+
+#[component]
+pub fn CursorMediaGrid(spec: LibraryQuery, #[props(default)] refresh_token: u64) -> Element {
+    let api = use_context::<ApiClient>();
+    let store = use_library_store();
+    let events = use_task_events(true);
+    let version = events.snapshot.read().version(&["scan", "process_media"]);
+    let mut seen = use_signal(|| version);
+    let key = spec.key();
+    let prefix = spec.prefix().to_owned();
+    let cache = store.cache.clone();
+    let initial = cache.borrow().get(&key).cloned().unwrap_or_default();
+    let mut state = use_signal(|| initial);
+    let fetch = use_callback(move |reset: bool| {
+        if state.peek().loading && !reset {
+            return;
+        }
+        if reset {
+            state.write().reset();
+        }
+        let cursor = state.peek().cursor.clone();
+        let generation = state.peek().generation;
+        if !reset && state.peek().initialized && cursor.is_none() {
+            return;
+        }
+        {
+            let mut data = state.write();
+            data.loading = true;
+            data.error = None;
+        }
+        let spec = spec.clone();
+        spawn(async move {
+            let abort = RequestAbort::new();
+            let result = api
+                .library_page(&spec, cursor.as_deref(), abort.signal())
+                .await;
+            if state.peek().generation != generation {
+                return;
+            }
+            match result {
+                Ok(page) => state.write().apply(page),
+                Err(error) => {
+                    let mut data = state.write();
+                    data.loading = false;
+                    data.error = Some(error.message);
+                }
+            }
+        });
+    });
+    use_effect(move || {
+        if !state.peek().initialized {
+            fetch.call(false);
+        } else {
+            scroll_to(state.peek().scroll);
+        }
+    });
+    let mut last_token = use_signal(|| refresh_token);
+    use_effect(use_reactive((&refresh_token,), move |(token,)| {
+        if *last_token.peek() != token {
+            last_token.set(token);
+            fetch.call(true);
+        }
+    }));
+    let cleanup_cache = cache.clone();
+    let cleanup_key = key.clone();
+    use_drop(move || {
+        let mut saved = state.peek().clone();
+        saved.loading = false;
+        saved.scroll = scroll_y();
+        cleanup_cache.borrow_mut().insert(cleanup_key, saved);
+    });
+    let data = state();
+    let list_ids = data.items.iter().map(|item| item.id).collect::<Vec<_>>();
+    let empty = if prefix == "images" {
+        "No images found"
+    } else if prefix == "videos" {
+        "No videos found"
+    } else if prefix == "favorites" {
+        "No favorites yet"
+    } else {
+        "No media found"
+    };
+    rsx! {
+        div{class:"library-refresh",
+            Button{variant:ButtonVariant::Secondary,disabled:data.loading,onclick:move |_|{store.invalidate(&prefix);seen.set(version);fetch.call(true);},if version!=seen(){"New items — Refresh"}else{"Refresh library"}}
+        }
+        if !data.initialized && data.loading{div{class:"media-grid",aria_label:"Loading media",for index in 0..10{div{key:"{index}",Skeleton{height:"200px"}}}}}
+        if data.items.is_empty() && data.initialized && !data.loading && data.error.is_none(){div{class:"empty-state",h2{"{empty}"}p{if empty=="No favorites yet"{"Mark images or videos as favorites to see them here."}else{"Try adjusting your filters or adding new media."}}}}
+        InfiniteList{item_count:data.items.len(),has_more:data.has_more(),loading:data.loading,error:data.error.clone(),cursor_key:Some(format!("{}:{}",data.generation,data.cursor.as_deref().unwrap_or("first"))),onloadmore:move |_|fetch.call(false),
+            div{class:"media-grid",aria_label:"Media gallery",
+                for item in data.items{MediaCard{key:"{item.id}",media:item,list_key:key.clone(),navigation_ids:list_ids.clone()}}
+            }
+        }
+    }
+}
+
+#[component]
+pub fn MediaCard(
+    media: MediaPreview,
+    #[props(default)] list_key: String,
+    #[props(default)] navigation_ids: Vec<i64>,
+) -> Element {
+    let api = use_context::<ApiClient>();
+    let config = use_context::<RuntimeConfig>();
+    let store = use_library_store();
+    let mut selection_state = store.selection;
+    let mut navigation_state = store.navigation;
+    let favorite_store = store.clone();
+    let toast = use_toasts();
+    let nav = use_navigator();
+    let current = use_route::<Route>();
+    let mut busy = use_signal(|| false);
+    let mut failed = use_signal(|| false);
+    let mut hover = use_signal(|| false);
+    let selecting = store.selection.read().enabled;
+    let selected = store.selection.read().ids.contains(&media.id);
+    let favorite = store
+        .favorites
+        .read()
+        .get(&media.id)
+        .copied()
+        .unwrap_or(media.is_favorite);
+    let gif = media.filename.to_lowercase().ends_with(".gif")
+        || media.path.to_lowercase().ends_with(".gif");
+    let video = media.duration.is_some() && !gif;
+    let url = original(&media.path);
+    let drag_path = media.path.clone();
+    let drag_url = absolute_url(&url);
+    let drag_name = media.filename.clone();
+    let preview_url = url.clone();
+    let preview = use_resource(move || {
+        let active = hover() && video;
+        let preview_url = preview_url.clone();
+        async move {
+            if active {
+                #[cfg(target_arch = "wasm32")]
+                gloo_timers::future::TimeoutFuture::new(200).await;
+                Some(preview_url)
+            } else {
+                None
+            }
+        }
+    });
+    let src = if gif && config.meme_mode {
+        url.clone()
+    } else {
+        thumb(&media)
+    };
+    let id = media.id;
+    let dimensions = media
+        .width
+        .zip(media.height)
+        .map(|(w, h)| format!("{w}×{h}"))
+        .unwrap_or_default();
+    rsx! {article{class:if selected{"media-card selected"}else{"media-card"},"data-media-id":"{id}",aria_label:media.filename.clone(),
+        a{class:"media-card-link",href:"/medium/{id}",role:if selecting{"checkbox"}else{"link"},aria_checked:selecting.then(||selected.to_string()),aria_label:if selecting{format!("Select {}",media.filename)}else{format!("Open {}",media.filename)},
+            onkeydown:move |event|{if selecting && event.key()==Key::Character(" ".into()){event.prevent_default();selection_state.write().toggle(id);}},
+            onclick:move |event|{
+                if selecting{event.prevent_default();selection_state.write().toggle(id);}
+                else if !event.modifiers().ctrl() && !event.modifiers().meta() && !event.modifiers().shift(){event.prevent_default();navigation_state.set(MediaNavigation{key:list_key.clone(),ids:navigation_ids.clone(),return_to:current.to_string()});nav.push(Route::MediaDetail{id:id.to_string(),params:RouteQuery::default()});}
+            },onmouseenter:move |_|{if !selecting{hover.set(true);}},onmouseleave:move |_|hover.set(false),
+            draggable:!video && !selecting,
+            ondragstart:move |event|{if video || selecting{event.prevent_default();return;}let transfer=event.data_transfer();transfer.set_effect_allowed("copy");
+                let file_uri=file_uri(&drag_path);let _=transfer.set_data("text/uri-list",&format!("{}{}",drag_url,file_uri.map(|uri|format!("\r\n{uri}")).unwrap_or_default()));
+                let _=transfer.set_data("text/plain",&drag_path);let _=transfer.set_data("DownloadURL",&format!("{}:{}:{}",mime(&drag_name),drag_name,drag_url));let _=transfer.set_data("text/html",&format!("<img src=\"{}\">",drag_url));event.stop_propagation();
+            },
+            img{src,alt:media.filename.clone(),loading:"lazy",class:if failed(){"media-thumb broken"}else{"media-thumb"},onerror:move |_|failed.set(true)}
+            if failed(){span{class:"media-image-error","Preview unavailable"}}
+            if video && hover() && !selecting && let Some(Some(src))=preview(){video{src,autoplay:true,muted:true,r#loop:true,playsinline:true,preload:"metadata",class:"media-preview",aria_hidden:"true",onmounted:move |event|mute_preview(&event.data())}}
+            if video{span{class:"media-duration","▶ {duration_label(media.duration.unwrap_or(0.0))}"}}
+            span{class:"media-dimensions","{dimensions}"}
+            if selecting{span{class:"media-selection",aria_hidden:"true",if selected{"☑"}else{"☐"}}}
+        }
+        if !selecting && !config.presentation_mode{
+            button{r#type:"button",class:"media-favorite",aria_label:if favorite{"Remove from favorites"}else{"Add to favorites"},aria_pressed:favorite.to_string(),disabled:busy(),onclick:move |_|{
+                if *busy.peek(){return;}busy.set(true);let mut store=favorite_store.clone();spawn(async move{match api.favorite(id,!favorite).await{Ok(media)=>store.set_favorite(id,media.is_favorite),Err(error)=>toast.push(Tone::Error,error.message)}busy.set(false);});
+            },if favorite{"♥"}else{"♡"}}
+        }else if !selecting && favorite{span{class:"media-favorite",aria_label:"Favorite","♥"}}
+        p{class:"media-caption",title:media.filename.clone(),"{media.filename}"}
+    }}
+}
+
+#[cfg(target_arch = "wasm32")]
+fn mute_preview(data: &MountedData) {
+    use wasm_bindgen::JsCast;
+    if let Some(video) = data
+        .downcast::<web_sys::Element>()
+        .and_then(|e| e.dyn_ref::<web_sys::HtmlMediaElement>())
+    {
+        video.set_muted(true);
+    }
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn mute_preview(_: &MountedData) {}
+fn absolute_url(url: &str) -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window()
+            .and_then(|w| w.location().origin().ok())
+            .map(|origin| format!("{origin}{url}"))
+            .unwrap_or_else(|| url.into())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        url.into()
+    }
+}
+fn file_uri(path: &str) -> Option<String> {
+    let normalized = path.replace('\\', "/");
+    let encoded = original(&normalized)
+        .trim_start_matches("/originals/")
+        .replacen("%3A", ":", 1);
+    if normalized.starts_with('/') {
+        Some(format!("file://{encoded}"))
+    } else if normalized.as_bytes().get(1) == Some(&b':') {
+        Some(format!("file:///{encoded}"))
+    } else {
+        None
+    }
+}
+fn mime(name: &str) -> &'static str {
+    match name
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "tif" | "tiff" => "image/tiff",
+        _ => "application/octet-stream",
+    }
+}
+
+#[component]
+pub fn SelectableMediaTile(
+    media: MediaPreview,
+    caption: String,
+    selected: bool,
+    ontoggle: EventHandler<i64>,
+) -> Element {
+    let id = media.id;
+    rsx! {article{class:if selected{"media-card selected"}else{"media-card"},
+        Link{to:Route::MediaDetail{id:id.to_string(),params:RouteQuery::default()},img{class:"media-thumb",src:thumb(&media),alt:media.filename.clone(),loading:"lazy"}}
+        label{class:"tile-select",input{r#type:"checkbox",checked:selected,onchange:move |_|ontoggle.call(id)}"Select {media.filename}"}
+        p{class:"media-caption","{caption}"}
+    }}
+}
