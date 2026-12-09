@@ -282,6 +282,46 @@ impl Body {
         out
     }
 
+    /// pydantic's `min_length`/`max_length` on a parsed `str` field
+    /// (lengths in code points); `None` when it fails (reported).
+    pub fn check_len(
+        checks: &mut Checks,
+        name: &str,
+        value: String,
+        min: Option<usize>,
+        max: Option<usize>,
+    ) -> Option<String> {
+        let len = value.chars().count();
+        let plural = |n: usize| if n == 1 { "" } else { "s" };
+        let failed = if let Some(min) = min.filter(|m| len < *m) {
+            Some((
+                "string_too_short",
+                format!("String should have at least {min} character{}", plural(min)),
+                "min_length",
+                min,
+            ))
+        } else {
+            max.filter(|m| len > *m).map(|max| {
+                (
+                    "string_too_long",
+                    format!("String should have at most {max} character{}", plural(max)),
+                    "max_length",
+                    max,
+                )
+            })
+        };
+        let Some((kind, msg, key, bound)) = failed else {
+            return Some(value);
+        };
+        let mut ctx = serde_json::Map::new();
+        ctx.insert(key.into(), Value::from(bound));
+        checks.push(
+            ValidationItem::new(kind, crate::loc!["body", name], msg, Value::from(value))
+                .with_ctx(ctx),
+        );
+        None
+    }
+
     /// A required `list[str]` field (each bad item reported at its index).
     pub fn str_list(&self, checks: &mut Checks, name: &str) -> Option<Vec<String>> {
         let v = self.field(checks, name, true).ok()??;

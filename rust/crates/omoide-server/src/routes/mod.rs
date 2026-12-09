@@ -10,9 +10,12 @@ use omoide_tasks::session::Session;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
+pub mod albums;
+pub mod events;
 pub mod faces;
 pub mod media;
 pub mod person;
+pub mod places;
 pub mod processors;
 pub mod search;
 pub mod tags;

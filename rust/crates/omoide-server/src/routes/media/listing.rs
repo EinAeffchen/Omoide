@@ -30,8 +30,14 @@ fn media_sort_keys(sort: &str) -> [SortKey; 2] {
     ]
 }
 
+/// `media_newest_first()`: capture time, newest first (cursor tag `""`).
+pub(crate) const NEWEST_FIRST: [SortKey; 2] = [
+    SortKey::new("media.created_at", false, KeyKind::DateTime),
+    SortKey::new("media.id", false, KeyKind::Int),
+];
+
 /// A page of [`MediaPreview`]s.
-async fn preview_page(
+pub(crate) async fn preview_page(
     state: &AppState,
     from_where: &str,
     bind_where: impl FnOnce(&mut QueryBuilder<Sqlite>),

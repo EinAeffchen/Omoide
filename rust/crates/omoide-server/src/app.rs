@@ -21,7 +21,7 @@ use crate::files;
 use crate::presentation;
 use crate::routes::media::{core, desktop, folders, geotagging, listing, playback, scenes};
 use crate::routes::person::{appearances, merging, relationships, timeline};
-use crate::routes::{faces, person, processors, search, tags, tasks};
+use crate::routes::{albums, events, faces, person, places, processors, search, tags, tasks};
 use crate::state::AppState;
 
 /// Puts the presentation guard on a route's handlers. It is a
@@ -271,6 +271,38 @@ fn guarded_api(state: &Arc<AppState>) -> Router<Arc<AppState>> {
             r(get(tasks::get_task_failures_endpoint)),
         )
         .route("/api/tasks/{task_id}", r(get(tasks::get_task)))
+        // api/albums.py, api/events.py, api/places.py
+        .route(
+            "/api/albums",
+            r(get(albums::list_albums).post(albums::create_album)),
+        )
+        .route(
+            "/api/albums/{album_id}",
+            r(get(albums::get_album)
+                .patch(albums::update_album)
+                .delete(albums::delete_album)),
+        )
+        .route(
+            "/api/albums/{album_id}/media",
+            r(get(albums::list_album_media)
+                .post(albums::add_media_to_album)
+                .delete(albums::remove_media_from_album)),
+        )
+        .route("/api/events", r(get(events::list_events)))
+        .route(
+            "/api/events/{event_id}",
+            r(get(events::get_event).patch(events::update_event)),
+        )
+        .route(
+            "/api/events/{event_id}/media",
+            r(get(events::list_event_media)),
+        )
+        .route(
+            "/api/events/{event_id}/convert-to-album",
+            r(post(events::convert_event_to_album)),
+        )
+        .route("/api/places", r(get(places::list_places)))
+        .route("/api/places/media", r(get(places::list_place_media)))
 }
 
 /// Non-GET routes that only read (`@allow_in_presentation_mode`).
