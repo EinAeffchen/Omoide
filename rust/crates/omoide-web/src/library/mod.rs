@@ -3,6 +3,7 @@ mod grid;
 mod home;
 mod model;
 mod selection;
+mod window;
 use dioxus::prelude::*;
 pub use grid::{CardMedia, CursorMediaGrid, MediaCard, MediaListPage, SelectableMediaTile};
 pub use home::HomePage;

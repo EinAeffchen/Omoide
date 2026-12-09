@@ -42,8 +42,15 @@ base. Deployment uses the configured `/static` asset base while page routes
 remain at `/` (an explicit `WebHistory` prefix keeps existing bookmarks).
 
 ```sh
-dx bundle --package omoide-web --platform web --release
+python scripts/rust_port/build_web.py # from the repository root
 ```
+
+The release helper cleans only the fixed generated public directory, uses the
+`web-release` Cargo profile (size optimization, full LTO, aborting panics), runs
+Dioxus/wasm-opt and checks the Brotli WASM against a 3 MB budget. Put the pinned
+CLI, wasm-bindgen and Binaryen wasm-opt on PATH (or set DX). Add `--offline`
+when dependencies are cached. It writes `release/web/size.json`. Native release
+builds keep their throughput-oriented profile.
 
 Point axum's `general.static_dir` at the resulting
 `rust/target/dx/omoide-web/release/web/public` directory. The server mounts that
@@ -399,3 +406,17 @@ and no-progress/error handling, plus mobile/read-only boundaries. Reset restores
 only fixed synthetic rows/originals/thumbnails. Partial duplicate feedback and
 zero-progress retry are explicit response fixtures; task workers are skipped.
 Reports: `out/web-smoke/p5-10/browser`.
+
+P5-11 completes all 31 product pages, including configuration/profiles and
+statistics. P5-12 bounds library card rendering above 200 loaded records while
+retaining the full cache/selection/navigation list. Choose Show all loaded items
+for native browser find or full-list accessibility. Geometry observers and
+listeners are destroyed before their WASM callbacks are released.
+
+To reproduce the release performance check, use an isolated server on port 8137
+with data_dir `out/web-smoke/p5-12/appdata/omoide`, media_dirs empty, auto_scan
+and automatic tagging off, and embedding processor disabled (no model prewarm).
+After server initialization run `performance-fixture.py`, then `performance.mjs`
+from tests/browser with PLAYWRIGHT_MODULE if using the supplied runtime. It
+reads actual cursor pages, combines them into an explicit 10k response fixture,
+and records mount/scroll/restore/resize/fallback results under that scratch root.

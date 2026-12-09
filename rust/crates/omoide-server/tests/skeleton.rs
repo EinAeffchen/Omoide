@@ -391,3 +391,43 @@ async fn static_mount() {
     assert_eq!(status, StatusCode::OK);
     assert!(String::from_utf8(body).unwrap().starts_with("<html>"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn static_mount_negotiates_precompressed_brotli() {
+    let f = fixture().await;
+    // Valid Brotli representation of the fixture JS; no runtime compressor needed.
+    let compressed: &[u8] = &[
+        139, 6, 128, 99, 111, 110, 115, 111, 108, 101, 46, 108, 111, 103, 40, 49, 41, 3,
+    ];
+    std::fs::write(f.path("web/assets/app.js.br"), compressed).unwrap();
+    let (status, headers, body) = f
+        .send(
+            Request::get("/static/assets/app.js")
+                .header(header::ACCEPT_ENCODING, "gzip, br")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_ENCODING], "br");
+    assert!(
+        headers[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .contains("javascript")
+    );
+    assert_eq!(body, compressed);
+    for accept in ["identity", "br;q=0", "gzip"] {
+        let (status, headers, body) = f
+            .send(
+                Request::get("/static/assets/app.js")
+                    .header(header::ACCEPT_ENCODING, accept)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!headers.contains_key(header::CONTENT_ENCODING));
+        assert_eq!(body, b"console.log(1)");
+    }
+}

@@ -99,7 +99,11 @@ pub fn TagResultCard(tag: TagRead, ondelete: EventHandler<i64>) -> Element {
     }}
 }
 #[component]
-pub fn SceneResultCard(scene: SceneSearchResult, list_key: String, ids: Vec<i64>) -> Element {
+pub fn SceneResultCard(
+    scene: SceneSearchResult,
+    list_key: String,
+    #[props(into)] ids: std::rc::Rc<Vec<i64>>,
+) -> Element {
     let store = use_library_store();
     let mut navigation = store.navigation;
     let current = use_route::<Route>();
@@ -118,7 +122,7 @@ pub fn SceneResultCard(scene: SceneSearchResult, list_key: String, ids: Vec<i64>
     );
     rsx! {article{class:"search-scene", "data-scene-id":"{scene.scene_id}",
         a{href:target.to_string(),class:"search-scene-link",aria_label:format!("Play {} at {}",scene.media_filename,scene_timestamp(scene.start_time)),onclick:move |e|{
-            if !e.modifiers().ctrl() && !e.modifiers().meta() && !e.modifiers().shift(){e.prevent_default();navigation.set(MediaNavigation{key:list_key.clone(),ids:ids.clone(),return_to:current.to_string()});nav.push(target.clone());}
+            if !e.modifiers().ctrl() && !e.modifiers().meta() && !e.modifiers().shift(){e.prevent_default();navigation.set(MediaNavigation{key:list_key.clone(),ids:ids.as_ref().clone(),return_to:current.to_string()});nav.push(target.clone());}
         },img{src:thumb,alt:format!("Scene from {}",scene.media_filename),loading:"lazy"}div{class:"search-card-caption",strong{"{scene.media_filename}"}span{"▶ {scene_timestamp(scene.start_time)}"}if let Some(end)=scene.end_time{span{"to {scene_timestamp(end)}"}}}}
     }}
 }

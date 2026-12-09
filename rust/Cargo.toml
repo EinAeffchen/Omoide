@@ -142,3 +142,12 @@ codegen-units = 1
 # Numerical crates are unusably slow unoptimized; parity tests need speed.
 [profile.dev.package."*"]
 opt-level = 2
+
+# Size-optimized CSR bundle; preserve native release throughput.
+[profile.web-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

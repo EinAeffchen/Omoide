@@ -214,19 +214,20 @@ fn SearchListing(spec: SearchSpec, size: String) -> Element {
         })
         .cloned()
         .collect::<Vec<_>>();
-    let ids = visible
-        .iter()
-        .filter_map(|v| match v {
-            SearchItem::Media(m) => Some(m.id),
-            SearchItem::Scene(s) => Some(s.media_id),
-            _ => None,
-        })
-        .fold(Vec::new(), |mut ids, id| {
-            if !ids.contains(&id) {
-                ids.push(id);
-            }
-            ids
-        });
+    let ids = std::rc::Rc::new(
+        visible
+            .iter()
+            .filter_map(|v| match v {
+                SearchItem::Media(m) => Some(m.id),
+                SearchItem::Scene(s) => Some(s.media_id),
+                _ => None,
+            })
+            .filter({
+                let mut seen = std::collections::HashSet::new();
+                move |id| seen.insert(*id)
+            })
+            .collect::<Vec<_>>(),
+    );
     let remove = use_callback(move |id: i64| {
         state
             .write()

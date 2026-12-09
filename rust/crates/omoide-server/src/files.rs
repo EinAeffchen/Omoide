@@ -160,7 +160,9 @@ pub async fn static_files(State(state): State<Arc<AppState>>, req: Request<Body>
             .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
         return r;
     }
-    let service = ServeDir::new(&state.static_dir).append_index_html_on_directories(true);
+    let service = ServeDir::new(&state.static_dir)
+        .precompressed_br()
+        .append_index_html_on_directories(true);
     match service.oneshot(req).await {
         Ok(r) if r.status() == StatusCode::NOT_FOUND => {
             ApiError::not_found("Not Found").into_response()

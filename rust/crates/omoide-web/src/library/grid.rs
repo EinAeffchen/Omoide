@@ -11,6 +11,7 @@ use crate::{
 };
 use dioxus::prelude::*;
 use omoide_types::MediaPreview;
+use std::rc::Rc;
 
 pub fn thumb(media: &MediaPreview) -> String {
     crate::interop::thumbnail_url(
@@ -128,8 +129,9 @@ pub fn CursorMediaGrid(spec: LibraryQuery, #[props(default)] refresh_token: u64)
         saved.scroll = scroll_y();
         cleanup_cache.borrow_mut().insert(cleanup_key, saved);
     });
+    let mut show_all = use_signal(|| false);
     let data = state();
-    let list_ids = data.items.iter().map(|item| item.id).collect::<Vec<_>>();
+    let list_ids = Rc::new(data.items.iter().map(|item| item.id).collect::<Vec<_>>());
     let empty = if prefix == "images" {
         "No images found"
     } else if prefix == "videos" {
@@ -146,8 +148,9 @@ pub fn CursorMediaGrid(spec: LibraryQuery, #[props(default)] refresh_token: u64)
         if !data.initialized && data.loading{div{class:"media-grid",aria_label:"Loading media",for index in 0..10{div{key:"{index}",Skeleton{height:"200px"}}}}}
         if data.items.is_empty() && data.initialized && !data.loading && data.error.is_none(){div{class:"empty-state",h2{"{empty}"}p{if empty=="No favorites yet"{"Mark images or videos as favorites to see them here."}else{"Try adjusting your filters or adding new media."}}}}
         InfiniteList{item_count:data.items.len(),has_more:data.has_more(),loading:data.loading,error:data.error.clone(),cursor_key:Some(format!("{}:{}",data.generation,data.cursor.as_deref().unwrap_or("first"))),onloadmore:move |_|fetch.call(false),
-            div{class:"media-grid",aria_label:"Media gallery",
-                for item in data.items{MediaCard{key:"{item.id}",media:item,list_key:key.clone(),navigation_ids:list_ids.clone()}}
+            if data.items.len()>200{Button{variant:ButtonVariant::Quiet,onclick:move |_|show_all.toggle(),if show_all(){"Use windowed scrolling"}else{"Show all loaded items"}}}
+            if data.items.len()>200 && !show_all(){super::window::WindowedMediaGrid{items:data.items,list_key:key.clone(),ids:list_ids,restore_scroll:data.scroll}}else{
+                div{class:"media-grid",aria_label:"Media gallery",for item in data.items{MediaCard{key:"{item.id}",media:item,list_key:key.clone(),navigation_ids:list_ids.clone()}}}
             }
         }
     }
@@ -200,7 +203,7 @@ impl From<omoide_types::PersonMedia> for CardMedia {
 pub fn MediaCard(
     #[props(into)] media: CardMedia,
     #[props(default)] list_key: String,
-    #[props(default)] navigation_ids: Vec<i64>,
+    #[props(default, into)] navigation_ids: Rc<Vec<i64>>,
 ) -> Element {
     let api = use_context::<ApiClient>();
     let config = use_context::<RuntimeConfig>();
@@ -265,7 +268,7 @@ pub fn MediaCard(
             onkeydown:move |event|{if selecting && event.key()==Key::Character(" ".into()){event.prevent_default();selection_state.write().toggle(id);}},
             onclick:move |event|{
                 if selecting{event.prevent_default();selection_state.write().toggle(id);}
-                else if !event.modifiers().ctrl() && !event.modifiers().meta() && !event.modifiers().shift(){event.prevent_default();let return_to=if matches!(current,Route::MediaDetail{..}) && !navigation_state.peek().return_to.is_empty(){navigation_state.peek().return_to.clone()}else{current.to_string()};navigation_state.set(MediaNavigation{key:list_key.clone(),ids:navigation_ids.clone(),return_to});nav.push(Route::MediaDetail{id:id.to_string(),params:RouteQuery::default()});}
+                else if !event.modifiers().ctrl() && !event.modifiers().meta() && !event.modifiers().shift(){event.prevent_default();let return_to=if matches!(current,Route::MediaDetail{..}) && !navigation_state.peek().return_to.is_empty(){navigation_state.peek().return_to.clone()}else{current.to_string()};navigation_state.set(MediaNavigation{key:list_key.clone(),ids:navigation_ids.as_ref().clone(),return_to});nav.push(Route::MediaDetail{id:id.to_string(),params:RouteQuery::default()});}
             },onmouseenter:move |_|{if !selecting{hover.set(true);}},onmouseleave:move |_|hover.set(false),
             draggable:!video && !selecting,
             ondragstart:move |event|{if video || selecting{event.prevent_default();return;}let transfer=event.data_transfer();transfer.set_effect_allowed("copy");

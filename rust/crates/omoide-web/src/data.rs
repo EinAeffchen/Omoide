@@ -192,7 +192,7 @@ pub fn PagedMedia(
         })
         .cloned()
         .collect::<Vec<_>>();
-    let ids = visible.iter().map(|m| m.id).collect::<Vec<_>>();
+    let ids = std::rc::Rc::new(visible.iter().map(|m| m.id).collect::<Vec<_>>());
     let config = use_context::<crate::config::RuntimeConfig>();
     let mut remove = use_signal(|| None::<i64>);
     rsx! {if filterable{crate::ui::Select{id:"collection-media-filter",label:"Media type",value:filter(),options:vec![crate::ui::Choice::new("all","All media"),crate::ui::Choice::new("image","Images"),crate::ui::Choice::new("video","Videos")],onchange:move |v|filter.set(v)}}

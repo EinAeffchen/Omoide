@@ -22,6 +22,8 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Changed
 
+- Size-optimized Dioxus release bundle (under 0.8 MB Brotli) and windowed scrolling for large libraries, retaining selection, navigation and an optional full list.
+
 ### Fixed
 
 ## [0.7.7] - 2026-12-04
