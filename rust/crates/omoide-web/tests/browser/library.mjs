@@ -39,7 +39,7 @@ try{
     const destination=page.locator('.media-grid [data-media-id]').nth(60);await destination.scrollIntoViewIfNeeded();
     const before=await page.evaluate(()=>scrollY);assert(before>500);
     const listRequests=requests.filter(r=>r.url.includes('/api/media/images')).length;
-    await destination.getByRole('link').click();await page.getByRole('heading',{name:'Media',exact:true}).waitFor();await page.goBack();await count(100);
+    await destination.getByRole('link').click();await page.getByRole('dialog',{name:'Media detail',exact:true}).waitFor();await page.goBack();await count(100);
     assert.equal(requests.filter(r=>r.url.includes('/api/media/images')).length,listRequests);
     assert(await page.evaluate(()=>scrollY)>500,'cached scroll not restored');
   });

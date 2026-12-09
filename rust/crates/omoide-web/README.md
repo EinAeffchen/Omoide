@@ -6,7 +6,8 @@ interactive demo at `/_ui` (also linked in development navigation). P5-3 adds
 Leaflet/G6 rendering islands with an API-backed demo at `/_interop`. P5-4
 completes the shell task manager and shared task-completion subscriptions. P5-5
 adds Home, Images, Videos and Favorites, home widgets and bulk selection actions.
-Media detail and the remaining product pages follow in
+P5-6 adds the media-detail viewer and editing tabs. Search and the remaining
+product pages follow in
 [`PLAN.md`](../../../docs/rust-port/PLAN.md).
 
 Use the pinned Rust toolchain and Dioxus CLI 0.7.11:
@@ -211,7 +212,7 @@ Home preserves folder/camera/sort query URLs and renders the six existing widget
 types in configured order. Widget settings come from `general.home_widgets`;
 `home_widgets_v1` and `otd_enabled` are fallback reads only. Full widget editing
 remains with Configuration (P5-11). Album/highlight/statistic links lead to their
-later page ports, and media detail remains the P5-6 placeholder.
+later page ports. Media links open the P5-6 detail modal.
 
 For the library suite, initialize an **empty isolated profile** at
 `out/web-smoke/p5-5/appdata/omoide` using the server setup above, with no media
@@ -237,3 +238,62 @@ layouts. Successful responses use the Rust API; only error/stale-response cases
 are intercepted. The task contract header suppresses heavyweight execution.
 Reports and screenshots go to `out/web-smoke/p5-5/browser`; the same environment
 overrides and `HEADED=1` apply.
+
+Media detail lives in `src/detail/` with typed actions in `api::detail`. It uses
+the shared native Dialog with a wide desktop layout and a full-screen mobile
+layout. Media IDs key the route's resources; reads are aborted on navigation.
+Library navigation supplies previous/next IDs and the return route. Keyboard
+arrows and horizontal swipes browse media; fields, tabs, video controls and the
+lightbox isolate their own keys. Similar media retains the original return route.
+The image lightbox supports cursor-centered wheel zoom, buttons, keyboard pan,
+mouse dragging and touch pinch/pan, with nested modal focus return.
+
+Native video playback includes poster activation, saved `smol.video.volume`,
+`?t=` seeks, scene/face seeks and a WebVTT thumbnail timeline. Existing converted
+copies take precedence; unsupported formats offer or automatically use the Rust
+conversion stream according to the runtime flag. Streaming seeks restart at the
+requested offset; failures expose retry. Fullscreen includes the custom controls.
+Conversion requires an explicit keep/replace choice and replacement acknowledgement.
+Its own cancellable poller stops on every terminal status and refreshes detail
+after success. Other completed processor tasks also refresh detail.
+
+Tabs load similar media, EXIF, tag search/editing, detected people/unassigned faces,
+scenes and processors on demand. Person/face actions support search, assignment,
+creation, deletion, detachment and manual media attachment. Tag creation normalizes
+names and keeps a created tag for assignment retries. Scene validation rejects
+invalid or out-of-duration ranges before writing. Favorites patch shared library
+state; confirmed deletion removes cached items only after server success. Header
+errors and action status remain visible inside the native modal. Presentation
+mode hides writes, and the people flag removes the people tab. Desktop file/folder
+and Tinge actions remain gated by backend capabilities; actual OS checks are P6-3.
+
+For `npm run test:detail`, initialize an empty **p5-6** profile as above, disable
+auto-scan, auto-tagging and all processors, enable people and keep `--contract`.
+Configure exactly one writable media directory: the absolute
+`out/web-smoke/p5-6/appdata/omoide/fixture-media` path. The runner verifies both
+this path and `data_dir` before writes. Stop the server, then seed from the repo:
+
+```sh
+.venv/Scripts/python.exe rust/crates/omoide-web/tests/browser/detail-fixture.py seed
+```
+
+On Unix use `.venv/bin/python`. The fixture requires ffmpeg on PATH and the
+reference environment's `sqlite_vec` package. It generates 30 synthetic originals,
+including a playable MP4, an unsupported AVI and a GIF, plus tags, faces, EXIF,
+scenes and deterministic similarity vectors using the initialized DB's dimension.
+It refuses nonempty media, saves its own row snapshot and restores only this fixed
+profile for repeat runs. Restart the server on port 8136, then from `tests/browser`:
+
+```sh
+npm run test:detail
+```
+
+Twelve Chrome groups cover the viewer, navigation/cache, lightbox, EXIF/similarity,
+favorites/errors, tags, face/person edits, real playback/streaming/seek/retry,
+scene create/delete/filtering, conversion guards/completion/failure, processors,
+XMP export, record/file deletion, missing/error detail and mobile/read-only flags.
+Successful APIs and media/stream responses are real; transient failures and runtime
+flags are injected. Every API request carries the task-suppression contract header,
+including scene creation and conversion endpoints. Reports/screenshots go to
+`out/web-smoke/p5-6/browser`. Native WebViews and installed-app launching remain
+P6-3 checks.

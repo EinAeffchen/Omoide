@@ -12,6 +12,7 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 - Dioxus map and relationship graph components with clustered media markers, location selection, weighted relationships, and an API-backed demo; verified in Chrome using an isolated Rust server.
 - Dioxus task manager with job and processor controls, progress, cancellation, skipped-file details, and shared background-task completion updates.
 - Dioxus Home, Images, Videos and Favorites pages with cursor paging, sorting, folder/camera filters, home widgets, favorite controls, and bulk album/processor actions; verified in Chrome at desktop and mobile sizes.
+- Dioxus media details with image zoom/pan, video playback and conversion fallback, scene navigation/editing, tags, faces, EXIF, processor actions, XMP export and confirmed deletion; verified in Chrome using disposable media.
 
 ### Changed
 

@@ -216,7 +216,7 @@ pub fn MediaCard(
             onkeydown:move |event|{if selecting && event.key()==Key::Character(" ".into()){event.prevent_default();selection_state.write().toggle(id);}},
             onclick:move |event|{
                 if selecting{event.prevent_default();selection_state.write().toggle(id);}
-                else if !event.modifiers().ctrl() && !event.modifiers().meta() && !event.modifiers().shift(){event.prevent_default();navigation_state.set(MediaNavigation{key:list_key.clone(),ids:navigation_ids.clone(),return_to:current.to_string()});nav.push(Route::MediaDetail{id:id.to_string(),params:RouteQuery::default()});}
+                else if !event.modifiers().ctrl() && !event.modifiers().meta() && !event.modifiers().shift(){event.prevent_default();let return_to=if matches!(current,Route::MediaDetail{..}) && !navigation_state.peek().return_to.is_empty(){navigation_state.peek().return_to.clone()}else{current.to_string()};navigation_state.set(MediaNavigation{key:list_key.clone(),ids:navigation_ids.clone(),return_to});nav.push(Route::MediaDetail{id:id.to_string(),params:RouteQuery::default()});}
             },onmouseenter:move |_|{if !selecting{hover.set(true);}},onmouseleave:move |_|hover.set(false),
             draggable:!video && !selecting,
             ondragstart:move |event|{if video || selecting{event.prevent_default();return;}let transfer=event.data_transfer();transfer.set_effect_allowed("copy");

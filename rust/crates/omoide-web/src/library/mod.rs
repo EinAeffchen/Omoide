@@ -37,9 +37,20 @@ pub struct LibraryStore {
     pub favorites: Signal<HashMap<i64, bool>>,
     pub favorite_version: Signal<u64>,
     pub album_version: Signal<u64>,
+    pub tag_version: Signal<u64>,
     pub navigation: Signal<MediaNavigation>,
 }
 impl LibraryStore {
+    pub fn remove_media(&mut self, id: i64) {
+        for list in self.cache.borrow_mut().values_mut() {
+            list.items.retain(|m| m.id != id);
+        }
+        self.navigation.write().ids.retain(|value| *value != id);
+        self.selection.write().ids.retain(|value| *value != id);
+        self.favorites.write().remove(&id);
+        self.favorite_version += 1;
+        self.album_version += 1;
+    }
     pub fn invalidate(&self, prefix: &str) {
         self.cache
             .borrow_mut()
@@ -69,6 +80,7 @@ pub fn LibraryProvider(children: Element) -> Element {
         favorites: Signal::new(HashMap::new()),
         favorite_version: Signal::new(0),
         album_version: Signal::new(0),
+        tag_version: Signal::new(0),
         navigation: Signal::new(MediaNavigation::default()),
     });
     rsx! {{children}}

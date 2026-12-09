@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod config;
+pub mod detail;
 pub mod interop;
 pub mod library;
 pub mod routes;
@@ -25,6 +26,7 @@ pub fn App() -> Element {
         document::Stylesheet { href: asset!("/assets/interop.css") }
         document::Stylesheet { href: asset!("/assets/tasks.css") }
         document::Stylesheet { href: asset!("/assets/library.css") }
+        document::Stylesheet { href: asset!("/assets/detail.css") }
         match boot() {
             None => rsx! { main { class: "boot", role: "status", "Connecting to Omoide…" } },
             Some(Err(error)) => rsx! {
@@ -81,7 +83,7 @@ mod tests {
         // Exercise Dioxus's real Router/Layout/Outlet and context hooks, not
         // just parsing. A wrong generic router context would lose the page.
         let texts = render_text("/medium/42?t=12.5", false);
-        assert!(texts.iter().any(|text| text == "Media"), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "Media detail"), "{texts:?}");
         let writable = render_text("/configuration", false);
         assert_eq!(
             writable

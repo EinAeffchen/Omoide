@@ -1,0 +1,352 @@
+//! Media detail modal and its lazy tabs. API data belongs to this route scope.
+mod model;
+mod people;
+mod scenes;
+mod tabs;
+mod viewer;
+use crate::{
+    api::{ApiClient, RequestAbort},
+    config::RuntimeConfig,
+    library::use_library_store,
+    routes::{Route, RouteQuery},
+    tasks::use_task_events,
+    ui::{Button, ButtonVariant, Choice, Dialog, Tabs, Tone, use_toasts},
+};
+use dioxus::prelude::*;
+use omoide_types::{MediaDetail, ProcessingTaskRead, TaskStatus};
+
+#[derive(Clone, Copy)]
+pub(super) struct DetailContext {
+    pub id: i64,
+    pub data: Signal<Option<MediaDetail>>,
+    pub revision: Signal<u64>,
+    pub seek: Signal<(f64, u64)>,
+    pub position: Signal<f64>,
+}
+impl DetailContext {
+    pub fn reload(mut self) {
+        self.revision += 1;
+    }
+    pub fn seek_to(mut self, time: f64) {
+        let next = self.seek.peek().1 + 1;
+        self.seek.set((time, next));
+    }
+}
+
+#[component]
+pub fn MediaDetailPage(id: String, params: RouteQuery) -> Element {
+    let tab = use_signal(String::new);
+    match id.parse::<i64>() {
+        Ok(id) => rsx! {for key in [id]{DetailRoute{key:"{key}",id:key,params:params.clone(),tab}}},
+        Err(_) => {
+            rsx! {section{class:"page",h1{"Media"}p{role:"alert","Invalid media ID."}Link{to:Route::Home{params:RouteQuery::default()},"Return to library"}}}
+        }
+    }
+}
+#[component]
+fn DetailRoute(id: i64, params: RouteQuery, mut tab: Signal<String>) -> Element {
+    let api = use_context::<ApiClient>();
+    let config = use_context::<RuntimeConfig>();
+    let store = use_library_store();
+    let nav = use_navigator();
+    let toast = use_toasts();
+    let mut data = use_signal(|| None::<MediaDetail>);
+    let revision = use_signal(|| 0_u64);
+    let seek = use_signal(|| {
+        (
+            params.get("t").and_then(model::parse_time).unwrap_or(0.0),
+            0_u64,
+        )
+    });
+    let position = use_signal(|| 0.0);
+    let ctx = use_context_provider(|| DetailContext {
+        id,
+        data,
+        revision,
+        seek,
+        position,
+    });
+    use_effect(use_reactive((&params,), move |(params,)| {
+        if let Some(time) = params.get("t").and_then(model::parse_time) {
+            ctx.seek_to(time);
+        }
+    }));
+    let events = use_task_events(true);
+    let mut fetch = use_resource(move || {
+        let _ = revision();
+        let _ = (store.tag_version)();
+        let _ = events.snapshot.read().version(&[
+            "scan",
+            "process_media",
+            "run_processor",
+            "run_processor_for_media",
+            "auto_tag_custom",
+            "convert_media",
+            "convert_videos",
+        ]);
+        async move {
+            let abort = RequestAbort::new();
+            let result = api.media(id, abort.signal()).await;
+            match result {
+                Ok(value) => {
+                    data.set(Some(value));
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            }
+        }
+    });
+    let settings = use_resource(move || async move {
+        if config.presentation_mode {
+            None
+        } else {
+            let abort = RequestAbort::new();
+            api.home_settings(abort.signal()).await.ok()
+        }
+    });
+    let binary = settings()
+        .flatten()
+        .is_some_and(|s| s.general.is_binary && !s.general.is_docker);
+    let current = data();
+    let navigation = (store.navigation)();
+    let index = navigation.ids.iter().position(|v| *v == id);
+    let previous = index
+        .and_then(|i| i.checked_sub(1))
+        .and_then(|i| navigation.ids.get(i))
+        .copied();
+    let next = index.and_then(|i| navigation.ids.get(i + 1)).copied();
+    let return_to = if navigation.ids.contains(&id) && !navigation.return_to.is_empty() {
+        navigation.return_to.clone()
+    } else {
+        "/".into()
+    };
+    let close_to = return_to.clone();
+    let close = use_callback(move |_| {
+        nav.replace(close_to.clone());
+    });
+    let go = use_callback(move |target: Option<i64>| {
+        if let Some(id) = target {
+            nav.replace(Route::MediaDetail {
+                id: id.to_string(),
+                params: RouteQuery::default(),
+            });
+        }
+    });
+    let mut action = use_signal(String::new);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut notice = use_signal(|| None::<String>);
+    let mut mode = use_signal(String::new);
+    let mut acknowledged = use_signal(|| false);
+    let mut task_id = use_signal(|| None::<String>);
+    let mut task_state = use_signal(|| None::<ProcessingTaskRead>);
+    let mut task_poll = use_resource(move || {
+        let task_id = task_id();
+        async move {
+            let Some(task_id) = task_id else {
+                return Ok(());
+            };
+            loop {
+                let abort = RequestAbort::new();
+                let task = api.task(&task_id, abort.signal()).await?;
+                let done = !matches!(task.status, TaskStatus::Pending | TaskStatus::Running);
+                let completed = task.status == TaskStatus::Completed;
+                task_state.set(Some(task));
+                if done {
+                    if completed {
+                        ctx.reload();
+                    }
+                    break;
+                }
+                #[cfg(target_arch = "wasm32")]
+                gloo_timers::future::TimeoutFuture::new(1500).await;
+                #[cfg(not(target_arch = "wasm32"))]
+                std::future::pending::<()>().await;
+            }
+            Ok::<(), crate::api::ApiError>(())
+        }
+    });
+    let mutation = use_callback(move |kind: String| {
+        if *busy.peek() || config.presentation_mode {
+            return;
+        }
+        busy.set(true);
+        error.set(None);
+        notice.set(None);
+        let mut store = store.clone();
+        let return_to = return_to.clone();
+        spawn(async move {
+            let result = match kind.as_str() {
+                "favorite" => {
+                    let desired = !data.peek().as_ref().is_some_and(|d| d.media.is_favorite);
+                    api.favorite(id, desired).await.map(|media| {
+                        store.set_favorite(id, media.is_favorite);
+                        if let Some(d) = data.write().as_mut() {
+                            d.media = media;
+                        }
+                    })
+                }
+                "deleteRecord" | "deleteFile" => {
+                    api.delete_media(id, kind == "deleteFile").await.map(|_| {
+                        store.remove_media(id);
+                        nav.replace(return_to);
+                    })
+                }
+                "convert" => api.convert_media(id, &mode()).await.map(|task| {
+                    task_id.set(Some(task.id));
+                    events.refresh();
+                    toast.push(Tone::Success, "Conversion started.");
+                }),
+                _ => api.detail_action(id, &kind).await.map(|_| {
+                    toast.push(
+                        Tone::Success,
+                        if kind == "xmp" {
+                            "XMP sidecar exported."
+                        } else {
+                            "Opened."
+                        },
+                    )
+                }),
+            };
+            match result {
+                Ok(()) => {
+                    action.set(String::new());
+                    if !["favorite", "deleteRecord", "deleteFile"].contains(&kind.as_str()) {
+                        notice.set(Some(
+                            if kind == "xmp" {
+                                "XMP sidecar exported."
+                            } else if kind == "convert" {
+                                "Conversion started."
+                            } else {
+                                "Opened."
+                            }
+                            .into(),
+                        ));
+                    }
+                }
+                Err(e) => {
+                    error.set(Some(e.message.clone()));
+                    toast.push(Tone::Error, e.message);
+                }
+            }
+            busy.set(false);
+        });
+    });
+    let mut touch = use_signal(|| None::<(f64, f64)>);
+    let mut hint = use_signal(|| !session_seen("swipeHintShown"));
+    let title = current
+        .as_ref()
+        .map(|d| d.media.filename.clone())
+        .unwrap_or_else(|| "Media".into());
+    let task = task_state();
+    rsx! {document::Title{"{title} · Omoide"}
+        Dialog{open:true,title:"Media detail",class:"media-detail-dialog",busy:busy(),onclose:move |_|close.call(()),onkeydown:move |event:KeyboardEvent|{if busy() || !action.read().is_empty() || editing_focus(){return;}let target=match event.key(){Key::ArrowLeft=>previous,Key::ArrowRight=>next,_=>None};if target.is_some(){event.prevent_default();go.call(target);}},
+            div{class:"media-detail",
+                if binary{nav{class:"detail-history",aria_label:"History",Button{variant:ButtonVariant::Quiet,disabled:!nav.can_go_back(),onclick:move |_|nav.go_back(),"Back"}Button{variant:ButtonVariant::Quiet,disabled:!nav.can_go_forward(),onclick:move |_|nav.go_forward(),"Forward"}}}
+                if let Some(Err(e))=fetch(){p{role:"alert","{e}"}Button{onclick:move |_|fetch.restart(),"Retry media"}}
+                if current.is_none() && fetch.pending(){p{role:"status","Loading media…"}}
+                if action().is_empty(){if let Some(e)=error(){p{role:"alert","{e}"}}}
+                if let Some(message)=notice(){p{role:"status","{message}"}}
+                if let Some(Err(e))=task_poll(){p{role:"alert","Could not refresh conversion status: {e}"}Button{onclick:move |_|task_poll.restart(),"Retry conversion status"}}
+                if let Some(detail)=current{
+                    header{class:"detail-header",h1{"{detail.media.filename}"}
+                        if let Some(raw)=detail.media.derived_from_id{Link{to:Route::MediaDetail{id:raw.to_string(),params:RouteQuery::default()},"View RAW original"}}
+                        div{class:"detail-actions",if !config.presentation_mode{
+                            Button{variant:ButtonVariant::Secondary,disabled:busy(),onclick:move |_|mutation.call("favorite".into()),if detail.media.is_favorite{"Remove favorite"}else{"Mark as favorite"}}
+                            Button{variant:ButtonVariant::Secondary,disabled:busy(),onclick:move |_|mutation.call("xmp".into()),"Export XMP sidecar"}
+                            if detail.tinge_available{Button{disabled:busy(),onclick:move |_|mutation.call("open-tinge".into()),"Open in Tinge"}}
+                            if binary{Button{disabled:busy(),onclick:move |_|mutation.call("open-file".into()),"Open file"}Button{disabled:busy(),onclick:move |_|mutation.call("open-folder".into()),"Open folder"}}
+                            if detail.media.duration.is_some(){Button{variant:ButtonVariant::Secondary,disabled:busy(),onclick:move |_|{mode.set(String::new());acknowledged.set(false);error.set(None);action.set("convert".into());},"Convert"}}
+                            Button{variant:ButtonVariant::Quiet,disabled:busy(),onclick:move |_|{error.set(None);action.set("deleteRecord".into());},"Remove from library"}
+                            Button{variant:ButtonVariant::Danger,disabled:busy(),onclick:move |_|{error.set(None);action.set("deleteFile".into());},"Delete file"}
+                        }}
+                    }
+                    if let Some(task)=task{p{role:"status","Conversion: {task.status:?} · {task.processed}%"}}
+                    nav{class:"detail-navigation",aria_label:"Media navigation",Button{variant:ButtonVariant::Secondary,disabled:previous.is_none() || fetch.pending(),onclick:move |_|go.call(previous),"Previous media"}Button{variant:ButtonVariant::Quiet,onclick:move |_|close.call(()),"Return to library"}Button{variant:ButtonVariant::Secondary,disabled:next.is_none() || fetch.pending(),onclick:move |_|go.call(next),"Next media"}}
+                    div{class:"detail-viewer",ontouchstart:move |e|{if let Some(t)=e.touches().first(){let p=t.client_coordinates();touch.set(Some((p.x,p.y)));}},ontouchend:move |e|{if let (Some((x,y)),Some(t))=(touch(),e.touches_changed().first()){let p=t.client_coordinates();if (p.x-x).abs()>50.0 && (p.x-x).abs()>(p.y-y).abs()*1.5{go.call(if p.x<x{next}else{previous});}}touch.set(None);},viewer::MediaDisplay{media:detail.media.clone(),converted:detail.converted_available}}
+                    if hint() && (previous.is_some() || next.is_some()){div{class:"swipe-hint",p{"Swipe left or right to browse media."}Button{variant:ButtonVariant::Quiet,onclick:move |_|{hint.set(false);session_mark("swipeHintShown");},"Got it"}}}
+                    ContentTabs{detail,tab}
+                }
+            }
+        }
+        Dialog{open:!action().is_empty(),busy:busy(),title:match action().as_str(){"convert"=>"Convert to a playable MP4?","deleteFile"=>"Delete file from disk?",_=>"Remove from library?"},onclose:move |_|action.set(String::new()),
+            if let Some(e)=error(){p{role:"alert","{e}"}}
+            if action()=="convert"{
+                p{"Converting re-encodes the video and can take a while."}
+                label{input{r#type:"radio",name:"conversion-mode",checked:mode()=="keep_original",disabled:busy(),onchange:move |_|{mode.set("keep_original".into());acknowledged.set(false);}}"Keep the original — store a playable copy in Omoide's data folder"}
+                label{input{r#type:"radio",name:"conversion-mode",checked:mode()=="replace_original",disabled:busy(),onchange:move |_|{mode.set("replace_original".into());acknowledged.set(false);}}"Replace the original — delete it after successful conversion"}
+                if mode()=="replace_original"{label{input{r#type:"checkbox",checked:acknowledged(),disabled:busy(),onchange:move |e|acknowledged.set(e.checked())}"I understand that the original file will be permanently deleted."}}
+            }else if action()=="deleteFile"{p{"The file will be permanently deleted from disk. This cannot be undone."}}else{p{"The database record is removed. The file is kept and can be re-imported by scanning."}}
+            div{class:"ui-dialog-actions",Button{disabled:busy(),variant:ButtonVariant::Quiet,onclick:move |_|action.set(String::new()),"Cancel"}Button{loading:busy(),variant:if action()=="convert"{ButtonVariant::Primary}else{ButtonVariant::Danger},disabled:action()=="convert" && !(mode()=="keep_original" || (mode()=="replace_original" && acknowledged())),onclick:move |_|mutation.call(action()),if action()=="convert"{"Confirm conversion"}else if action()=="deleteFile"{"Delete file permanently"}else{"Remove record"}}}
+        }
+    }
+}
+#[component]
+fn ContentTabs(detail: MediaDetail, mut tab: Signal<String>) -> Element {
+    let config = use_context::<RuntimeConfig>();
+    let video = detail.media.duration.is_some();
+    let mut options = vec![];
+    if video {
+        options.push(Choice::new("scenes", "Scenes"));
+    }
+    options.push(Choice::new("similar", "Similar"));
+    if config.enable_people {
+        options.push(Choice::new(
+            "people",
+            format!("People ({})", detail.persons.len()),
+        ));
+    }
+    options.extend([
+        Choice::new("tags", "Tags"),
+        Choice::new("exif", "Exif Data"),
+    ]);
+    if !config.presentation_mode {
+        options.push(Choice::new("processors", "Processors"));
+    }
+    let active = if options.iter().any(|c| c.value == tab()) {
+        tab()
+    } else {
+        options[0].value.clone()
+    };
+    rsx! {section{class:"detail-tabs",Tabs{id:"media-tabs",label:"Media content tabs",selected:active.clone(),options,onchange:move |v|tab.set(v)}div{role:"tabpanel",id:"media-tabs-panel-{active}",aria_labelledby:"media-tabs-tab-{active}",match active.as_str(){"scenes"=>rsx!{scenes::SceneManager{duration:detail.media.duration.unwrap_or_default(),persons:detail.persons}},"people"=>rsx!{people::DetectedPeople{detail}},"tags"=>rsx!{tabs::MediaTags{tags:detail.media.tags}},"exif"=>rsx!{tabs::MediaExif{}},"processors"=>rsx!{tabs::MediaProcessors{}},_=>rsx!{tabs::RelatedContent{}}}}}}
+}
+fn editing_focus() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.active_element())
+            .is_some_and(|e| {
+                e.closest("input,textarea,select,video,[role=tablist],.image-lightbox,[contenteditable=true]")
+                    .ok()
+                    .flatten()
+                    .is_some()
+            })
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        false
+    }
+}
+fn session_seen(key: &str) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window()
+            .and_then(|w| w.session_storage().ok().flatten())
+            .and_then(|s| s.get_item(key).ok().flatten())
+            .is_some()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = key;
+        false
+    }
+}
+fn session_mark(key: &str) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(s) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) {
+        let _ = s.set_item(key, "true");
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = key;
+}

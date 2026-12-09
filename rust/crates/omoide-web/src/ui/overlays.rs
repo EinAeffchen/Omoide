@@ -13,6 +13,8 @@ pub fn Dialog(
     #[props(default)] busy: bool,
     #[props(default)] drawer: bool,
     #[props(default)] right: bool,
+    #[props(default)] class: String,
+    #[props(default)] onkeydown: EventHandler<KeyboardEvent>,
 ) -> Element {
     let id = use_ui_id("dialog");
     let mut mounted = use_signal(|| None::<Rc<MountedData>>);
@@ -26,13 +28,21 @@ pub fn Dialog(
             sync_dialog(data, false);
         }
     });
-    rsx! { dialog { class: if drawer && right { "ui-dialog ui-drawer ui-drawer-right" } else if drawer { "ui-dialog ui-drawer" } else { "ui-dialog" },
+    let base_class = if drawer && right {
+        "ui-dialog ui-drawer ui-drawer-right"
+    } else if drawer {
+        "ui-dialog ui-drawer"
+    } else {
+        "ui-dialog"
+    };
+    rsx! { dialog { class: "{base_class} {class}",
         aria_labelledby: "{id}-title", aria_busy: busy.to_string(),
         onmounted: move |event| mounted.set(Some(event.data())),
         oncancel: move |event| { event.prevent_default(); if !busy { onclose.call(()); } },
         onkeydown: move |event: KeyboardEvent| {
             if event.key() == Key::Tab && let Some(data) = mounted()
                 && trap_dialog_tab(&data, event.modifiers().shift()) { event.prevent_default(); }
+            onkeydown.call(event);
         },
         onclick: move |_| { if !busy { onclose.call(()); } },
         div { class: "ui-dialog-inner", onclick: move |event| event.stop_propagation(),

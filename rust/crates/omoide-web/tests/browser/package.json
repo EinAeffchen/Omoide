@@ -2,6 +2,6 @@
   "name": "omoide-web-browser-checks",
   "private": true,
   "type": "module",
-  "scripts": { "test": "node smoke.mjs", "test:interop": "node interop.mjs", "test:tasks": "node tasks.mjs", "test:library": "node library.mjs" },
+  "scripts": { "test": "node smoke.mjs", "test:interop": "node interop.mjs", "test:tasks": "node tasks.mjs", "test:library": "node library.mjs", "test:detail": "node detail.mjs" },
   "devDependencies": { "playwright": "1.62.1" }
 }

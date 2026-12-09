@@ -293,7 +293,7 @@ fn Search(params: RouteQuery) -> Element {
 }
 #[component]
 fn MediaDetail(id: String, params: RouteQuery) -> Element {
-    rsx! { PageStub { title: "Media" } }
+    rsx! { crate::detail::MediaDetailPage { id, params } }
 }
 #[component]
 fn PersonDetail(id: String) -> Element {
