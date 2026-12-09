@@ -370,3 +370,17 @@ move acknowledgement/status, tags, bulk deletion and mobile/read-only flags.
 Export launch uses the real API with the contract worker-skip header; terminal
 status is a fixture, not a filesystem copy test. Native picker/OS integration
 remains P6-3. Reports: `out/web-smoke/p5-8/browser`.
+
+
+For `npm run test:organize`, initialize a new **p5-9** profile with empty media_dirs,
+disabled processors/auto-scan and `--contract`. Seed its empty DB with
+`.venv/Scripts/python.exe rust/crates/omoide-web/tests/browser/organize-fixture.py seed`.
+The fixture needs ffmpeg/sqlite-vec and refuses nonempty media. Serve it on 8136
+with `OMOIDE_GENERAL__WRITE_LOCATION_TO_FILES=false`, and a second server on 8137
+using the same disposable profile with that override set to true. The latter
+supplies real write-refusal metadata; only the first server accepts DB-only writes.
+The runner verifies these settings before mutations. Thirteen Chrome groups cover
+albums, selection, events, task refresh, places, tags, highlights, focused maps,
+lookup, coordinate save/retry, blocked writes and mobile/feature flags. Public
+tiles and Nominatim responses are fixtures; Rust API successes are unmocked.
+Reports: `out/web-smoke/p5-9/browser`. `OMOIDE_WEB_BLOCKED_URL` overrides port 8137.

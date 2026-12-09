@@ -41,6 +41,7 @@ pub struct MapOptions {
     pub editable: bool,
     /// Change to explicitly fit the current locations, without resetting on updates.
     pub fit_revision: u32,
+    pub fit_bounds: Option<Viewport>,
 }
 impl Default for MapOptions {
     fn default() -> Self {
@@ -55,6 +56,7 @@ impl Default for MapOptions {
             selection: None,
             editable: false,
             fit_revision: 0,
+            fit_bounds: None,
         }
     }
 }

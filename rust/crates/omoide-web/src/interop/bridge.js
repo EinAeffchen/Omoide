@@ -143,6 +143,10 @@ function updateMap(handle, data) {
   if (coordinate(options.center) && (previous.center.latitude !== options.center.latitude || previous.center.longitude !== options.center.longitude || previous.zoom !== options.zoom)) {
     map.setView([options.center.latitude,options.center.longitude], options.zoom, { animate:false });
   }
+  if (options.fit_bounds && JSON.stringify(options.fit_bounds) !== JSON.stringify(previous.fit_bounds)) {
+    const b=options.fit_bounds;
+    map.fitBounds([[b.south,b.west],[b.north,b.east]],{padding:[50,50],maxZoom:18,animate:false});
+  }
   if (handle.selection) { map.removeLayer(handle.selection); handle.selection = null; }
   if (coordinate(options.selection)) {
     const icon = L.divIcon({ className: "omoide-map-selection", html: "<span aria-hidden=\"true\">◆</span>", iconSize:[40,40],iconAnchor:[20,20] });

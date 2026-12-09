@@ -117,9 +117,19 @@ fn Navigation() -> Element {
         (
             "Map",
             vec![
-                ("Map View", Route::Map {}),
+                (
+                    "Map View",
+                    Route::Map {
+                        params: Default::default(),
+                    },
+                ),
                 ("Places", Route::Places {}),
-                ("Add Locations", Route::MapEditor {}),
+                (
+                    "Add Locations",
+                    Route::MapEditor {
+                        params: Default::default(),
+                    },
+                ),
             ],
         ),
         (

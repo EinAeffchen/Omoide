@@ -85,8 +85,8 @@ pub enum PathRoute {
     #[route("/person/:id")] PersonDetail { id: String },
     #[route("/tags")] Tags {},
     #[route("/tag/:id")] TagDetail { id: String },
-    #[route("/map")] Map {},
-    #[route("/geotagger")] MapEditor {},
+    #[route("/map?:..params")] Map { params: RouteQuery },
+    #[route("/geotagger?:..params")] MapEditor { params: RouteQuery },
     #[route("/orphanfaces")] OrphanFaces {},
     #[route("/highlights")] Highlights {},
     #[route("/statistics")] Statistics {},
@@ -122,8 +122,8 @@ routes! {
     "/person/:id" => PersonDetail { id: String },
     "/tags" => Tags {},
     "/tag/:id" => TagDetail { id: String },
-    "/map" => Map {},
-    "/geotagger" => MapEditor {},
+    "/map?:..params" => Map { params: RouteQuery },
+    "/geotagger?:..params" => MapEditor { params: RouteQuery },
     "/orphanfaces" => OrphanFaces {},
     "/highlights" => Highlights {},
     "/statistics" => Statistics {},
@@ -160,7 +160,9 @@ impl std::str::FromStr for Route {
             | Self::Favorites { params }
             | Self::Search { params }
             | Self::MediaDetail { params, .. }
-            | Self::PlaceMedia { params } => {
+            | Self::PlaceMedia { params }
+            | Self::Map { params }
+            | Self::MapEditor { params } => {
                 *params = RouteQuery::from(query);
             }
             _ => {}
@@ -186,7 +188,7 @@ impl Route {
     pub fn requires_write(&self) -> bool {
         matches!(
             self,
-            Self::MapEditor {}
+            Self::MapEditor { .. }
                 | Self::OrphanFaces {}
                 | Self::Blurry {}
                 | Self::Duplicates {}
@@ -214,8 +216,8 @@ impl Route {
             Self::Albums {} | Self::AlbumDetail { .. } => Some("/albums"),
             Self::Events {} | Self::EventDetail { .. } => Some("/events"),
             Self::Places {} | Self::PlaceMedia { .. } => Some("/places"),
-            Self::Map {} => Some("/map"),
-            Self::MapEditor {} => Some("/geotagger"),
+            Self::Map { .. } => Some("/map"),
+            Self::MapEditor { .. } => Some("/geotagger"),
             Self::OrphanFaces {} => Some("/orphanfaces"),
             Self::NoPersons {} => Some("/nopersons"),
             Self::Highlights {} => Some("/highlights"),
@@ -270,18 +272,39 @@ fn Favorites(params: RouteQuery) -> Element {
 fn People() -> Element {
     rsx! {crate::people::PeoplePage{}}
 }
-page!(Tags, "Tags");
-page!(Map, "Map");
-page!(MapEditor, "Add locations");
+#[component]
+fn Tags() -> Element {
+    rsx! {crate::organize::TagsPage{}}
+}
+#[component]
+fn Map(params: RouteQuery) -> Element {
+    rsx! {crate::organize::MapPage{params}}
+}
+#[component]
+fn MapEditor(params: RouteQuery) -> Element {
+    rsx! {crate::organize::MapEditorPage{params}}
+}
 #[component]
 fn OrphanFaces() -> Element {
     rsx! {crate::people::OrphanFacesPage{}}
 }
-page!(Highlights, "Highlights");
+#[component]
+fn Highlights() -> Element {
+    rsx! {crate::organize::HighlightsPage{}}
+}
 page!(Statistics, "Statistics");
-page!(Albums, "Albums");
-page!(Events, "Events");
-page!(Places, "Places");
+#[component]
+fn Albums() -> Element {
+    rsx! {crate::organize::AlbumsPage{}}
+}
+#[component]
+fn Events() -> Element {
+    rsx! {crate::organize::EventsPage{}}
+}
+#[component]
+fn Places() -> Element {
+    rsx! {crate::organize::PlacesPage{}}
+}
 page!(Blurry, "Blurry media");
 page!(Duplicates, "Duplicates");
 page!(Configuration, "Configuration");
@@ -307,19 +330,19 @@ fn PersonDetail(id: String) -> Element {
 }
 #[component]
 fn TagDetail(id: String) -> Element {
-    rsx! { PageStub { title: "Tag" } }
+    rsx! {crate::organize::TagPage{id}}
 }
 #[component]
 fn AlbumDetail(id: String) -> Element {
-    rsx! { PageStub { title: "Album" } }
+    rsx! {crate::organize::AlbumPage{id}}
 }
 #[component]
 fn EventDetail(id: String) -> Element {
-    rsx! { PageStub { title: "Event" } }
+    rsx! {crate::organize::EventPage{id}}
 }
 #[component]
 fn PlaceMedia(params: RouteQuery) -> Element {
-    rsx! { PageStub { title: "Place media" } }
+    rsx! {crate::organize::PlacePage{params}}
 }
 #[component]
 fn NotFound(segments: Vec<String>) -> Element {

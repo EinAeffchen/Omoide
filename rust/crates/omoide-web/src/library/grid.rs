@@ -155,7 +155,7 @@ pub fn CursorMediaGrid(spec: LibraryQuery, #[props(default)] refresh_token: u64)
 
 /// Only the fields rendered by a card. Person appearances deliberately omit
 /// library timestamps, view counts and favorites in their API contract.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CardMedia {
     pub id: i64,
     pub filename: String,
@@ -164,6 +164,7 @@ pub struct CardMedia {
     pub duration: Option<f64>,
     pub width: Option<i64>,
     pub height: Option<i64>,
+    #[serde(default)]
     pub is_favorite: bool,
 }
 impl From<MediaPreview> for CardMedia {

@@ -7,6 +7,7 @@ pub mod data;
 pub mod detail;
 pub mod interop;
 pub mod library;
+pub mod organize;
 pub mod people;
 pub mod routes;
 pub mod search;
@@ -33,6 +34,7 @@ pub fn App() -> Element {
         document::Stylesheet { href: asset!("/assets/detail.css") }
         document::Stylesheet { href: asset!("/assets/search.css") }
         document::Stylesheet { href: asset!("/assets/people.css") }
+        document::Stylesheet { href: asset!("/assets/organize.css") }
         match boot() {
             None => rsx! { main { class: "boot", role: "status", "Connecting to Omoide…" } },
             Some(Err(error)) => rsx! {

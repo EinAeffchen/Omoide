@@ -122,6 +122,22 @@ pub fn use_paged<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static>(
         refresh,
     }
 }
+/// Scope-owned, abortable reads for lists without cursors and detail metadata.
+pub fn use_read<T: Clone + DeserializeOwned + 'static>(
+    path: String,
+    query: Query,
+    revision: u64,
+) -> Resource<Result<T, crate::api::ApiError>> {
+    let api = use_context::<ApiClient>();
+    use_resource(use_reactive(
+        (&path, &query, &revision),
+        move |(path, query, revision)| async move {
+            let _ = revision;
+            let abort = RequestAbort::new();
+            api.get(&path, query, abort.signal()).await
+        },
+    ))
+}
 fn row_key<T: Serialize>(item: &T) -> String {
     let v = serde_json::to_value(item).unwrap_or_default();
     v.get("id")
@@ -137,22 +153,35 @@ pub fn PagedMedia(
     #[props(default)] query: Query,
     #[props(default)] revision: u64,
     #[props(default)] person_id: Option<i64>,
+    #[props(default)] filterable: bool,
 ) -> Element {
     use crate::{
         api::Method,
         library::MediaCard,
         ui::{Button, ButtonVariant, InfiniteList},
     };
-    let pager = use_paged::<omoide_types::PersonMedia>(path.clone(), query, revision);
+    let pager = use_paged::<crate::library::CardMedia>(path.clone(), query, revision);
     let state = (pager.state)();
-    let ids = state.items.iter().map(|m| m.id).collect::<Vec<_>>();
+    let mut filter = use_signal(|| "all".to_owned());
+    let visible = state
+        .items
+        .iter()
+        .filter(|m| match filter().as_str() {
+            "image" => m.duration.is_none(),
+            "video" => m.duration.is_some(),
+            _ => true,
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let ids = visible.iter().map(|m| m.id).collect::<Vec<_>>();
     let config = use_context::<crate::config::RuntimeConfig>();
     let mut remove = use_signal(|| None::<i64>);
-    rsx! {if state.items.is_empty() && state.initialized && state.error.is_none(){p{"No media found."}}
-        Button{variant:ButtonVariant::Quiet,disabled:state.loading,onclick:move |_|pager.reload(),"Refresh media"}
-        InfiniteList{item_count:state.items.len(),has_more:pager.has_more(),loading:state.loading,error:state.error,cursor_key:pager.cursor_key(),onloadmore:move |_|pager.more(),
-            div{class:"media-grid",aria_label:"Media gallery",for media in state.items{div{key:"{media.id}",MediaCard{media:media.clone(),navigation_ids:ids.clone(),list_key:path.clone()}if person_id.is_some() && !config.presentation_mode{Button{variant:ButtonVariant::Quiet,onclick:move |_|remove.set(Some(media.id)),"Unmatch from person"}}}}}
+    rsx! {if filterable{crate::ui::Select{id:"collection-media-filter",label:"Media type",value:filter(),options:vec![crate::ui::Choice::new("all","All media"),crate::ui::Choice::new("image","Images"),crate::ui::Choice::new("video","Videos")],onchange:move |v|filter.set(v)}}
+    if visible.is_empty() && state.initialized && state.error.is_none(){p{"No media found."}}
+            Button{variant:ButtonVariant::Quiet,disabled:state.loading,onclick:move |_|pager.reload(),"Refresh media"}
+            InfiniteList{item_count:state.items.len(),has_more:pager.has_more(),loading:state.loading,error:state.error,cursor_key:pager.cursor_key(),onloadmore:move |_|pager.more(),
+                div{class:"media-grid",aria_label:"Media gallery",for media in visible{div{key:"{media.id}",MediaCard{media:media.clone(),navigation_ids:ids.clone(),list_key:path.clone()}if person_id.is_some() && !config.presentation_mode{Button{variant:ButtonVariant::Quiet,onclick:move |_|remove.set(Some(media.id)),"Unmatch from person"}}}}}
+            }
+            crate::actions::ActionDialog{open:remove().is_some(),title:"Unmatch media from person?",path:format!("/api/person/{}/media/{}/detach",person_id.unwrap_or_default(),remove().unwrap_or_default()),method:Method::Post,body:None,onclose:move |_|remove.set(None),ondone:move |_|pager.reload(),p{"Remove this media appearance from the person? The media file is kept."}}
         }
-        crate::actions::ActionDialog{open:remove().is_some(),title:"Unmatch media from person?",path:format!("/api/person/{}/media/{}/detach",person_id.unwrap_or_default(),remove().unwrap_or_default()),method:Method::Post,body:None,onclose:move |_|remove.set(None),ondone:move |_|pager.reload(),p{"Remove this media appearance from the person? The media file is kept."}}
-    }
 }
