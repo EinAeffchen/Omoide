@@ -21,7 +21,7 @@ use crate::files;
 use crate::presentation;
 use crate::routes::media::{core, desktop, folders, geotagging, listing, playback, scenes};
 use crate::routes::person::{appearances, merging, relationships, timeline};
-use crate::routes::{faces, person, processors, search};
+use crate::routes::{faces, person, processors, search, tags};
 use crate::state::AppState;
 
 /// Puts the presentation guard on a route's handlers. It is a
@@ -199,6 +199,20 @@ fn guarded_api(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         .route(
             "/api/faces/create_person",
             r(post(faces::create_person_from_faces)),
+        )
+        // api/tags.py
+        .route("/api/tags/", r(get(tags::list_tags).post(tags::create_tag)))
+        .route(
+            "/api/tags/{tag_id}",
+            r(get(tags::get_tag).delete(tags::remove_tag)),
+        )
+        .route(
+            "/api/tags/media/{media_id}/{tag_id}",
+            r(post(tags::add_tag_to_media).delete(tags::remove_tag_from_media)),
+        )
+        .route(
+            "/api/tags/person/{person_id}/{tag_id}",
+            r(post(tags::add_tag_to_person).delete(tags::remove_tag_from_person)),
         )
 }
 
