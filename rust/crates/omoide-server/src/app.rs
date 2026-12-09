@@ -21,7 +21,7 @@ use crate::files;
 use crate::presentation;
 use crate::routes::media::{core, desktop, folders, geotagging, listing, playback, scenes};
 use crate::routes::person::{appearances, merging, relationships, timeline};
-use crate::routes::{faces, person, processors, search, tags};
+use crate::routes::{faces, person, processors, search, tags, tasks};
 use crate::state::AppState;
 
 /// Puts the presentation guard on a route's handlers. It is a
@@ -213,7 +213,64 @@ fn guarded_api(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         .route(
             "/api/tags/person/{person_id}/{tag_id}",
             r(post(tags::add_tag_to_person).delete(tags::remove_tag_from_person)),
+        ) // api/tasks.py
+        .route(
+            "/api/tasks/process_media",
+            r(post(tasks::start_media_processing)),
         )
+        .route(
+            "/api/tasks/cluster_persons",
+            r(post(tasks::start_person_clustering)),
+        )
+        .route("/api/tasks/scan", r(post(tasks::start_scan)))
+        .route(
+            "/api/tasks/find_duplicates",
+            r(post(tasks::start_duplicate_detection)),
+        )
+        .route(
+            "/api/tasks/clean_missing_files",
+            r(post(tasks::start_missing_files_cleanup)),
+        )
+        .route(
+            "/api/tasks/compute_blur_scores",
+            r(post(tasks::start_blur_scoring)),
+        )
+        .route(
+            "/api/tasks/build_events",
+            r(post(tasks::start_build_events)),
+        )
+        .route(
+            "/api/tasks/geocode_places",
+            r(post(tasks::start_geocode_places)),
+        )
+        .route(
+            "/api/tasks/run_processor/{processor_name}",
+            r(post(tasks::start_single_processor)),
+        )
+        .route(
+            "/api/tasks/run_processors_for_media",
+            r(post(tasks::start_processors_for_media)),
+        )
+        .route(
+            "/api/tasks/convert_videos",
+            r(post(tasks::start_convert_videos)),
+        )
+        .route(
+            "/api/tasks/backfill_face_timestamps",
+            r(post(tasks::start_backfill_face_timestamps)),
+        )
+        .route(
+            "/api/tasks/backfill_face_quality",
+            r(post(tasks::start_backfill_face_quality)),
+        )
+        .route("/api/tasks/{task_id}/cancel", r(post(tasks::cancel_task)))
+        .route("/api/tasks/active", r(get(tasks::list_active_tasks)))
+        .route("/api/tasks/completed", r(get(tasks::list_completed_tasks)))
+        .route(
+            "/api/tasks/{task_id}/failures",
+            r(get(tasks::get_task_failures_endpoint)),
+        )
+        .route("/api/tasks/{task_id}", r(get(tasks::get_task)))
 }
 
 /// Non-GET routes that only read (`@allow_in_presentation_mode`).

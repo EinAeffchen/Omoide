@@ -16,6 +16,7 @@ pub mod person;
 pub mod processors;
 pub mod search;
 pub mod tags;
+pub mod tasks;
 
 /// Runs `f` with a task session on a blocking thread (the task crates'
 /// synchronous code: deletes, sidecars, ffmpeg).

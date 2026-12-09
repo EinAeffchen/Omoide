@@ -1,0 +1,327 @@
+//! `app/api/tasks.py`: launching the background tasks, cancelling them,
+//! and their status, progress and failures.
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{Path as UrlPath, RawQuery, State};
+use axum::http::{HeaderMap, StatusCode};
+use omoide_config::VideoConversionMode;
+use omoide_db::repo::tasks::{self as task_repo, TaskRow, status};
+use omoide_db::repo::utc_now;
+use omoide_tasks::backfill::{run_backfill_face_quality, run_backfill_face_timestamps};
+use omoide_tasks::blur_scores::compute_blur_scores;
+use omoide_tasks::conversion::run_convert_unplayable_videos;
+use omoide_tasks::duplicates::run_duplicate_detection;
+use omoide_tasks::maintenance::clean_missing_files;
+use omoide_tasks::media_processing::{
+    run_media_processing, run_processors_for_media, run_single_processor,
+};
+use omoide_tasks::organize::{run_build_events, run_geocode_places};
+use omoide_tasks::person_clustering::run_person_clustering;
+use omoide_tasks::scan::run_scan;
+use omoide_tasks::state::{get_failure_count, get_task_failures, get_task_progress};
+use serde_json::{Map, Value, json};
+
+use crate::body::Body;
+use crate::error::{ApiError, ApiResult};
+use crate::launch::{Job, create_and_run_task};
+use crate::models::ProcessingTask;
+use crate::params::{Checks, QueryMap};
+use crate::state::AppState;
+
+type Launch = ApiResult<Json<ProcessingTask>>;
+
+async fn launch(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    task_type: &'static str,
+    job: Job,
+) -> Launch {
+    create_and_run_task(state, headers, task_type, job)
+        .await
+        .map(Json)
+}
+
+/// `POST /api/tasks/process_media`.
+pub async fn start_media_processing(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Launch {
+    tracing::info!("Starting processing!");
+    let registry = state.registry.clone();
+    let job: Job = Box::new(move |s, ctx, id| {
+        run_media_processing(s, ctx, &registry, id);
+        Ok(())
+    });
+    launch(&state, &headers, "process_media", job).await
+}
+
+/// `POST /api/tasks/cluster_persons`.
+pub async fn start_person_clustering(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Launch {
+    let job: Job = Box::new(run_person_clustering);
+    launch(&state, &headers, "cluster_persons", job).await
+}
+
+/// `POST /api/tasks/scan`: the scan alone (the scheduler runs the chain).
+pub async fn start_scan(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Launch {
+    if state.settings().general.media_dirs.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "No media directories configured.",
+        ));
+    }
+    let job: Job = Box::new(run_scan);
+    launch(&state, &headers, "scan", job).await
+}
+
+/// `POST /api/tasks/find_duplicates?threshold=2`.
+pub async fn start_duplicate_detection(
+    State(state): State<Arc<AppState>>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Launch {
+    let q = QueryMap::parse(query.as_deref());
+    let mut checks = Checks::new();
+    let threshold = checks.query_int(&q, "threshold").unwrap_or(2);
+    checks.finish()?;
+    let job: Job = Box::new(move |s, ctx, id| run_duplicate_detection(s, ctx, id, threshold));
+    launch(&state, &headers, "find_duplicates", job).await
+}
+
+/// `POST /api/tasks/clean_missing_files`.
+pub async fn start_missing_files_cleanup(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Launch {
+    let job: Job = Box::new(|s, ctx, id| clean_missing_files(s, ctx, id).map(|_| ()));
+    launch(&state, &headers, "clean_missing_files", job).await
+}
+
+/// `POST /api/tasks/compute_blur_scores`.
+pub async fn start_blur_scoring(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Launch {
+    let job: Job = Box::new(compute_blur_scores);
+    launch(&state, &headers, "compute_blur_scores", job).await
+}
+
+/// `POST /api/tasks/build_events`.
+pub async fn start_build_events(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Launch {
+    let job: Job = Box::new(run_build_events);
+    launch(&state, &headers, "build_events", job).await
+}
+
+/// `POST /api/tasks/geocode_places`.
+pub async fn start_geocode_places(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Launch {
+    let job: Job = Box::new(|s, _, id| run_geocode_places(s, id));
+    launch(&state, &headers, "geocode_places", job).await
+}
+
+/// `POST /api/tasks/run_processor/{processor_name}?force=false`.
+pub async fn start_single_processor(
+    State(state): State<Arc<AppState>>,
+    UrlPath(processor_name): UrlPath<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Launch {
+    let q = QueryMap::parse(query.as_deref());
+    let mut checks = Checks::new();
+    let force = checks.query_bool(&q, "force").unwrap_or(false);
+    checks.finish()?;
+    let registry = state.registry.clone();
+    let job: Job = Box::new(move |s, ctx, id| {
+        run_single_processor(s, ctx, &registry, id, &processor_name, force)
+    });
+    launch(&state, &headers, "run_processor", job).await
+}
+
+/// `POST /api/tasks/run_processors_for_media` (`RunProcessorsForMediaRequest`).
+pub async fn start_processors_for_media(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> Launch {
+    let mut checks = Checks::new();
+    let body = Body::parse(&headers, &bytes, &mut checks)?;
+    let media_ids = body.int_list(&mut checks, "media_ids");
+    let processor_names = body.str_list(&mut checks, "processor_names");
+    checks.finish()?;
+    let (media_ids, processor_names) = (
+        media_ids.unwrap_or_default(),
+        processor_names.unwrap_or_default(),
+    );
+    let registry = state.registry.clone();
+    let job: Job = Box::new(move |s, ctx, id| {
+        run_processors_for_media(s, ctx, &registry, id, &processor_names, &media_ids)
+    });
+    launch(&state, &headers, "run_processor_for_media", job).await
+}
+
+/// `POST /api/tasks/convert_videos`.
+pub async fn start_convert_videos(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Launch {
+    if state.settings().video.auto_convert == VideoConversionMode::Off {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Choose a video conversion mode in the settings first.",
+        ));
+    }
+    let job: Job = Box::new(|s, ctx, id| run_convert_unplayable_videos(s, ctx, id, None));
+    launch(&state, &headers, "convert_videos", job).await
+}
+
+/// `POST /api/tasks/backfill_face_timestamps`.
+pub async fn start_backfill_face_timestamps(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Launch {
+    let job: Job = Box::new(run_backfill_face_timestamps);
+    launch(&state, &headers, "backfill_face_timestamps", job).await
+}
+
+/// `POST /api/tasks/backfill_face_quality`.
+pub async fn start_backfill_face_quality(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Launch {
+    let job: Job = Box::new(run_backfill_face_quality);
+    launch(&state, &headers, "backfill_face_quality", job).await
+}
+
+fn task_not_found() -> ApiError {
+    ApiError::not_found("Task not found")
+}
+
+const TASK_COLUMNS: &str = "processingtask.id, processingtask.task_type, processingtask.status, \
+     processingtask.total, processingtask.processed, processingtask.created_at, \
+     processingtask.started_at, processingtask.finished_at";
+
+/// `POST /api/tasks/{task_id}/cancel`: a pending or running task becomes
+/// `cancelled` (the job notices it at its next check). The answer is
+/// `{}`: Python returns the row after the commit expired it (F162).
+pub async fn cancel_task(
+    State(state): State<Arc<AppState>>,
+    UrlPath(task_id): UrlPath<String>,
+) -> ApiResult<Json<Value>> {
+    let mut c = state.pool().acquire().await?;
+    let Some(current) = task_repo::status(&mut c, &task_id).await? else {
+        return Err(task_not_found());
+    };
+    if current != status::PENDING && current != status::RUNNING {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            format!("Cannot cancel task in status {current}"),
+        ));
+    }
+    sqlx::query("UPDATE processingtask SET status=?, finished_at=? WHERE processingtask.id = ?")
+        .bind(status::CANCELLED)
+        .bind(utc_now())
+        .bind(&task_id)
+        .execute(&mut *c)
+        .await?;
+    Ok(Json(json!({})))
+}
+
+/// `ProcessingTaskRead`: the row, its in-memory progress and failure
+/// count. Keys in Python's order: the row, the progress entry's keys, the
+/// failure count, then the remaining fields' defaults.
+fn task_read(row: TaskRow) -> Value {
+    const EXTRA: [&str; 6] = [
+        "current_item",
+        "current_step",
+        "failure_count",
+        "merge_total",
+        "merge_processed",
+        "merge_pending",
+    ];
+    let failure_count = get_failure_count(&row.id);
+    let progress = get_task_progress(&row.id);
+    let mut out = match serde_json::to_value(ProcessingTask::from(row)) {
+        Ok(Value::Object(m)) => m,
+        _ => Map::new(),
+    };
+    if let Some(p) = progress {
+        out.insert("current_item".into(), json!(p.current_item));
+        out.insert("current_step".into(), json!(p.current_step));
+        for (key, value) in p.extras {
+            // unknown keys are dropped by the model
+            if EXTRA.contains(&key.as_str()) && key != "failure_count" {
+                out.insert(key, value);
+            }
+        }
+    }
+    out.insert("failure_count".into(), json!(failure_count));
+    for key in EXTRA {
+        out.entry(key).or_insert(Value::Null);
+    }
+    Value::Object(out)
+}
+
+/// `GET /api/tasks/active`: pending and running tasks with progress.
+pub async fn list_active_tasks(State(state): State<Arc<AppState>>) -> ApiResult<Json<Vec<Value>>> {
+    let mut c = state.pool().acquire().await?;
+    let rows: Vec<TaskRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {TASK_COLUMNS} FROM processingtask WHERE processingtask.status IN (?, ?)"
+    )))
+    .bind(status::PENDING)
+    .bind(status::RUNNING)
+    .fetch_all(&mut *c)
+    .await?;
+    Ok(Json(rows.into_iter().map(task_read).collect()))
+}
+
+/// `GET /api/tasks/completed`: the latest completed task of each type.
+pub async fn list_completed_tasks(
+    State(state): State<Arc<AppState>>,
+) -> ApiResult<Json<Vec<ProcessingTask>>> {
+    let mut c = state.pool().acquire().await?;
+    let rows: Vec<TaskRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {TASK_COLUMNS} FROM processingtask JOIN (SELECT processingtask.id AS id, \
+         row_number() OVER (PARTITION BY processingtask.task_type ORDER BY \
+         processingtask.finished_at DESC, processingtask.id DESC) AS rank FROM processingtask \
+         WHERE processingtask.status = ?) AS anon_1 ON processingtask.id = anon_1.id \
+         WHERE anon_1.rank = ?"
+    )))
+    .bind(status::COMPLETED)
+    .bind(1)
+    .fetch_all(&mut *c)
+    .await?;
+    Ok(Json(rows.into_iter().map(ProcessingTask::from).collect()))
+}
+
+/// `GET /api/tasks/{task_id}/failures`: the captured errors (in memory,
+/// the last 500 of the 5 most recently failing tasks).
+pub async fn get_task_failures_endpoint(
+    State(state): State<Arc<AppState>>,
+    UrlPath(task_id): UrlPath<String>,
+) -> ApiResult<Json<Value>> {
+    let mut c = state.pool().acquire().await?;
+    if task_repo::status(&mut c, &task_id).await?.is_none() {
+        return Err(task_not_found());
+    }
+    let failures: Vec<Value> = get_task_failures(&task_id)
+        .into_iter()
+        .map(|f| json!({"path": f.path, "reason": f.reason}))
+        .collect();
+    Ok(Json(Value::Array(failures)))
+}
+
+/// `GET /api/tasks/{task_id}`.
+pub async fn get_task(
+    State(state): State<Arc<AppState>>,
+    UrlPath(task_id): UrlPath<String>,
+) -> ApiResult<Json<Value>> {
+    let mut c = state.pool().acquire().await?;
+    let row = task_repo::get(&mut c, &task_id)
+        .await?
+        .ok_or_else(task_not_found)?;
+    Ok(Json(task_read(row)))
+}

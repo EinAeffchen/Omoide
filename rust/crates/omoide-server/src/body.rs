@@ -282,6 +282,40 @@ impl Body {
         out
     }
 
+    /// A required `list[str]` field (each bad item reported at its index).
+    pub fn str_list(&self, checks: &mut Checks, name: &str) -> Option<Vec<String>> {
+        let v = self.field(checks, name, true).ok()??;
+        let Value::Array(items) = v else {
+            checks.push(ValidationItem::new(
+                "list_type",
+                crate::loc!["body", name],
+                "Input should be a valid list",
+                v.clone(),
+            ));
+            return None;
+        };
+        let mut out = Some(Vec::with_capacity(items.len()));
+        for (i, item) in items.iter().enumerate() {
+            match item {
+                Value::String(s) => {
+                    if let Some(list) = out.as_mut() {
+                        list.push(s.clone());
+                    }
+                }
+                other => {
+                    checks.push(ValidationItem::new(
+                        "string_type",
+                        crate::loc!["body", name, i],
+                        "Input should be a valid string",
+                        other.clone(),
+                    ));
+                    out = None;
+                }
+            }
+        }
+        out
+    }
+
     /// A required `str` field.
     pub fn str(&self, checks: &mut Checks, name: &str) -> Option<String> {
         let v = self.field(checks, name, true).ok()??;
