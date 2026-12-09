@@ -11,6 +11,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
 pub mod albums;
+pub mod config;
 pub mod events;
 pub mod faces;
 pub mod media;

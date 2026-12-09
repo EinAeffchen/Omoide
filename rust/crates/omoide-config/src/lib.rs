@@ -32,3 +32,5 @@ pub use load::{
 pub use media_dirs::MediaPathError;
 pub use overrides::{apply_env_overrides, coerce_env_value};
 pub use schema::*;
+/// The YAML crate of the bootstrap and config.yaml mappings.
+pub use serde_norway as yaml;

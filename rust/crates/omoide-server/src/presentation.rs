@@ -34,3 +34,17 @@ pub async fn guard(State(state): State<Arc<AppState>>, req: Request<Body>, next:
     }
     next.run(req).await
 }
+
+/// A router's `Depends(ensure_writable)` (`app/api/config.py`): in
+/// presentation mode every method is refused, reads included, because even
+/// the configuration exposes filesystem paths.
+pub async fn writable_guard(
+    State(state): State<Arc<AppState>>,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
+    if let Err(e) = ensure_writable(&state) {
+        return e.into_response();
+    }
+    next.run(req).await
+}

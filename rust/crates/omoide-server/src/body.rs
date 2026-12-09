@@ -172,6 +172,11 @@ impl Body {
         )
     }
 
+    /// The JSON object, when the body is one.
+    pub fn object(&self) -> Option<&Map<String, Value>> {
+        self.object.as_ref()
+    }
+
     /// Whether the body sets the field (pydantic's `exclude_unset`).
     pub fn has(&self, name: &str) -> bool {
         !self.all_missing && self.object.as_ref().is_some_and(|o| o.contains_key(name))

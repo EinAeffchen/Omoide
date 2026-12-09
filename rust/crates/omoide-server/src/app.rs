@@ -22,7 +22,9 @@ use crate::presentation;
 use crate::routes::media::{core, desktop, folders, geotagging, listing, playback, scenes};
 use crate::routes::person::{appearances, merging, relationships, timeline};
 use crate::routes::review::{broken, duplicates, missing, simple};
-use crate::routes::{albums, events, faces, person, places, processors, search, tags, tasks};
+use crate::routes::{
+    albums, config, events, faces, person, places, processors, search, tags, tasks,
+};
 use crate::state::AppState;
 
 /// Puts the presentation guard on a route's handlers. It is a
@@ -344,6 +346,46 @@ fn guarded_api(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         .route("/api/broken", r(get(broken::list_broken_media)))
         .route("/api/broken/resolve", r(post(broken::resolve_broken)))
         .route("/api/broken/retry", r(post(broken::retry_broken)))
+        .merge(config_api(state))
+}
+
+/// `app/api/config.py`: the router's `Depends(ensure_writable)` closes
+/// every method in presentation mode.
+fn config_api(state: &Arc<AppState>) -> Router<Arc<AppState>> {
+    let w = |route: MethodRouter<Arc<AppState>>| {
+        route.route_layer(from_fn_with_state(
+            state.clone(),
+            presentation::writable_guard,
+        ))
+    };
+    Router::new()
+        .route(
+            "/api/config/reload",
+            w(post(config::reload_settings_endpoint)),
+        )
+        .route(
+            "/api/config/",
+            w(get(config::get_settings).post(config::save_settings_endpoint)),
+        )
+        .route(
+            "/api/config/ram-model",
+            w(get(config::get_ram_model_status)),
+        )
+        .route("/api/config/profiles", w(get(config::list_profiles)))
+        .route("/api/config/profile-health", w(get(config::profile_health)))
+        .route(
+            "/api/config/profiles/switch",
+            w(post(config::switch_profile)),
+        )
+        .route(
+            "/api/config/profiles/create",
+            w(post(config::create_profile)),
+        )
+        .route(
+            "/api/config/profiles/remove",
+            w(post(config::remove_profile)),
+        )
+        .route("/api/config/profiles/add", w(post(config::add_profile)))
 }
 
 /// Non-GET routes that only read (`@allow_in_presentation_mode`).

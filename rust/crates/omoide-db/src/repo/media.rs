@@ -153,6 +153,22 @@ pub async fn fetch_present_by_ids(
     q.fetch_all(c).await
 }
 
+/// The next `limit` present media with embeddings after `after_id`, by id
+/// (`app/tasks/auto_tagging.py`'s batches).
+pub async fn fetch_embedded_after(
+    c: &mut SqliteConnection,
+    after_id: i64,
+    limit: i64,
+) -> sqlx::Result<Vec<MediaRow>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM media WHERE media.id > ? AND media.missing_since IS NULL          AND media.embeddings_created = 1 ORDER BY media.id LIMIT ?"
+    )))
+    .bind(after_id)
+    .bind(limit)
+    .fetch_all(c)
+    .await
+}
+
 /// Paths the caller deletes after [`delete_record`] committed.
 #[derive(Debug, Default)]
 pub struct DeletedFiles {

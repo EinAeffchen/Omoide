@@ -311,6 +311,85 @@ impl AutoTagger {
         Ok(())
     }
 
+    /// `TagDetector(tags, session)`: tag text vectors, presets, learned
+    /// thresholds when `tagging.learn_from_feedback`, RAM++ for the hybrid
+    /// backend.
+    fn build_detector(
+        &mut self,
+        ctx: &Context,
+        s: &mut Session,
+        tags: &[String],
+    ) -> Result<TagDetector, ProcessorError> {
+        let st = Arc::clone(&ctx.settings);
+        let clip = self.encoder(ctx)?;
+        let models_dir = ctx.models_dir();
+        let mut detector = TagDetector::new(
+            tags,
+            &st.tagging,
+            st.ai.clip_model.model_name(),
+            &*clip,
+            || {
+                let path =
+                    resolve_ram_model_path(st.tagging.ram_model_path.as_deref(), &models_dir)?;
+                RamTagger::new(&path, st.processors.prefer_gpu)
+            },
+        )?;
+        if st.tagging.learn_from_feedback {
+            let recipe = detector.recipe.clone();
+            let rows =
+                s.run(move |c| Box::pin(async move { repo::clip_feedback(c, &recipe).await }))?;
+            let mut feedback = Vec::with_capacity(rows.len());
+            for (tag, accepted, blob, dimension) in rows {
+                feedback.push(ClipFeedback {
+                    tag,
+                    accepted,
+                    vectors: vectors_from_blob(&blob, dimension)?,
+                });
+            }
+            detector.learn_thresholds(&feedback);
+            if let Some(signature) = detector.ram.as_ref().map(|r| r.signature.clone()) {
+                let rows = s.run(move |c| {
+                    Box::pin(async move { repo::ram_feedback(c, &signature).await })
+                })?;
+                let feedback: Vec<RamFeedback> = rows
+                    .into_iter()
+                    .map(|(tag, accepted, scores)| RamFeedback {
+                        tag,
+                        accepted,
+                        scores: scores
+                            .as_deref()
+                            .and_then(|t| serde_json::from_str::<HashMap<String, f64>>(t).ok()),
+                    })
+                    .collect();
+                detector.learn_ram_thresholds(&feedback, &st.tagging);
+            }
+        }
+        Ok(detector)
+    }
+
+    /// A tagger for `tags` only (`app/tasks/auto_tagging.py`'s detector).
+    pub fn with_tags(
+        ctx: &Context,
+        s: &mut Session,
+        tags: &[String],
+    ) -> Result<AutoTagger, ProcessorError> {
+        let mut tagger = AutoTagger::default();
+        tagger.detector = Some(tagger.build_detector(ctx, s, tags)?);
+        tagger.active = true;
+        Ok(tagger)
+    }
+
+    /// `detector.predict(media, session)`: features from the cache, the
+    /// stored embeddings or the file itself.
+    pub fn predict_media(
+        &mut self,
+        ctx: &Context,
+        media: &MediaRow,
+        s: &mut Session,
+    ) -> Result<IndexMap<String, TagPrediction>, ProcessorError> {
+        self.predict(ctx, media, s, &Scenes::Empty)
+    }
+
     /// `TagDetector.predict`.
     fn predict(
         &mut self,
@@ -435,50 +514,7 @@ impl MediaProcessor for AutoTagger {
             self.active = false;
             return Ok(());
         }
-        let clip = self.encoder(ctx)?;
-        let models_dir = ctx.models_dir();
-        let mut detector = TagDetector::new(
-            &tags,
-            &st.tagging,
-            st.ai.clip_model.model_name(),
-            &*clip,
-            || {
-                let path =
-                    resolve_ram_model_path(st.tagging.ram_model_path.as_deref(), &models_dir)?;
-                RamTagger::new(&path, st.processors.prefer_gpu)
-            },
-        )?;
-        if st.tagging.learn_from_feedback {
-            let recipe = detector.recipe.clone();
-            let rows =
-                s.run(move |c| Box::pin(async move { repo::clip_feedback(c, &recipe).await }))?;
-            let mut feedback = Vec::with_capacity(rows.len());
-            for (tag, accepted, blob, dimension) in rows {
-                feedback.push(ClipFeedback {
-                    tag,
-                    accepted,
-                    vectors: vectors_from_blob(&blob, dimension)?,
-                });
-            }
-            detector.learn_thresholds(&feedback);
-            if let Some(signature) = detector.ram.as_ref().map(|r| r.signature.clone()) {
-                let rows = s.run(move |c| {
-                    Box::pin(async move { repo::ram_feedback(c, &signature).await })
-                })?;
-                let feedback: Vec<RamFeedback> = rows
-                    .into_iter()
-                    .map(|(tag, accepted, scores)| RamFeedback {
-                        tag,
-                        accepted,
-                        scores: scores
-                            .as_deref()
-                            .and_then(|t| serde_json::from_str::<HashMap<String, f64>>(t).ok()),
-                    })
-                    .collect();
-                detector.learn_ram_thresholds(&feedback, &st.tagging);
-            }
-        }
-        self.detector = Some(detector);
+        self.detector = Some(self.build_detector(ctx, s, &tags)?);
         Ok(())
     }
 

@@ -4,6 +4,7 @@ pub mod backfill;
 pub mod blur_scores;
 pub mod concurrency;
 pub mod conversion;
+pub mod custom_tagging;
 pub mod duplicates;
 pub mod export;
 pub mod maintenance;

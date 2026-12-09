@@ -62,10 +62,19 @@ struct Options {
 
 fn repo_root() -> PathBuf {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    std::path::absolute(manifest.join("../../.."))
+    let root: PathBuf = std::path::absolute(manifest.join("../../.."))
         .unwrap_or_else(|_| manifest.join("../../.."))
         .components()
-        .collect()
+        .collect();
+    // Cargo reports the drive letter as the invoking shell spelled it;
+    // Python's `Path(__file__).resolve()` (the recordings) upper-cases it.
+    let text = root.to_string_lossy();
+    match text.split_once(':') {
+        Some((drive, rest)) if drive.len() == 1 => {
+            PathBuf::from(format!("{}:{rest}", drive.to_uppercase()))
+        }
+        _ => root,
+    }
 }
 
 fn parse_args() -> Result<Options, String> {
