@@ -7,6 +7,7 @@ mod results;
 use crate::api::search::{SearchCategory, SearchItem};
 use dioxus::prelude::*;
 pub use header::HeaderSearch;
+pub use model::scene_timestamp as scene_time;
 use model::{SearchSpec, SearchState};
 use omoide_types::MediaPreview;
 pub use results::SearchResultsPage;

@@ -153,9 +153,51 @@ pub fn CursorMediaGrid(spec: LibraryQuery, #[props(default)] refresh_token: u64)
     }
 }
 
+/// Only the fields rendered by a card. Person appearances deliberately omit
+/// library timestamps, view counts and favorites in their API contract.
+#[derive(Clone, PartialEq)]
+pub struct CardMedia {
+    pub id: i64,
+    pub filename: String,
+    pub path: String,
+    pub thumbnail_path: Option<String>,
+    pub duration: Option<f64>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub is_favorite: bool,
+}
+impl From<MediaPreview> for CardMedia {
+    fn from(m: MediaPreview) -> Self {
+        Self {
+            id: m.id,
+            filename: m.filename,
+            path: m.path,
+            thumbnail_path: m.thumbnail_path,
+            duration: m.duration,
+            width: m.width,
+            height: m.height,
+            is_favorite: m.is_favorite,
+        }
+    }
+}
+impl From<omoide_types::PersonMedia> for CardMedia {
+    fn from(m: omoide_types::PersonMedia) -> Self {
+        Self {
+            id: m.id,
+            filename: m.filename,
+            path: m.path,
+            thumbnail_path: m.thumbnail_path,
+            duration: m.duration,
+            width: m.width,
+            height: m.height,
+            is_favorite: false,
+        }
+    }
+}
+
 #[component]
 pub fn MediaCard(
-    media: MediaPreview,
+    #[props(into)] media: CardMedia,
     #[props(default)] list_key: String,
     #[props(default)] navigation_ids: Vec<i64>,
 ) -> Element {
@@ -203,7 +245,13 @@ pub fn MediaCard(
     let src = if gif && config.meme_mode {
         url.clone()
     } else {
-        thumb(&media)
+        crate::interop::thumbnail_url(
+            media
+                .thumbnail_path
+                .as_deref()
+                .filter(|v| !v.is_empty())
+                .unwrap_or(&format!("{}.jpg", media.id)),
+        )
     };
     let id = media.id;
     let dimensions = media

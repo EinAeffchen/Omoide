@@ -1,10 +1,13 @@
 //! Client-rendered Dioxus app. Only the API DTO crate is shared with the server.
 
+pub mod actions;
 pub mod api;
 pub mod config;
+pub mod data;
 pub mod detail;
 pub mod interop;
 pub mod library;
+pub mod people;
 pub mod routes;
 pub mod search;
 mod shell;
@@ -29,6 +32,7 @@ pub fn App() -> Element {
         document::Stylesheet { href: asset!("/assets/library.css") }
         document::Stylesheet { href: asset!("/assets/detail.css") }
         document::Stylesheet { href: asset!("/assets/search.css") }
+        document::Stylesheet { href: asset!("/assets/people.css") }
         match boot() {
             None => rsx! { main { class: "boot", role: "status", "Connecting to Omoide…" } },
             Some(Err(error)) => rsx! {

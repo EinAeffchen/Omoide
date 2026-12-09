@@ -266,11 +266,17 @@ fn Videos(params: RouteQuery) -> Element {
 fn Favorites(params: RouteQuery) -> Element {
     rsx! {crate::library::MediaListPage{collection:"favorites",params}}
 }
-page!(People, "People");
+#[component]
+fn People() -> Element {
+    rsx! {crate::people::PeoplePage{}}
+}
 page!(Tags, "Tags");
 page!(Map, "Map");
 page!(MapEditor, "Add locations");
-page!(OrphanFaces, "Unassigned faces");
+#[component]
+fn OrphanFaces() -> Element {
+    rsx! {crate::people::OrphanFacesPage{}}
+}
 page!(Highlights, "Highlights");
 page!(Statistics, "Statistics");
 page!(Albums, "Albums");
@@ -297,7 +303,7 @@ fn MediaDetail(id: String, params: RouteQuery) -> Element {
 }
 #[component]
 fn PersonDetail(id: String) -> Element {
-    rsx! { PageStub { title: "Person" } }
+    rsx! { crate::people::PersonDetailPage{id} }
 }
 #[component]
 fn TagDetail(id: String) -> Element {

@@ -1,0 +1,158 @@
+//! Cancel-safe shared cursor resources for product pages.
+use crate::api::{ApiClient, Query, RequestAbort};
+use dioxus::prelude::*;
+use omoide_types::CursorPage;
+use serde::{Serialize, de::DeserializeOwned};
+use std::collections::HashSet;
+
+#[derive(Clone, PartialEq)]
+pub struct PageState<T> {
+    pub items: Vec<T>,
+    pub cursor: Option<String>,
+    pub loading: bool,
+    pub initialized: bool,
+    pub error: Option<String>,
+    key: String,
+}
+impl<T> Default for PageState<T> {
+    fn default() -> Self {
+        Self {
+            items: vec![],
+            cursor: None,
+            loading: false,
+            initialized: false,
+            error: None,
+            key: String::new(),
+        }
+    }
+}
+pub struct Pager<T: 'static> {
+    pub state: Signal<PageState<T>>,
+    next: Signal<u64>,
+    refresh: Signal<u64>,
+}
+impl<T: 'static> Copy for Pager<T> {}
+impl<T: 'static> Clone for Pager<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T: 'static> Pager<T> {
+    pub fn more(mut self) {
+        if !self.state.peek().loading && self.has_more() {
+            self.next += 1;
+        }
+    }
+    pub fn reload(mut self) {
+        self.refresh += 1;
+    }
+    pub fn has_more(self) -> bool {
+        !self.state.peek().initialized || self.state.peek().cursor.is_some()
+    }
+    pub fn cursor_key(self) -> Option<String> {
+        Some(format!(
+            "{}:{}",
+            self.state.peek().key,
+            self.state.peek().cursor.as_deref().unwrap_or("first")
+        ))
+    }
+}
+pub fn use_paged<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static>(
+    path: String,
+    query: Query,
+    revision: u64,
+) -> Pager<T> {
+    let api = use_context::<ApiClient>();
+    let mut state = use_signal(PageState::<T>::default);
+    let next = use_signal(|| 0_u64);
+    let refresh = use_signal(|| 0_u64);
+    use_resource(use_reactive(
+        (&path, &query, &revision),
+        move |(path, query, revision)| {
+            let _ = next();
+            let key = format!("{}:{revision}:{}", query.append_to(&path), refresh());
+            if state.peek().key != key {
+                state.set(PageState {
+                    key,
+                    ..Default::default()
+                });
+            }
+            let cursor = state.peek().cursor.clone();
+            {
+                let mut s = state.write();
+                s.loading = true;
+                s.error = None;
+            }
+            async move {
+                if path.is_empty() {
+                    let mut s = state.write();
+                    s.loading = false;
+                    s.initialized = true;
+                    return;
+                }
+                let abort = RequestAbort::new();
+                let result = api
+                    .get::<CursorPage<T>>(
+                        &path,
+                        query.optional("cursor", cursor.clone()),
+                        abort.signal(),
+                    )
+                    .await;
+                let mut s = state.write();
+                s.loading = false;
+                match result {
+                    Ok(page) => {
+                        let mut seen = s.items.iter().map(row_key).collect::<HashSet<_>>();
+                        s.items
+                            .extend(page.items.into_iter().filter(|v| seen.insert(row_key(v))));
+                        let stalled = page.next_cursor.is_some() && page.next_cursor == cursor;
+                        s.cursor = page.next_cursor;
+                        s.initialized = true;
+                        s.error = stalled
+                            .then(|| "The server repeated a cursor. Refresh to continue.".into());
+                    }
+                    Err(e) => s.error = Some(e.message),
+                }
+            }
+        },
+    ));
+    Pager {
+        state,
+        next,
+        refresh,
+    }
+}
+fn row_key<T: Serialize>(item: &T) -> String {
+    let v = serde_json::to_value(item).unwrap_or_default();
+    v.get("id")
+        .filter(|v| !v.is_null())
+        .or_else(|| v.get("scene_id"))
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| v.to_string())
+}
+
+#[component]
+pub fn PagedMedia(
+    path: String,
+    #[props(default)] query: Query,
+    #[props(default)] revision: u64,
+    #[props(default)] person_id: Option<i64>,
+) -> Element {
+    use crate::{
+        api::Method,
+        library::MediaCard,
+        ui::{Button, ButtonVariant, InfiniteList},
+    };
+    let pager = use_paged::<omoide_types::PersonMedia>(path.clone(), query, revision);
+    let state = (pager.state)();
+    let ids = state.items.iter().map(|m| m.id).collect::<Vec<_>>();
+    let config = use_context::<crate::config::RuntimeConfig>();
+    let mut remove = use_signal(|| None::<i64>);
+    rsx! {if state.items.is_empty() && state.initialized && state.error.is_none(){p{"No media found."}}
+        Button{variant:ButtonVariant::Quiet,disabled:state.loading,onclick:move |_|pager.reload(),"Refresh media"}
+        InfiniteList{item_count:state.items.len(),has_more:pager.has_more(),loading:state.loading,error:state.error,cursor_key:pager.cursor_key(),onloadmore:move |_|pager.more(),
+            div{class:"media-grid",aria_label:"Media gallery",for media in state.items{div{key:"{media.id}",MediaCard{media:media.clone(),navigation_ids:ids.clone(),list_key:path.clone()}if person_id.is_some() && !config.presentation_mode{Button{variant:ButtonVariant::Quiet,onclick:move |_|remove.set(Some(media.id)),"Unmatch from person"}}}}}
+        }
+        crate::actions::ActionDialog{open:remove().is_some(),title:"Unmatch media from person?",path:format!("/api/person/{}/media/{}/detach",person_id.unwrap_or_default(),remove().unwrap_or_default()),method:Method::Post,body:None,onclose:move |_|remove.set(None),ondone:move |_|pager.reload(),p{"Remove this media appearance from the person? The media file is kept."}}
+    }
+}

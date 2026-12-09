@@ -11,7 +11,12 @@ use dioxus::prelude::*;
 use omoide_types::{PersonRead, SceneSearchResult, TagRead};
 
 #[component]
-pub fn PersonResultCard(person: PersonRead) -> Element {
+pub fn PersonResultCard(
+    person: PersonRead,
+    #[props(default)] selectable: bool,
+    #[props(default)] selected: bool,
+    #[props(default)] ontoggle: EventHandler<i64>,
+) -> Element {
     let api = use_context::<ApiClient>();
     let config = use_context::<RuntimeConfig>();
     let mut store = use_search_store();
@@ -35,12 +40,13 @@ pub fn PersonResultCard(person: PersonRead) -> Element {
         .collect::<String>()
         .to_uppercase();
     let id = person.id;
+    let content = rsx! {
+        if let Some(face)=person.profile_face{img{src:thumbnail_url(&face.thumbnail_path),alt:label.clone(),loading:"lazy"}}else{span{class:"person-initials",aria_hidden:"true","{initials}"}}
+        div{class:"search-card-caption",strong{"{label}"}if let Some(count)=person.appearance_count.filter(|v|*v>0){span{"{count} media"}}}
+    };
     rsx! {article{class:"search-person", "data-person-id":"{id}",aria_label:label.clone(),
-        Link{to:Route::PersonDetail{id:id.to_string()},class:"search-person-link",
-            if let Some(face)=person.profile_face{img{src:thumbnail_url(&face.thumbnail_path),alt:label.clone(),loading:"lazy"}}else{span{class:"person-initials",aria_hidden:"true","{initials}"}}
-            div{class:"search-card-caption",strong{"{label}"}if let Some(count)=person.appearance_count.filter(|v|*v>0){span{"{count} media"}}}
-        }
-        if !config.presentation_mode{button{r#type:"button",class:"search-card-favorite",aria_label:if favorite{"Remove person from favorites"}else{"Add person to favorites"},aria_pressed:favorite.to_string(),disabled:busy(),onclick:move |_|{
+        if selectable{button{r#type:"button",class:"search-person-link",role:"checkbox",aria_checked:selected.to_string(),aria_label:label.clone(),onclick:move |_|ontoggle.call(id),{content}}}else{Link{to:Route::PersonDetail{id:id.to_string()},class:"search-person-link",aria_label:label.clone(),{content}}}
+        if selectable{span{class:"search-card-favorite",aria_hidden:"true",if selected{"☑"}else{"☐"}}}else if !config.presentation_mode{button{r#type:"button",class:"search-card-favorite",aria_label:if favorite{"Remove person from favorites"}else{"Add person to favorites"},aria_pressed:favorite.to_string(),disabled:busy(),onclick:move |_|{
             if *busy.peek(){return;}busy.set(true);error.set(None);spawn(async move{match api.person_favorite(id,!favorite).await{Ok(())=>{store.person_favorites.write().insert(id,!favorite);},Err(e)=>error.set(Some(e.message))}busy.set(false);});
         },if favorite{"♥"}else{"♡"}}}else if favorite{span{class:"search-card-favorite",aria_label:"Favorite person","♥"}}
         if let Some(e)=error(){div{class:"search-card-error",role:"alert",p{"{e}"}button{r#type:"button",aria_label:"Dismiss person error",onclick:move |_|error.set(None),"Dismiss"}}}

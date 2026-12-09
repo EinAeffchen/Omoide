@@ -227,7 +227,7 @@ async function updateGraph(handle, data) {
       style:{stroke:"#6C9EFF",lineWidth:0.9+Math.pow(normalized,0.55)*12+Math.log2(edge.weight+1)*1.1,opacity:0.25+normalized*0.7,
         labelText:options.show_edge_labels ? `${edge.weight} co-appearance${edge.weight===1?"":"s"}` : "",labelFill:text,labelFontSize:11,lineAppendWidth:12 } };
   });
-  handle.graph.setData({ nodes,edges });
+  handle.graph.setData(options.weighted_layout ? referenceRelationshipLayout(graph,nodes,edges,options) : {nodes,edges});
   await handle.graph.render();
   if (!handle.active) return;
   if (nodes.length) await handle.graph.fitView(undefined,false);
@@ -275,4 +275,529 @@ export function destroyRenderer(handle) {
   if (handle.graph) void handle.chain.finally(() => handle.graph.destroy()).catch(() => {});
   handle.surface?.remove();
   handle.host.dataset.state = "disposed";
+}
+
+// Pure clustering and spring-layout functions ported unchanged from
+// frontend/src/components/PersonRelationshipGraph.tsx (TypeScript types erased).
+// Dioxus owns filters, requests, caps and lifecycle; G6 owns geometry/rendering.
+const alpha=(hex,opacity)=>{const c=hexToRgb(hex);return `rgba(${c.r}, ${c.g}, ${c.b}, ${opacity})`;};
+const CLUSTER_COLORS = [
+  "#5B8FF9",
+  "#61DDAA",
+  "#65789B",
+  "#F6BD16",
+  "#7262FD",
+  "#78D3F8",
+  "#9661BC",
+  "#F6903D",
+  "#008685",
+  "#F08BB4"
+];
+const MIN_SPACING = 90;
+const MAX_SPACING = 260;
+const DENSE_NODE_THRESHOLD = 160;
+const DENSE_EDGE_THRESHOLD = 240;
+const HIGH_LAYOUT_NODE_THRESHOLD = 180;
+const clampForceSpacing = (value) => Math.max(MIN_SPACING, Math.min(MAX_SPACING, value));
+const normalizeWeight = (weight, summary) => {
+  if (summary.max === summary.min) {
+    return 1;
+  }
+  return (weight - summary.min) / (summary.max - summary.min);
+};
+const rgbToHex = (r, g, b) => {
+  const toHex = (value) => {
+    const clamped = Math.max(0, Math.min(255, Math.round(value)));
+    return clamped.toString(16).padStart(2, "0");
+  };
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+};
+const hexToRgb = (hex) => {
+  const sanitized = hex.replace("#", "");
+  if (sanitized.length !== 6) {
+    return { r: 0, g: 0, b: 0 };
+  }
+  return {
+    r: parseInt(sanitized.slice(0, 2), 16),
+    g: parseInt(sanitized.slice(2, 4), 16),
+    b: parseInt(sanitized.slice(4, 6), 16)
+  };
+};
+const interpolateHexColor = (from, to, amount) => {
+  const clamped = Math.max(0, Math.min(1, amount));
+  const start = hexToRgb(from);
+  const end = hexToRgb(to);
+  const r = start.r + (end.r - start.r) * clamped;
+  const g = start.g + (end.g - start.g) * clamped;
+  const b = start.b + (end.b - start.b) * clamped;
+  return rgbToHex(r, g, b);
+};
+const clampSliderValue = (value) => Array.isArray(value) ? value[0] : value;
+const pseudoRandom = (seed) => {
+  const x = Math.sin(seed * 12.9898) * 43758.5453;
+  return x - Math.floor(x);
+};
+const applyWeightedSpringLayout = (clustered, baseSpacing) => {
+  const spacing = clampForceSpacing(baseSpacing);
+  const nodes = clustered.nodes.map((node) => ({
+    ...node,
+    style: { ...node.style ?? {} }
+  }));
+  const edges = clustered.edges.map((edge) => ({
+    ...edge,
+    style: { ...edge.style ?? {} }
+  }));
+  const nodeCount = nodes.length;
+  if (nodeCount === 0) {
+    return { nodes, edges };
+  }
+  const initialRadius = spacing * Math.max(1.4, Math.sqrt(nodeCount) * 0.55);
+  nodes.forEach((node, index) => {
+    const angle = index / nodeCount * Math.PI * 2;
+    node.style.x = Math.cos(angle) * initialRadius;
+    node.style.y = Math.sin(angle) * initialRadius;
+  });
+  const radii = nodes.map((node) => {
+    const styleSize = node.style?.size;
+    const numericSize = typeof styleSize === "number" ? styleSize : node.size ?? 40;
+    return Math.max(16, numericSize / 2);
+  });
+  const indexMap = /* @__PURE__ */ new Map();
+  nodes.forEach((node, index) => {
+    indexMap.set(node.id, index);
+  });
+  const sqrtCount = Math.sqrt(nodeCount);
+  const areaEdge = spacing * Math.max(2.2, sqrtCount * 0.9);
+  const idealArea = Math.pow(areaEdge, 2);
+  const k = Math.sqrt(idealArea / nodeCount);
+  const highDensityLayout = nodeCount >= HIGH_LAYOUT_NODE_THRESHOLD;
+  let temperature = spacing * Math.max(
+    highDensityLayout ? 2.1 : 2.6,
+    sqrtCount * (highDensityLayout ? 1.18 : 1.6)
+  );
+  const iterations = highDensityLayout ? Math.min(120, Math.max(48, Math.round(nodeCount * 2.4))) : Math.min(160, Math.max(60, Math.round(nodeCount * 4)));
+  const coolingFactor = highDensityLayout ? 0.88 : 0.92;
+  const displacements = nodes.map(() => ({ x: 0, y: 0 }));
+  for (let iteration = 0; iteration < iterations; iteration += 1) {
+    displacements.forEach((disp) => {
+      disp.x = 0;
+      disp.y = 0;
+    });
+    for (let i = 0; i < nodeCount; i += 1) {
+      for (let j = i + 1; j < nodeCount; j += 1) {
+        let dx = (nodes[i].style.x ?? 0) - (nodes[j].style.x ?? 0);
+        let dy = (nodes[i].style.y ?? 0) - (nodes[j].style.y ?? 0);
+        let distSq = dx * dx + dy * dy;
+        if (distSq < 1e-6) {
+          const jitter = 0.01;
+          const seed = iteration * nodeCount * 13 + i * 7 + j * 17;
+          dx = (pseudoRandom(seed) - 0.5) * jitter;
+          dy = (pseudoRandom(seed + 1) - 0.5) * jitter;
+          distSq = dx * dx + dy * dy;
+        }
+        const dist = Math.sqrt(distSq);
+        const minSep = radii[i] + radii[j] + spacing * 0.18;
+        const repulsiveStrength = highDensityLayout ? 0.62 : 0.75;
+        let repulsive = k * k / dist * repulsiveStrength;
+        if (dist < minSep) {
+          const overlapPush = highDensityLayout ? 1.2 : 1.6;
+          repulsive += (minSep - dist) / minSep * k * overlapPush;
+        }
+        const fx = dx / dist * repulsive;
+        const fy = dy / dist * repulsive;
+        displacements[i].x += fx;
+        displacements[i].y += fy;
+        displacements[j].x -= fx;
+        displacements[j].y -= fy;
+      }
+    }
+    edges.forEach((edge, edgeIndex) => {
+      const sourceIndex = indexMap.get(edge.source);
+      const targetIndex = indexMap.get(edge.target);
+      if (sourceIndex === void 0 || targetIndex === void 0) {
+        return;
+      }
+      let dx = (nodes[sourceIndex].style.x ?? 0) - (nodes[targetIndex].style.x ?? 0);
+      let dy = (nodes[sourceIndex].style.y ?? 0) - (nodes[targetIndex].style.y ?? 0);
+      let distSq = dx * dx + dy * dy;
+      if (distSq < 1e-6) {
+        const jitter = 0.05;
+        const offset = edgeIndex * 0.37;
+        dx = Math.cos(offset) * jitter;
+        dy = Math.sin(offset) * jitter;
+        distSq = dx * dx + dy * dy;
+      }
+      const dist = Math.sqrt(distSq);
+      const weight = Math.max(
+        0,
+        Math.min(1, edge.layoutWeight ?? edge.normalizedWeight ?? 0)
+      );
+      const desired = radii[sourceIndex] + radii[targetIndex] + spacing * (0.18 + (1 - weight) * 1.1);
+      const diff = dist - desired;
+      const adjustedStrength = 0.28 + weight * (highDensityLayout ? 0.85 : 1.1);
+      const force = diff / (desired + 1e-6) * (k * adjustedStrength);
+      const fx = dx / dist * force;
+      const fy = dy / dist * force;
+      displacements[sourceIndex].x -= fx;
+      displacements[sourceIndex].y -= fy;
+      displacements[targetIndex].x += fx;
+      displacements[targetIndex].y += fy;
+    });
+    for (let i = 0; i < nodeCount; i += 1) {
+      const disp = displacements[i];
+      const dispLength = Math.hypot(disp.x, disp.y);
+      if (dispLength < 1e-6) {
+        continue;
+      }
+      const limited = Math.min(dispLength, temperature);
+      nodes[i].style.x = (nodes[i].style.x ?? 0) + disp.x / dispLength * limited;
+      nodes[i].style.y = (nodes[i].style.y ?? 0) + disp.y / dispLength * limited;
+    }
+    temperature *= coolingFactor;
+  }
+  const averageX = nodes.reduce((sum, node) => sum + (node.style.x ?? 0), 0) / nodeCount;
+  const averageY = nodes.reduce((sum, node) => sum + (node.style.y ?? 0), 0) / nodeCount;
+  let maxDistance = 0;
+  nodes.forEach((node) => {
+    const normalizedX = (node.style.x ?? 0) - averageX;
+    const normalizedY = (node.style.y ?? 0) - averageY;
+    const distance = Math.hypot(normalizedX, normalizedY);
+    maxDistance = Math.max(maxDistance, distance);
+    node.style = {
+      ...node.style,
+      x: normalizedX,
+      y: normalizedY
+    };
+    node.x = normalizedX;
+    node.y = normalizedY;
+  });
+  const maxAllowedRadius = spacing * Math.max(2.8, Math.sqrt(nodeCount) * 1.3);
+  if (maxDistance > maxAllowedRadius && maxDistance > 0) {
+    const scale = maxAllowedRadius / maxDistance;
+    nodes.forEach((node) => {
+      node.style = {
+        ...node.style,
+        x: (node.style.x ?? 0) * scale,
+        y: (node.style.y ?? 0) * scale
+      };
+      node.x = (node.x ?? 0) * scale;
+      node.y = (node.y ?? 0) * scale;
+    });
+  }
+  return { nodes, edges };
+};
+const sharedNeighborCount = (nodeIdA, nodeIdB, adjacencySets, depthLookup) => {
+  const neighborsA = adjacencySets.get(nodeIdA);
+  const neighborsB = adjacencySets.get(nodeIdB);
+  if (!neighborsA || !neighborsB || neighborsA.size === 0 || neighborsB.size === 0) {
+    return 0;
+  }
+  const smaller = neighborsA.size < neighborsB.size ? neighborsA : neighborsB;
+  const larger = smaller === neighborsA ? neighborsB : neighborsA;
+  let count = 0;
+  smaller.forEach((neighbor) => {
+    if (larger.has(neighbor) && (depthLookup.get(neighbor) ?? 1) > 0) {
+      count += 1;
+    }
+  });
+  return count;
+};
+const applyClustering = (data) => {
+  const nodes = (data.nodes ?? []).map(
+    (node) => ({
+      ...node,
+      style: { ...node.style ?? {} }
+    })
+  );
+  const edges = (data.edges ?? []).map(
+    (edge) => ({
+      ...edge,
+      style: { ...edge.style ?? {} }
+    })
+  );
+  const denseGraph = nodes.length >= DENSE_NODE_THRESHOLD || edges.length >= DENSE_EDGE_THRESHOLD;
+  if (!nodes.length) {
+    return { nodes, edges, clusters: [] };
+  }
+  const nodeLookup = /* @__PURE__ */ new Map();
+  const depthLookup = /* @__PURE__ */ new Map();
+  nodes.forEach((node) => {
+    nodeLookup.set(node.id, node);
+    depthLookup.set(node.id, node.depth ?? 1);
+  });
+  const adjacency = /* @__PURE__ */ new Map();
+  const adjacencySets = /* @__PURE__ */ new Map();
+  const adjacencyNormalized = /* @__PURE__ */ new Map();
+  const nodeMetrics = /* @__PURE__ */ new Map();
+  const ensureMetrics = (nodeId) => {
+    let metrics = nodeMetrics.get(nodeId);
+    if (!metrics) {
+      metrics = { degree: 0, totalNormalized: 0, maxNormalized: 0 };
+      nodeMetrics.set(nodeId, metrics);
+    }
+    return metrics;
+  };
+  const updateMetrics = (nodeId, neighborId, normalized) => {
+    const metrics = ensureMetrics(nodeId);
+    metrics.degree += 1;
+    metrics.totalNormalized += normalized;
+    if (normalized >= metrics.maxNormalized) {
+      metrics.maxNormalized = normalized;
+      metrics.strongestNeighbor = neighborId;
+    }
+  };
+  nodes.forEach((node) => {
+    adjacency.set(node.id, /* @__PURE__ */ new Map());
+    adjacencySets.set(node.id, /* @__PURE__ */ new Set());
+    adjacencyNormalized.set(node.id, /* @__PURE__ */ new Map());
+  });
+  edges.forEach((edge) => {
+    const weight = edge.weight ?? 1;
+    const normalized = Math.max(
+      0,
+      Math.min(1, edge.layoutWeight ?? edge.normalizedWeight ?? 0)
+    );
+    adjacency.get(edge.source)?.set(edge.target, weight);
+    adjacency.get(edge.target)?.set(edge.source, weight);
+    adjacencySets.get(edge.source)?.add(edge.target);
+    adjacencySets.get(edge.target)?.add(edge.source);
+    adjacencyNormalized.get(edge.source)?.set(edge.target, normalized);
+    adjacencyNormalized.get(edge.target)?.set(edge.source, normalized);
+    updateMetrics(edge.source, edge.target, normalized);
+    updateMetrics(edge.target, edge.source, normalized);
+  });
+  const labels = /* @__PURE__ */ new Map();
+  nodes.forEach((node) => {
+    labels.set(node.id, node.id);
+  });
+  const rootIds = nodes.filter((node) => node.depth === 0).map((node) => node.id);
+  const rootSet = new Set(rootIds);
+  const iterations = Math.max(
+    4,
+    Math.min(12, Math.ceil(Math.sqrt(nodes.length)))
+  );
+  for (let iteration = 0; iteration < iterations; iteration += 1) {
+    const clusterCounts = /* @__PURE__ */ new Map();
+    labels.forEach((label) => {
+      clusterCounts.set(label, (clusterCounts.get(label) ?? 0) + 1);
+    });
+    let changed = false;
+    nodes.forEach((node) => {
+      const neighbors = adjacency.get(node.id);
+      if (!neighbors || !neighbors.size) {
+        return;
+      }
+      const currentLabel = labels.get(node.id) ?? node.id;
+      let bestLabel = currentLabel;
+      let bestScore = -Infinity;
+      neighbors.forEach((weight, neighborId) => {
+        const neighborLabel = labels.get(neighborId) ?? neighborId;
+        const neighborNode = nodeLookup.get(neighborId);
+        if (!neighborNode) {
+          return;
+        }
+        const normalized = adjacencyNormalized.get(node.id)?.get(neighborId) ?? 0;
+        let influence = weight * (0.24 + Math.pow(Math.max(normalized, 0), 1.6) * 2.6);
+        if (rootSet.has(node.id) || rootSet.has(neighborId)) {
+          influence *= 0.25;
+        }
+        const neighborDegree = Math.max(
+          1,
+          adjacencySets.get(neighborId)?.size ?? 1
+        );
+        const degreeDamping = 1 / Math.log2(neighborDegree + 1.5);
+        const shared = sharedNeighborCount(
+          node.id,
+          neighborId,
+          adjacencySets,
+          depthLookup
+        );
+        const similarityBoost = 1 + shared * 0.55;
+        const compositeScore = influence * similarityBoost * degreeDamping;
+        const neighborClusterSize = clusterCounts.get(neighborLabel) ?? 1;
+        const bestClusterSize = clusterCounts.get(bestLabel) ?? 1;
+        if (compositeScore > bestScore || Math.abs(compositeScore - bestScore) < 1e-6 && neighborClusterSize > bestClusterSize || Math.abs(compositeScore - bestScore) < 1e-6 && neighborClusterSize === bestClusterSize && neighborLabel < bestLabel) {
+          bestScore = compositeScore;
+          bestLabel = neighborLabel;
+        }
+      });
+      if (bestLabel !== currentLabel) {
+        labels.set(node.id, bestLabel);
+        changed = true;
+      }
+    });
+    if (!changed) {
+      break;
+    }
+  }
+  nodes.forEach((node) => {
+    if (rootSet.has(node.id)) {
+      return;
+    }
+    const metrics = nodeMetrics.get(node.id);
+    if (!metrics) {
+      return;
+    }
+    if (metrics.degree <= 1 && metrics.maxNormalized <= 0.22) {
+      labels.set(node.id, node.id);
+      return;
+    }
+    if (metrics.degree <= 2 && metrics.maxNormalized <= 0.18 && metrics.totalNormalized <= 0.38) {
+      labels.set(node.id, node.id);
+    }
+  });
+  const labelToCluster = /* @__PURE__ */ new Map();
+  const labelCounts = /* @__PURE__ */ new Map();
+  labels.forEach((label) => {
+    labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+  });
+  const sortedLabels = Array.from(labelCounts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([label]) => label);
+  sortedLabels.forEach((label, index) => {
+    const clusterId = `cluster-${index}`;
+    labelToCluster.set(label, {
+      id: clusterId,
+      color: CLUSTER_COLORS[index % CLUSTER_COLORS.length]
+    });
+  });
+  const clusterSummaries = /* @__PURE__ */ new Map();
+  const backgroundColor = "#0B1224";
+  nodes.forEach((node) => {
+    const label = labels.get(node.id);
+    const cluster = label ? labelToCluster.get(label) : void 0;
+    if (cluster) {
+      node.cluster = cluster.id;
+      node.clusterColor = cluster.color;
+    }
+    const summary = clusterSummaries.get(cluster?.id ?? node.id) ?? {
+      id: cluster?.id ?? node.id,
+      color: cluster?.color ?? alpha("#5B8FF9", 0.9),
+      nodeIds: [],
+      totalWeight: 0,
+      hasRoot: false,
+      bridgeCount: 0
+    };
+    summary.nodeIds.push(node.id);
+    summary.totalWeight += node.totalWeight ?? 0;
+    summary.hasRoot = summary.hasRoot || node.depth === 0;
+    clusterSummaries.set(summary.id, summary);
+  });
+  const bridgingMap = /* @__PURE__ */ new Map();
+  nodes.forEach((node) => {
+    bridgingMap.set(node.id, /* @__PURE__ */ new Set());
+  });
+  edges.forEach((edge) => {
+    const sourceNode = nodeLookup.get(edge.source);
+    const targetNode = nodeLookup.get(edge.target);
+    if (!sourceNode || !targetNode) {
+      return;
+    }
+    const isInterCluster = sourceNode.cluster !== targetNode.cluster;
+    const normalized = Math.max(
+      0,
+      Math.min(1, edge.normalizedWeight ?? 0)
+    );
+    edge.data = {
+      ...edge.data,
+      isInterCluster
+    };
+    const baseStroke = edge.style?.stroke ?? "#6C7A99";
+    if (isInterCluster) {
+      bridgingMap.get(edge.source)?.add(targetNode.cluster ?? "");
+      bridgingMap.get(edge.target)?.add(sourceNode.cluster ?? "");
+      const sourceSummary = sourceNode.cluster ? clusterSummaries.get(sourceNode.cluster) : void 0;
+      const targetSummary = targetNode.cluster ? clusterSummaries.get(targetNode.cluster) : void 0;
+      if (sourceSummary) {
+        sourceSummary.bridgeCount += 1;
+      }
+      if (targetSummary) {
+        targetSummary.bridgeCount += 1;
+      }
+      edge.style = {
+        ...edge.style,
+        stroke: interpolateHexColor(baseStroke, "#9FA6BF", 0.6),
+        lineWidth: Math.min(
+          8,
+          Math.max(
+            1.2,
+            (edge.visualWidth ?? 2) * (0.45 + normalized * 0.4)
+          )
+        ),
+        opacity: Math.min(0.38, 0.12 + normalized * 0.32),
+        lineDash: [4, 9],
+        shadowColor: void 0,
+        shadowBlur: 0,
+        lineCap: "round",
+        lineJoin: "round",
+        cursor: "pointer"
+      };
+    } else {
+      const clusterColor = sourceNode.clusterColor && sourceNode.clusterColor === targetNode.clusterColor ? sourceNode.clusterColor : sourceNode.clusterColor ?? targetNode.clusterColor;
+      const strokeColor = clusterColor ? interpolateHexColor(
+        baseStroke,
+        clusterColor,
+        Math.min(0.8, 0.35 + normalized * 0.45)
+      ) : baseStroke;
+      edge.style = {
+        ...edge.style,
+        stroke: strokeColor,
+        lineWidth: denseGraph ? Math.max(1.8, (edge.visualWidth ?? 2.2) * 0.8) : Math.max(2.2, edge.visualWidth ?? 2.2),
+        opacity: denseGraph ? Math.max(0.18, Math.min(0.6, 0.12 + normalized * 0.4)) : Math.max(edge.intensity ?? 0.08, 0.08 + normalized * 0.32),
+        shadowColor: denseGraph ? alpha(strokeColor, Math.min(0.35, 0.18 + normalized * 0.28)) : alpha(strokeColor, 0.3 + normalized * 0.45),
+        shadowBlur: denseGraph ? edge.style?.shadowBlur ?? 0 : Math.max(edge.style?.shadowBlur ?? 0, 12 + normalized * 8),
+        lineDash: void 0,
+        lineCap: "round",
+        lineJoin: "round",
+        cursor: "pointer"
+      };
+    }
+  });
+  nodes.forEach((node) => {
+    node.bridgeScore = bridgingMap.get(node.id)?.size ?? 0;
+    const clusterColor = node.clusterColor;
+    if (clusterColor) {
+      const fill = interpolateHexColor(
+        backgroundColor,
+        clusterColor,
+        node.isRoot ? 0.6 : 0.45
+      );
+      const stroke = interpolateHexColor(backgroundColor, clusterColor, 0.92);
+      const shadow = alpha(
+        clusterColor,
+        denseGraph ? node.isRoot ? 0.45 : 0.35 : node.isRoot ? 0.6 : 0.45
+      );
+      const clusterShadowBlur = denseGraph ? node.isRoot ? 14 : 8 : node.isRoot ? 26 : 16;
+      node.style = {
+        ...node.style,
+        fill,
+        stroke,
+        lineWidth: Math.max(Number(node.style?.lineWidth ?? 2), node.isRoot ? 3.6 : 2.4),
+        shadowColor: shadow,
+        shadowBlur: clusterShadowBlur
+      };
+    }
+    if (node.isRoot) {
+      const rootShadowBlur = denseGraph ? 18 : 28;
+      node.style = {
+        ...node.style,
+        stroke: "#FFFFFF",
+        lineWidth: Math.max(Number(node.style?.lineWidth ?? 0), 4),
+        shadowColor: alpha("#FFFFFF", denseGraph ? 0.4 : 0.5),
+        shadowBlur: rootShadowBlur
+      };
+    }
+  });
+  const clusters = Array.from(clusterSummaries.values()).sort((a, b) => {
+    if (a.hasRoot && !b.hasRoot) return -1;
+    if (!a.hasRoot && b.hasRoot) return 1;
+    return b.totalWeight - a.totalWeight;
+  });
+  return { nodes, edges, clusters };
+};
+
+function referenceRelationshipLayout(graph,nodes,edges,options){
+  const weights=graph.edges.map(e=>e.weight),summary={min:Math.min(...weights),max:Math.max(...weights)};
+  const totals=new Map();graph.edges.forEach(e=>{totals.set(e.source,(totals.get(e.source)||0)+e.weight);totals.set(e.target,(totals.get(e.target)||0)+e.weight);});
+  nodes.forEach((node,i)=>{const original=graph.nodes[i],totalWeight=totals.get(original.id)||0;const size=32+Math.min(28,Math.sqrt(totalWeight||1)*4.2)+(original.depth===0?12:0);Object.assign(node,{depth:original.depth,totalWeight,isRoot:original.id===graph.root_id,size});Object.assign(node.style,{size,iconWidth:size-6,iconHeight:size-6,iconRadius:(size-6)/2,labelText:`${node.data.name}\n${totalWeight} shared`,labelMaxLines:2});});
+  edges.forEach((edge,i)=>{const weight=graph.edges[i].weight,normalized=normalizeWeight(weight,summary),layoutWeight=normalized>=0.5?Math.min(1,normalized*1.15):normalized>=0.3?normalized:Math.pow(normalized,1.8)*0.1;Object.assign(edge,{weight,normalizedWeight:normalized,layoutWeight,visualWidth:edge.style.lineWidth,intensity:0.04+Math.pow(normalized,1.25)*0.96});});
+  const clustered=applyClustering({nodes,edges});return applyWeightedSpringLayout(clustered,options.spacing);
 }

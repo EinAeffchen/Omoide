@@ -1,0 +1,89 @@
+// P5-8: disposable profile, installed Chrome and real Rust APIs.
+import assert from 'node:assert/strict';
+import {mkdir,writeFile} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import path from 'node:path';
+const {chromium}=await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const root=fileURLToPath(new URL('../../../../../',import.meta.url));
+const base=process.env.OMOIDE_WEB_TEST_URL || 'http://127.0.0.1:8136';
+const output=process.env.OMOIDE_WEB_TEST_OUTPUT || path.join(root,'out/web-smoke/p5-8/browser');
+await mkdir(output,{recursive:true});
+const settings=await fetch(base+'/api/config/').then(r=>r.json());
+assert.equal(path.resolve(settings.general.data_dir).toLowerCase(),path.resolve(root,'out/web-smoke/p5-8/appdata/omoide').toLowerCase());
+assert.deepEqual(settings.general.media_dirs,[]);
+const python=process.env.OMOIDE_TEST_PYTHON || path.join(root,'.venv',process.platform==='win32'?'Scripts/python.exe':'bin/python');
+function reset(){execFileSync(python,[fileURLToPath(new URL('./people-fixture.py',import.meta.url)),'reset']);}
+reset();
+const browser=await chromium.launch({channel:'chrome',headless:process.env.HEADED!=='1'});
+const context=await browser.newContext({viewport:{width:1440,height:1000}});
+await context.route('**/api/**',r=>r.continue({headers:{...r.request().headers(),'x-omoide-contract-tasks':'skip'}}));
+const page=await context.newPage();page.setDefaultTimeout(12000);
+const errors=[],requests=[],results=[];
+page.on('pageerror',e=>errors.push(e.message));
+page.on('request',r=>requests.push({url:r.url(),method:r.method(),body:r.postData()}));
+async function check(name,fn){try{await fn();results.push({name,status:'passed'});console.log('PASS '+name);}catch(e){results.push({name,status:'failed',error:e.stack});console.error('FAIL '+name+': '+e.message);await page.screenshot({path:path.join(output,'failure-'+results.length+'.png'),fullPage:true});}}
+const api=p=>fetch(base+p,{headers:{'x-omoide-contract-tasks':'skip'}}).then(r=>r.json());
+const tab=name=>page.getByRole('tab',{name,exact:true}).click();
+async function person(id=1){await page.goto(base+'/person/'+id);await page.locator('.person-hero h1').waitFor();}
+async function confirm(title,label='Confirm'){const d=page.getByRole('dialog',{name:title,exact:true});await d.getByRole('button',{name:label,exact:true}).click();await d.waitFor({state:'hidden'});}
+try{
+ await check('people cursor paging, filters, sort, thumbnail persistence and keyboard selection',async()=>{
+  await page.goto(base+'/people');await page.locator('[data-person-id="1"]').waitFor();assert.equal(await page.locator('[data-person-id]').count(),50);
+  await page.getByRole('button',{name:'Load more',exact:true}).scrollIntoViewIfNeeded();await page.waitForFunction(()=>document.querySelectorAll('[data-person-id]').length===65);
+  await page.getByLabel('Sort people',{exact:true}).selectOption('name_desc');await page.getByLabel('Thumbnail size',{exact:true}).selectOption('small');assert.equal(await page.evaluate(()=>localStorage.getItem('peopleSort')),'name_desc');
+  await page.getByLabel('Filter by name',{exact:true}).fill('Aki & 旅行');await page.waitForFunction(()=>document.querySelectorAll('[data-person-id]').length===1);
+  await page.getByRole('button',{name:'Select People',exact:true}).click();const card=page.getByRole('checkbox',{name:'Aki & 旅行',exact:true});await card.focus();await page.keyboard.press('Space');assert.equal(await card.getAttribute('aria-checked'),'true');assert(page.url().endsWith('/people'));
+  await page.getByRole('button',{name:'Delete Selected',exact:true}).click();const d=page.getByRole('dialog',{name:'Delete Selected People',exact:true});await d.getByRole('button',{name:'Cancel',exact:true}).click();assert((await api('/api/person/1')).id===1);await page.getByRole('button',{name:'Cancel Selection',exact:true}).click();await page.getByRole('button',{name:'Clear filter',exact:true}).click();
+  await page.screenshot({path:path.join(output,'people-dark.png')});assert.equal(await page.evaluate(()=>window.injected),undefined);
+ });
+ await check('person hero, rename/favorite error recovery and real appearances DTOs',async()=>{
+  await person();await page.locator('.person-tab [data-media-id]').first().waitFor();assert.equal(await page.locator('.person-tab [data-media-id]').count(),30);
+  await page.getByLabel('Person name',{exact:true}).fill('Aki renamed 旅行');await page.getByRole('button',{name:'Save person',exact:true}).click();await page.getByRole('heading',{name:'Aki renamed 旅行',exact:true}).waitFor();assert.equal((await api('/api/person/1')).name,'Aki renamed 旅行');
+  await context.route('**/api/person/1/favorite',r=>r.fulfill({status:503,json:{detail:'Favorite fixture unavailable'}}));await page.getByRole('button',{name:'Add person to favorites',exact:true}).click();await page.getByRole('alert').getByText('Favorite fixture unavailable',{exact:true}).waitFor();await context.unroute('**/api/person/1/favorite');await page.getByRole('button',{name:'Add person to favorites',exact:true}).click();await page.getByRole('button',{name:'Remove person from favorites',exact:true}).waitFor();assert((await api('/api/person/1')).is_favorite);
+  await page.screenshot({path:path.join(output,'person-dark.png')});
+ });
+ await check('appearance filters and unmatch confirmation',async()=>{
+  await person();await page.locator('.person-tab [data-media-id]').first().waitFor();await page.getByLabel('Also including',{exact:true}).fill('Search Person 02');await page.getByRole('option',{name:'Search Person 02',exact:true}).click();await page.waitForFunction(()=>document.querySelectorAll('.person-tab [data-media-id]').length===6);assert(requests.some(r=>r.url.includes('with_person_ids=2')));
+  await page.getByRole('button',{name:'Remove Search Person 02',exact:true}).click();await page.locator('.person-tab [data-media-id="1"]').locator('..').getByRole('button',{name:'Unmatch from person',exact:true}).click();await confirm('Unmatch media from person?');assert(!(await api('/api/person/1/media-appearances?limit=100')).items.some(m=>m.id===1));
+ });
+ await check('confirmed faces sort, grouping, timestamp navigation and profile actions',async()=>{
+  reset();await person();await tab('Faces');await page.locator('[data-face-id]').first().waitFor();assert.equal(await page.locator('[data-face-id]').count(),20);await page.getByRole('button',{name:'Load more',exact:true}).scrollIntoViewIfNeeded();await page.waitForFunction(()=>document.querySelectorAll('[data-face-id]').length===26);
+  await page.getByLabel('Sort faces',{exact:true}).selectOption('date_asc');assert.equal(await page.evaluate(()=>localStorage.getItem('personFacesSortBy')),'date_asc');await page.getByRole('button',{name:'Show flat faces',exact:true}).click();await page.getByRole('button',{name:'Group by video',exact:true}).click();await page.getByRole('button',{name:'Set face 100 as profile',exact:true}).click();await page.waitForFunction(async()=>{const p=await fetch('/api/person/1').then(r=>r.json());return p.profile_face_id===100;});
+  const link=page.getByRole('link',{name:'Open face 100 source media',exact:true});assert.equal(new URL(await link.getAttribute('href'),base).searchParams.get('t'),'0');await page.screenshot({path:path.join(output,'faces-dark.png')});
+ });
+ await check('real suggested-face embeddings and guarded assignment',async()=>{
+  await tab('Suggested');await page.locator('[data-face-id="125"]').waitFor();const reads=requests.length;await page.getByLabel('Select face 125',{exact:true}).check();await page.getByRole('button',{name:'Assign to this person',exact:true}).click();await confirm('Assign Faces');assert((await api('/api/person/1/faces?limit=100')).items.some(f=>f.id===125));assert(!requests.slice(reads).some(r=>r.method==='GET'&&r.url.includes('/faces?')));
+ });
+ await check('face detach, create-person and orphan delete with failure retry',async()=>{
+  reset();await person();await tab('Faces');await page.getByLabel('Sort faces',{exact:true}).selectOption('id_desc');await page.locator('[data-face-id="124"]').waitFor();await page.getByLabel('Select face 124',{exact:true}).check();await page.getByRole('button',{name:'Detach',exact:true}).click();await confirm('Detach Faces');assert((await api('/api/faces/orphans?limit=100')).items.some(f=>f.id===124));
+  await page.goto(base+'/orphanfaces');await page.locator('[data-face-id]').first().waitFor();await page.getByLabel('Select face 125',{exact:true}).check();await page.getByRole('button',{name:'Create New Person',exact:true}).click();const d=page.getByRole('dialog',{name:'Create New Person',exact:true});await d.getByLabel('Person name',{exact:true}).fill('New fixture person');await confirm('Create New Person');assert((await api('/api/person/?name=New%20fixture%20person')).items.length===1);await page.waitForURL('**/person/*');await page.goto(base+'/orphanfaces');await page.locator('[data-face-id="126"]').waitFor();
+  await page.getByLabel('Select face 126',{exact:true}).check();await page.getByRole('button',{name:'Delete Faces',exact:true}).click();await context.route('**/api/faces/?*',r=>r.fulfill({status:503,json:{detail:'Faces fixture unavailable'}}));const del=page.getByRole('dialog',{name:'Delete Faces',exact:true});await del.getByRole('button',{name:'Confirm',exact:true}).click();await del.getByRole('alert').waitFor();assert(await del.isVisible());await context.unroute('**/api/faces/?*');await confirm('Delete Faces');assert(!(await api('/api/faces/orphans?limit=100')).items.some(f=>f.id===126));
+ });
+ await check('similar people from real vectors and confirmed merge',async()=>{
+  reset();await person();await tab('Similar People');await page.locator('.person-tab [data-person-id]').first().waitFor();assert((await api('/api/person/1/similarities')).length===2);await page.getByRole('button',{name:'Merge',exact:true}).click();const d=page.getByRole('dialog',{name:'Merge person',exact:true});await d.getByLabel('Search for person',{exact:true}).fill('Search Person 02');await d.getByRole('radio',{name:'Search Person 02',exact:true}).check();await confirm('Merge person');await page.waitForURL('**/person/2');assert.equal((await api('/api/person/?name=Aki')).items.length,0);
+ });
+ await check('relationship graph controls, real data, accessible links and cleanup',async()=>{
+  reset();await person();await tab('Relationship Graph');const graph=page.getByRole('region',{name:'Person relationships',exact:true});await graph.locator(':scope[data-state="ready"]').waitFor();assert(Number(await graph.getAttribute('data-node-count'))>=2);await page.getByLabel('Generations',{exact:true}).selectOption('2');await page.getByLabel('Show edge weights',{exact:true}).uncheck();await page.getByRole('button',{name:'Reset view',exact:true}).click();await page.screenshot({path:path.join(output,'relationships-dark.png')});await tab('Faces');assert.equal(await graph.count(),0);
+ });
+ await check('timeline grouping, yearly event CRUD and jump to pinned faces',async()=>{
+  await tab('Timeline');await page.getByRole('heading',{name:'Fixture birthday',exact:true}).first().waitFor();await page.getByRole('button',{name:'Add Event',exact:true}).click();let d=page.getByRole('dialog',{name:'Add timeline event',exact:true});await d.getByLabel('Event Title',{exact:true}).fill('Trip 旅行');await d.getByLabel('Event Date',{exact:true}).fill((await api('/api/media/1')).media.created_at.slice(0,10));await d.getByLabel('Description',{exact:true}).fill('Fixture trip');await d.getByLabel('This event recurs yearly',{exact:true}).check();await confirm('Add timeline event');await page.getByRole('heading',{name:'Trip 旅行',exact:true}).first().waitFor();
+  await page.getByRole('heading',{name:'Trip 旅行',exact:true}).first().locator('..').getByRole('button',{name:'Edit event',exact:true}).click();d=page.getByRole('dialog',{name:'Edit timeline event',exact:true});await d.getByLabel('Event Title',{exact:true}).fill('Trip edited');await confirm('Edit timeline event');await page.getByRole('heading',{name:'Trip edited',exact:true}).first().locator('..').getByRole('button',{name:'Delete event',exact:true}).click();await confirm('Delete timeline event?');await page.getByRole('heading',{name:'Trip edited',exact:true}).waitFor({state:'hidden'});await page.screenshot({path:path.join(output,'timeline-dark.png')});await page.getByRole('button',{name:'Show faces',exact:true}).first().click();await page.getByRole('button',{name:'Clear pinned media',exact:true}).waitFor();
+ });
+ await check('export validates destination and move acknowledgement; real launch and terminal polling',async()=>{
+  reset();await person();await page.getByRole('button',{name:'Export / Copy media',exact:true}).click();const d=page.getByRole('dialog',{name:'Export person media',exact:true});assert(await d.getByRole('button',{name:'Confirm',exact:true}).isDisabled());await d.getByLabel('Destination folder',{exact:true}).fill(path.join(root,'out/web-smoke/p5-8/no-such-folder'));await d.getByRole('button',{name:'Confirm',exact:true}).click();await d.getByRole('alert').getByText('Selected folder does not exist',{exact:true}).waitFor();const folder=path.join(root,'out/web-smoke/p5-8/export');await mkdir(folder,{recursive:true});await d.getByLabel('Destination folder',{exact:true}).fill(folder);await d.getByRole('radio',{name:'Move media',exact:true}).check();assert(await d.getByRole('button',{name:'Confirm',exact:true}).isDisabled());await d.getByLabel('Move the original files to this folder.',{exact:true}).check();await d.getByRole('radio',{name:'Copy media',exact:true}).check();await confirm('Export person media');await page.getByText('Media export started. Progress is available under Tasks.',{exact:true}).waitFor();execFileSync(python,[fileURLToPath(new URL('./people-fixture.py',import.meta.url)),'complete-export']);await page.getByText(/Media export: Completed/).waitFor();const reads=requests.filter(r=>/\/api\/tasks\/[^/?]+$/.test(r.url)&&!r.url.endsWith('/active')&&!r.url.endsWith('/completed')).length;await page.waitForTimeout(1800);assert.equal(requests.filter(r=>/\/api\/tasks\/[^/?]+$/.test(r.url)&&!r.url.endsWith('/active')&&!r.url.endsWith('/completed')).length,reads);
+ });
+ await check('person tags create/assign/remove use normalized real APIs',async()=>{
+  await tab('Tags');await page.getByLabel('Add or create a tag',{exact:true}).fill('New Person Tag');await page.getByRole('option',{name:/Create.*New Person Tag/}).click();await page.getByRole('link',{name:'new person tag',exact:true}).waitFor();assert((await api('/api/person/1')).tags.some(t=>t.name==='new person tag'));await page.getByRole('button',{name:'Remove tag new person tag',exact:true}).click();await page.getByRole('link',{name:'new person tag',exact:true}).waitFor({state:'hidden'});
+ });
+ await check('bulk person delete freezes selection and updates real list',async()=>{
+  reset();await page.goto(base+'/people');await page.getByLabel('Filter by name',{exact:true}).fill('Search Person 65');await page.waitForFunction(()=>document.querySelectorAll('[data-person-id]').length===1);await page.getByRole('button',{name:'Select People',exact:true}).click();await page.getByRole('checkbox',{name:'Search Person 65',exact:true}).click();await page.getByRole('button',{name:'Delete Selected',exact:true}).click();await confirm('Delete Selected People','Delete');await page.getByText('Deleted 1 people; 0 skipped.',{exact:true}).waitFor();assert.equal((await api('/api/person/?name=Search%20Person%2065')).items.length,0);
+ });
+ await check('mobile light layout, presentation mode and disabled-people direct routes',async()=>{
+  const mobile=await browser.newContext({viewport:{width:390,height:844}});const p=await mobile.newPage();await p.addInitScript(()=>localStorage.setItem('themeMode','light'));await p.goto(base+'/person/1');await p.locator('.person-hero').waitFor();assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await p.screenshot({path:path.join(output,'person-mobile-light.png')});await mobile.close();
+  const ro=await browser.newContext();await ro.route('**/person/1',async r=>{const response=await r.fetch();let body=await response.text();body=body.replace(/("VITE_API_PRESENTATION_MODE"\s*:\s*)"[^"]*"/,'$1"true"');await r.fulfill({response,body});});const q=await ro.newPage();const writes=[];q.on('request',r=>{if(!['GET','HEAD','OPTIONS'].includes(r.method()))writes.push(r.url());});await q.goto(base+'/person/1');await q.locator('.person-hero').waitFor();assert.equal(await q.getByRole('button',{name:'Save person',exact:true}).count(),0);await q.getByRole('tab',{name:'Faces',exact:true}).click();await q.locator('[data-face-id]').first().waitFor();assert.equal(await q.locator('.face-select').count(),0);assert.deepEqual(writes,[]);await ro.close();
+  const off=await browser.newContext();await off.route('**/person/1',async r=>{const response=await r.fetch();await r.fulfill({response,body:(await response.text()).replace(/("VITE_API_ENABLE_PEOPLE"\s*:\s*)"[^"]*"/,'$1"false"')});});const o=await off.newPage();await o.goto(base+'/person/1');await o.getByRole('heading',{name:'People disabled!',exact:true}).waitFor();await off.close();
+ });
+ assert.deepEqual(errors,[]);
+}finally{await writeFile(path.join(output,'report.json'),JSON.stringify({browser:browser.version(),results,errors,requests,notes:'Real Rust APIs. Deterministic synthetic sqlite-vec face/person vectors; no ML inference. Public tiles unused.'},null,2));await browser.close();}
+console.log(`${results.filter(r=>r.status==='passed').length}/${results.length} people groups passed`);if(errors.length||results.some(r=>r.status!=='passed'))process.exitCode=1;

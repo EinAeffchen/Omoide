@@ -354,3 +354,19 @@ Semantic text/scene/image successes use contract-shaped fixtures assembled from
 real profile DTOs; this suite does **not** run CLIP inference. Backend search/ML
 parity remains P4-4/Phase 2, and whole-app testing remains P5-13. Reports and
 screenshots go to `out/web-smoke/p5-7/browser`; the usual environment overrides apply.
+
+
+For `npm run test:people`, use a new **p5-8** disposable profile with the same
+empty media_dirs, disabled processors/auto-scan and `--contract` setup. Seed its
+empty DB using `.venv/Scripts/python.exe rust/crates/omoide-web/tests/browser/people-fixture.py seed`
+from the repository root, then serve it on port 8136 and run from `tests/browser`.
+The fixture needs ffmpeg and sqlite-vec in the Python environment. It creates
+80 media, 65 people, confirmed/orphan video faces, tags, timeline events,
+relationship rows and deterministic 512-dimensional vectors. Reset touches only
+that fixed profile; no app imports or inference. Thirteen Chrome groups cover
+list/selection/paging, profile edits, filters/unmatch, face curation, real vector
+suggestions/similarities, merge, graph controls/cleanup, event CRUD, export path and
+move acknowledgement/status, tags, bulk deletion and mobile/read-only flags.
+Export launch uses the real API with the contract worker-skip header; terminal
+status is a fixture, not a filesystem copy test. Native picker/OS integration
+remains P6-3. Reports: `out/web-smoke/p5-8/browser`.

@@ -4,7 +4,7 @@ mod home;
 mod model;
 mod selection;
 use dioxus::prelude::*;
-pub use grid::{CursorMediaGrid, MediaCard, MediaListPage, SelectableMediaTile};
+pub use grid::{CardMedia, CursorMediaGrid, MediaCard, MediaListPage, SelectableMediaTile};
 pub use home::HomePage;
 pub use model::MediaListState;
 pub use selection::{SelectionActionBar, SelectionControls};

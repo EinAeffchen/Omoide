@@ -169,6 +169,35 @@ pub struct ApiClient {
 }
 
 impl ApiClient {
+    pub async fn get<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: Query,
+        signal: Option<web_sys::AbortSignal>,
+    ) -> Result<T, ApiError> {
+        self.request(Method::Get, path)
+            .query(query)
+            .abort_signal(signal)
+            .read()
+            .await
+    }
+    pub async fn action(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, ApiError> {
+        let request = self.request(method, path);
+        let request = if let Some(body) = body {
+            request.json(&body)?
+        } else {
+            request
+        };
+        request
+            .send::<Value>()
+            .await
+            .map(|v| v.unwrap_or(Value::Null))
+    }
     pub fn new(presentation_mode: bool) -> Self {
         Self { presentation_mode }
     }

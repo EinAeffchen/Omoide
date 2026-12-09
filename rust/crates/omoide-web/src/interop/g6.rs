@@ -16,6 +16,7 @@ pub struct GraphOptions {
     pub dark: bool,
     pub spacing: f64,
     pub fit_revision: u32,
+    pub weighted_layout: bool,
 }
 impl Default for GraphOptions {
     fn default() -> Self {
@@ -26,6 +27,7 @@ impl Default for GraphOptions {
             dark: true,
             spacing: 160.0,
             fit_revision: 0,
+            weighted_layout: false,
         }
     }
 }
