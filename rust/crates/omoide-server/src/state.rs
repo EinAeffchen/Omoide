@@ -14,6 +14,11 @@ use omoide_tasks::scheduler::{AutoScanScheduler, Job, scheduled_scan_job};
 use omoide_tasks::session::Session;
 use tokio::runtime::Handle;
 
+/// The desktop event loop owns native dialogs; the HTTP worker only awaits
+/// its reply. Server/Docker builds never depend on a windowing toolkit.
+pub type DirectoryPicker =
+    dyn Fn() -> tokio::sync::oneshot::Receiver<Result<String, String>> + Send + Sync;
+
 /// `get_app_version()`: `OMOIDE_VERSION`, else the crate version (Python
 /// falls back to the package metadata and pyproject, which carry the same
 /// version).
@@ -39,6 +44,8 @@ pub struct AppState {
     pub static_dir: PathBuf,
     scheduler: OnceLock<AutoScanScheduler>,
     contract_mode: AtomicBool,
+    pub directory_picker: OnceLock<Arc<DirectoryPicker>>,
+    pub directory_picker_gate: tokio::sync::Semaphore,
     /// `app/api/search.py`'s person name cache.
     pub person_names: crate::person_names::PersonNames,
 }
@@ -62,6 +69,8 @@ impl AppState {
             static_dir,
             scheduler: OnceLock::new(),
             contract_mode: AtomicBool::new(false),
+            directory_picker: OnceLock::new(),
+            directory_picker_gate: tokio::sync::Semaphore::new(1),
             person_names: Default::default(),
         })
     }

@@ -1,7 +1,6 @@
 //! `app/api/config.py`: the settings (read, save, reload), the RAM++ model
 //! status and the profiles. The whole router is closed in presentation mode
-//! (`presentation::writable_guard`). `GET /pick-directory` comes with the
-//! desktop shell (P6, `rfd`).
+//! (`presentation::writable_guard`). The desktop event loop owns the native picker.
 
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
@@ -30,6 +29,23 @@ use crate::routes::{no_content, with_session};
 use crate::state::AppState;
 
 // ---- settings ----
+
+/// `GET /api/config/pick-directory`: cancellation is a successful empty path.
+pub async fn pick_directory(State(state): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
+    docker_guard(&state, "Folder picker not available in Docker.")?;
+    let picker = state.directory_picker.get().ok_or_else(|| {
+        ApiError::internal("Folder picker failed: no desktop window is available.")
+    })?;
+    let _permit = state
+        .directory_picker_gate
+        .try_acquire()
+        .map_err(|_| ApiError::new(StatusCode::CONFLICT, "A folder picker is already open."))?;
+    let path = picker()
+        .await
+        .map_err(|e| ApiError::internal(format!("Folder picker failed: {e}")))?
+        .map_err(|e| ApiError::internal(format!("Folder picker failed: {e}")))?;
+    Ok(Json(json!({"path": path})))
+}
 
 /// `reload_settings()`: loads config.yaml of the active profile again and
 /// applies it: the settings, the database (a new pool when the profile's

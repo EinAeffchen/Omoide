@@ -4,7 +4,10 @@ use super::{
 };
 use crate::{
     api::{ApiClient, Method, Query, RequestAbort, tasks::Processor},
-    ui::{Button, ButtonVariant, Choice, Dialog, LinearProgress, Select, Switch, Tabs, TextField},
+    ui::{
+        Button, ButtonVariant, Choice, Dialog, DirectoryPickerButton, LinearProgress, Select,
+        Switch, Tabs, TextField,
+    },
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
@@ -21,7 +24,8 @@ pub fn MediaDirectories(
         .unwrap_or_default();
     let mut remove = use_signal(|| None::<usize>);
     let mut accepted = use_signal(|| false);
-    rsx! {section{aria_label:"Media directories",h2{"Media Directories"}p{"Enter absolute paths to media folders. Directory browsing will be available in the desktop shell."}
+    rsx! {section{aria_label:"Media directories",h2{"Media Directories"}p{"Enter absolute paths to media folders, or browse in the desktop app."}
+            DirectoryPickerButton{onselect:move |path|{if let Some(dirs)=draft.write()["general"]["media_dirs"].as_array_mut(){dirs.push(json!({"path":path,"read_only":false}));}}}
             for (index,dir) in dirs.iter().enumerate(){div{class:"media-directory",key:"{index}",TextField{id:format!("media-directory-{index}"),label:format!("Media directory #{}",index+1),value:dir["path"].as_str().unwrap_or_default(),oninput:move |value|draft.write()["general"]["media_dirs"][index]["path"]=json!(value)}Switch{label:format!("Read only directory #{}",index+1),checked:dir["read_only"]==true,onchange:move |value|draft.write()["general"]["media_dirs"][index]["read_only"]=json!(value)}Button{variant:ButtonVariant::Quiet,onclick:move |_|{accepted.set(false);remove.set(Some(index));},"Remove directory #{index+1}"}}}
             Button{variant:ButtonVariant::Secondary,onclick:move |_|{if let Some(dirs)=draft.write()["general"]["media_dirs"].as_array_mut(){dirs.push(json!({"path":"","read_only":false}));}},"Add directory"}
             Dialog{open:remove().is_some(),title:"Remove media directory?",onclose:move |_|remove.set(None),p{"Indexed media for this directory will be removed when you save. The original files are kept."}p{{remove().and_then(|i|dirs.get(i)).and_then(|v|v["path"].as_str()).unwrap_or_default().to_owned()}}

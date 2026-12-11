@@ -2,6 +2,7 @@
 # .SHELLFLAGS := -ec
 
 ENV_FILE ?= omoide.env
+DOCKERFILE ?= Dockerfile
 VERSION_FILE := app/VERSION
 VERSION := $(shell type $(subst /,\,$(VERSION_FILE)))
 DOCKER_TARGETS := docker-start docker-down push
@@ -57,6 +58,7 @@ backup:
 
 build-image:
 	docker buildx build \
+		--file "$(DOCKERFILE)" \
 		--platform linux/amd64,linux/arm64/v8 \
 		--build-arg APP_VERSION=${VERSION} \
 		-t einaeffchen/omoide:latest \

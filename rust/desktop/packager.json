@@ -1,0 +1,13 @@
+{
+  "productName": "Omoide Rust Preview",
+  "identifier": "io.github.einaeffchen.omoide.rust",
+  "description": "Local photo and video library",
+  "homepage": "https://github.com/EinAeffchen/Omoide",
+  "authors": ["Omoide contributors"],
+  "publisher": "Omoide",
+  "category": "Photography",
+  "binaries": [{"path": "omoide-desktop", "main": true}],
+  "nsis": {"installMode": "currentUser"},
+  "macos": {"minimumSystemVersion": "12.0", "signingIdentity": "-"},
+  "deb": {"depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0", "libheif1", "ffmpeg", "xdg-utils"]}
+}

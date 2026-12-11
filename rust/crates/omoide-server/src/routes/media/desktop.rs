@@ -220,15 +220,7 @@ pub async fn open_media_file(
     let Some(file) = file else {
         return Err(ApiError::not_found("Media file not found"));
     };
-    let opened = if cfg!(windows) {
-        // `os.startfile`: the file's default application.
-        Command::new("explorer.exe").arg(&file).spawn().map(drop)
-    } else if cfg!(target_os = "macos") {
-        Command::new("open").arg(&file).spawn().map(drop)
-    } else {
-        Command::new("xdg-open").arg(&file).spawn().map(drop)
-    };
-    opened.map_err(|e| {
+    opener::open(&file).map_err(|e| {
         ApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Failed to open file: {e}"),

@@ -41,8 +41,10 @@ base64.workspace = true
 percent-encoding.workspace = true
 regex.workspace = true
 chrono.workspace = true
+opener.workspace = true
 
 [features]
+gpu = ["omoide-ml/cuda", "omoide-ml/tensorrt"]
 # Forwarded so tests can load onnxruntime from a path (ORT_DYLIB_PATH).
 load-dynamic = ["omoide-ml/load-dynamic", "omoide-tasks/load-dynamic"]
 

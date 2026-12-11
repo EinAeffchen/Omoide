@@ -7,6 +7,61 @@
 
 mod common;
 
+#[tokio::test(flavor = "multi_thread")]
+async fn directory_picker_contract_and_guards() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let f = fixture().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    assert!(
+        f.state
+            .directory_picker
+            .set(Arc::new(move || {
+                let (send, recv) = tokio::sync::oneshot::channel();
+                let n = count.fetch_add(1, Ordering::SeqCst);
+                let _ = send.send(match n {
+                    0 => Ok("C:/Photos/旅行".into()),
+                    1 => Ok(String::new()),
+                    _ => Err("native failure".into()),
+                });
+                recv
+            }))
+            .is_ok()
+    );
+    let (status, _, body) = f.get("/api/config/pick-directory").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"path":"C:/Photos/旅行"}));
+    let (status, _, body) = f.get("/api/config/pick-directory").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"path":""}));
+    assert_eq!(
+        f.get("/api/config/pick-directory").await.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    let permit = f.state.directory_picker_gate.acquire().await.unwrap();
+    assert_eq!(
+        f.get("/api/config/pick-directory").await.0,
+        StatusCode::CONFLICT
+    );
+    drop(permit);
+    let mut settings = (*f.state.settings()).clone();
+    settings.general.is_docker = true;
+    f.state.set_settings(settings.clone());
+    let (status, _, body) = f.get("/api/config/pick-directory").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["detail"], "Folder picker not available in Docker.");
+    settings.general.presentation_mode = true;
+    f.state.set_settings(settings);
+    assert_eq!(
+        f.get("/api/config/pick-directory").await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+}
+
 use std::path::PathBuf;
 
 use axum::http::StatusCode;

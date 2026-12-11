@@ -2,11 +2,13 @@
 //! writes application settings or makes an API request.
 mod controls;
 pub mod demo;
+mod directory;
 mod feedback;
 mod infinite;
 mod overlays;
 
 pub use controls::*;
+pub use directory::DirectoryPickerButton;
 pub use feedback::*;
 pub use infinite::*;
 pub use overlays::*;

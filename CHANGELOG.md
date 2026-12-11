@@ -7,6 +7,8 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Added
 
+- Rust desktop preview with an in-process server, native folder browsing, startup diagnostics, single-instance focus and Windows installer packaging.
+
 - Initial Rust/Dioxus frontend foundation with existing page URLs, responsive navigation, runtime feature flags, light/dark theme, and a typed API client.
 - Shared Dioxus UI components and an interactive demo with keyboard navigation, dialogs, autocomplete, notifications, and infinite loading; verified in Chrome at desktop and mobile sizes.
 - Dioxus map and relationship graph components with clustered media markers, location selection, weighted relationships, and an API-backed demo; verified in Chrome using an isolated Rust server.
@@ -21,6 +23,9 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 - Dioxus configuration and statistics pages with persistent settings, face presets, widgets, processor controls, profile management, directory/video acknowledgements, charts and linked library breakdowns. All 31 product pages are implemented.
 
 - Completed frontend validation against the Rust backend: every product page plus real CLIP text, image and scene search, verified in Chrome with disposable data.
+- Optional Rust CPU Docker image for amd64 and arm64, with the Dioxus frontend, persistent data/model caches, HEIC/video support and the existing Compose/env-file interface.
+- Rust GPU Docker flavor with CUDA 13, TensorRT acceleration, persistent engine caches and automatic CPU fallback when no GPU is available.
+- Standalone Rust test Compose setup with CPU/NVIDIA options, a sample-media folder, a separate persistent data volume and localhost access on port 18123.
 
 ### Changed
 

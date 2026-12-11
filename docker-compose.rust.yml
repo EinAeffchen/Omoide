@@ -1,0 +1,31 @@
+# Standalone Rust/Dioxus test system; run from the repository root.
+# CPU: docker compose -f docker-compose.rust.yml up --build -d --wait
+# NVIDIA: add -f rust/compose.gpu.yaml before "up".
+name: omoide-rust-test
+
+services:
+  omoide:
+    image: ${OMOIDE_RUST_IMAGE:-omoide-rust:local}
+    build:
+      context: .
+      dockerfile: rust/Dockerfile
+      args:
+        APP_VERSION: ${APP_VERSION:-0.7.7}
+        APP_UID: ${APP_UID:-1000}
+        APP_GID: ${APP_GID:-1000}
+    init: true
+    ports:
+      - "127.0.0.1:${OMOIDE_RUST_TEST_PORT:-18123}:8123"
+    environment:
+      OMOIDE_GENERAL__DOMAIN: "http://localhost:${OMOIDE_RUST_TEST_PORT:-18123}"
+    volumes:
+      # Put disposable copies here to test imports, edits and deletion.
+      - type: bind
+        source: ${OMOIDE_RUST_TEST_MEDIA_DIR:-./rust-test/media}
+        target: /app/media
+      # Separate database, thumbnails, settings, models and TensorRT engines.
+      - rust-test-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  rust-test-data:

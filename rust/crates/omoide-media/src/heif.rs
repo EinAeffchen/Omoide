@@ -96,13 +96,29 @@ fn library_path() -> PathBuf {
     if let Some(path) = std::env::var_os("OMOIDE_LIBHEIF_PATH").filter(|p| !p.is_empty()) {
         return PathBuf::from(path);
     }
-    PathBuf::from(if cfg!(windows) {
+    let name = if cfg!(windows) {
         "libheif.dll"
     } else if cfg!(target_os = "macos") {
         "libheif.1.dylib"
     } else {
         "libheif.so.1"
-    })
+    };
+    // Native packages need an absolute path (Windows' altered search order),
+    // independent of the shortcut's working directory. Other installs keep
+    // loading the system library as before.
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let candidates = [
+            dir.join(name),
+            dir.join("../Resources").join(name),
+            dir.join("../lib").join(exe.file_name().unwrap()).join(name),
+        ];
+        if let Some(path) = candidates.into_iter().find(|p| p.is_file()) {
+            return path;
+        }
+    }
+    PathBuf::from(name)
 }
 
 fn open_library(path: &std::path::Path) -> Result<libloading::Library, libloading::Error> {

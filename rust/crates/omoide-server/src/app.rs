@@ -371,6 +371,7 @@ fn config_api(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         ))
     };
     Router::new()
+        .route("/api/config/pick-directory", w(get(config::pick_directory)))
         .route(
             "/api/config/reload",
             w(post(config::reload_settings_endpoint)),

@@ -1,7 +1,7 @@
 use crate::{
     api::{ApiClient, Method, Query},
     data::use_read,
-    ui::{Button, ButtonVariant, TextField},
+    ui::{Button, ButtonVariant, DirectoryPickerButton, TextField},
 };
 use dioxus::prelude::*;
 use omoide_types::{ProfileHealth, ProfilesResponse};
@@ -88,6 +88,6 @@ pub fn Profiles(mut selected: Signal<Option<String>>, mut active: Signal<String>
         if let Some(Err(e))=profiles(){p{role:"alert","{e}"}Button{variant:ButtonVariant::Secondary,onclick:move |_|profiles.restart(),"Retry profiles"}}
         if let Some(Ok(profiles))=profiles(){h2{"All Profiles"}for profile in profiles.profiles{div{class:"profile-entry",key:"{profile.path}",label{input{r#type:"radio",name:"settings-profile",aria_label:format!("Select profile {}",profile.name),checked:selected.read().as_deref()==Some(profile.path.as_str()),disabled:blocked || busy(),onchange:{let path=profile.path.clone();move |_|selected.set(Some(path.clone()))}}strong{"{profile.name}"}span{class:"setting-path","{profile.path}"}}Button{variant:ButtonVariant::Quiet,disabled:blocked || busy() || profile.path==profiles.active_path,onclick:{let path=profile.path.clone();move |_|action.call(("remove".into(),path.clone()))},"Remove profile {profile.name}"}}}}
         if selected.read().as_ref().is_some_and(|path|path!=&active()){p{role:"status","The selected profile becomes active when you Save."}}
-        fieldset{disabled:blocked || busy(),class:"action-fields",h2{"Add or create a profile"}TextField{id:"new-profile-name",label:"Profile name",value:name(),oninput:move |v|name.set(v)}TextField{id:"new-profile-path",label:"Profile directory",value:path(),oninput:move |v|path.set(v),hint:"Enter an absolute path. Directory browsing will be available in the desktop shell."}div{class:"library-toolbar",Button{disabled:path.read().trim().is_empty(),onclick:move |_|action.call(("add".into(),path())),"Add Existing"}Button{disabled:path.read().trim().is_empty() || name.read().trim().is_empty(),onclick:move |_|action.call(("create".into(),path())),"Create profile"}Button{variant:ButtonVariant::Secondary,disabled:path.read().trim().is_empty(),onclick:move |_|selected.set(Some(path().trim().to_owned())),"Select relocated profile"}}}
+        fieldset{disabled:blocked || busy(),class:"action-fields",h2{"Add or create a profile"}TextField{id:"new-profile-name",label:"Profile name",value:name(),oninput:move |v|name.set(v)}TextField{id:"new-profile-path",label:"Profile directory",value:path(),oninput:move |v|path.set(v),hint:"Enter an absolute path, or browse in the desktop app."}DirectoryPickerButton{disabled:blocked || busy(),onselect:move |v|path.set(v)}div{class:"library-toolbar",Button{disabled:path.read().trim().is_empty(),onclick:move |_|action.call(("add".into(),path())),"Add Existing"}Button{disabled:path.read().trim().is_empty() || name.read().trim().is_empty(),onclick:move |_|action.call(("create".into(),path())),"Create profile"}Button{variant:ButtonVariant::Secondary,disabled:path.read().trim().is_empty(),onclick:move |_|selected.set(Some(path().trim().to_owned())),"Select relocated profile"}}}
     }}
 }

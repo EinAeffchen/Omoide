@@ -1,0 +1,15 @@
+# docker compose -f docker-compose.yml -f rust/compose.yaml -f rust/compose.gpu.yaml up --build -d
+# Standalone test setup: docker compose -f docker-compose.rust.yml -f rust/compose.gpu.yaml up --build -d --wait
+services:
+  omoide:
+    image: ${OMOIDE_RUST_IMAGE:-omoide-rust:gpu}
+    build:
+      args:
+        OMOIDE_BUILD_FLAVOR: gpu
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
