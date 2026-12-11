@@ -161,4 +161,6 @@ omoide.env
 /out/desktop*/
 /out/desktop*.log
 /out/release/
+/out/beta*/
+/out/python-reference*/
 /rust-test/

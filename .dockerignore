@@ -1,25 +1,24 @@
-node_modules
-media/
-mnt/
-# Git
-.git
-.gitignore
-
-# Docker
-.dockerignore
-Dockerfile
-
-# Python
-__pycache__/
-*.pyc
-venv/
-.venv/
-
-# Node.js - CRITICAL
-node_modules/
-frontend/node_modules/
-npm-debug.log
-
-# IDE / OS specific
-.vscode/
-.idea/
+# Dedicated allowlist: no profiles, model caches, credentials or Python/React
+# application enter the Rust build context. `docker build -f rust/Dockerfile .`
+**
+!rust/
+!rust/**
+rust/target/
+rust/**/node_modules/
+rust/**/test-results/
+rust/**/.env
+rust/**/.env.*
+rust/**/.git/
+rust/**/__pycache__/
+rust/**/*.onnx
+rust/crates/omoide-web/dist/
+rust/Dockerfile*
+rust/compose*.yaml
+rust/README.md
+!scripts/
+scripts/**
+!scripts/rust_port/
+scripts/rust_port/**
+!scripts/rust_port/build_web.py
+!LICENSE.md
+!THIRD_PARTY_NOTICES.md

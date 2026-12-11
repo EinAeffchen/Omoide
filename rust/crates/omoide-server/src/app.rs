@@ -19,7 +19,9 @@ use crate::cors::{Cors, cors};
 use crate::error::method_not_allowed;
 use crate::files;
 use crate::presentation;
-use crate::routes::media::{core, desktop, folders, geotagging, listing, playback, scenes};
+use crate::routes::media::{
+    core, desktop, folders, geotagging, listing, playback, preview, scenes,
+};
 use crate::routes::person::{appearances, merging, relationships, timeline};
 use crate::routes::review::{broken, duplicates, missing, simple};
 use crate::routes::{
@@ -43,6 +45,10 @@ pub fn guarded(
 fn guarded_api(state: &Arc<AppState>) -> Router<Arc<AppState>> {
     let r = |route| guarded(route, state);
     Router::new()
+        .route(
+            "/api/media/{media_id}/preview",
+            r(get(preview::get).post(preview::retry)),
+        )
         // api/processors.py
         .route(
             "/api/media/{media_id}/processors/{processor_name}",

@@ -15,9 +15,13 @@ never imported (scripts/rust_port/_isolate.py is not needed).
 
 import ast
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _isolate import python_source_root
 
 REPO = Path(__file__).resolve().parents[2]
 CASE = REPO / "docs" / "rust-port" / "fixtures" / "out" / "cluster" / "real_faces"
@@ -25,7 +29,7 @@ THRESHOLD, MARGIN, CAP, KMAX = 0.62, 0.05, 64, 3
 
 
 def load_prototype_function():
-    source = (REPO / "app" / "tasks" / "clustering_algorithms.py").read_text(encoding="utf-8")
+    source = (python_source_root() / "app" / "tasks" / "clustering_algorithms.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "compute_person_prototypes")
     namespace = {"np": np}

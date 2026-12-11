@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="frontend/public/brand/omoide_header_dark.png" alt="logo" width="200"/>
+  <img src="rust/assets/brand/omoide_header_dark.png" alt="logo" width="200"/>
 </div>
 
 [![Buy Me a Coffee](https://img.shields.io/badge/buy%20me%20a%20coffee-donate-yellow?logo=buymeacoffee&style=flat-square)](https://buymeacoffee.com/einaeffchen)
@@ -97,44 +97,35 @@ Perfect for NAS or always-on servers.
 
 3.  **Run**:
     ```bash
-    docker compose up -d
+    docker compose up --build -d
     ```
 
 4.  **Open**: `http://localhost:8123`
 
-> **Note for arm64**: Ensure `sqlite-vec` matches your platform (e.g. 0.1.7a2) and build with `docker buildx` or `make build-image-arm64`. Alternatively use the Docker Hub image as set in the docker-compose.yml
+The default Dockerfile builds the Rust server and Dioxus web app for amd64 or arm64. SQLite vector search is bundled. The existing media/data mounts, environment file and port remain supported. `make build-image` publishes this Rust image to Docker Hub only when explicitly invoked.
 
 ---
 
 ## 🖥️ Quick Start (Desktop Development)
 
-Requirements: Python 3.12+, FFmpeg, Node 18+.
-For Windows: .NET Framework [Download .NET](https://dotnet.microsoft.com/en-us/download/dotnet-framework)
+The application uses Rust and Dioxus. Start with the [native build guide](rust/desktop/README.md) for platform prerequisites and complete installer/archive builds.
 
 ```bash
-# 1. Build Frontend
-cd frontend && npm ci && npm run build && cd ..
-
-# 2. Run Backend
-uvicorn app.main:app --host 127.0.0.1 --port 8123
+make rust-tools
+make build       # release web bundle and desktop app
+make up          # run the staged app
+make dev         # rebuild web UI and run
 ```
 
-To build a standalone binary (the exact same build path used by GitHub
-Actions):
-```bash
-uv run python scripts/build_desktop.py
-```
+The Python build helpers require Python 3.13+. The packaged application runs without Python or Node. Windows builds provision checksum-verified NASM under `out/tools`; Linux/macOS require NASM in PATH for JPEG SIMD. See the guide for ONNX Runtime, FFmpeg, libheif and platform libraries.
 
-This command installs the frontend from `package-lock.json`, synchronizes the
-locked Python build environment, stamps the version, builds `main.spec`, and
-applies the Windows VC runtime workaround. Do not use the ignored legacy
-`local.spec` for release testing.
+`make release` updates the Rust workspace version and changelog, commits and tags, then pushes to start hosted native and CPU/GPU image builds. The optional Python reference environment has an independent tooling version.
 
-The Rust desktop preview has a separate [build and release guide](rust/desktop/README.md).
-Its GitHub workflow builds Windows x64, Linux x64 and macOS Apple Silicon
-installers and complete app archives. Use those packages rather than the
-unbundled executable in `rust/target/release`. `make release` synchronizes both
-stacks' versions and starts the hosted release builds after pushing the tag.
+### Existing profiles and rollback
+
+Existing databases, thumbnails, models and configuration are reused without reprocessing. Validate an upgrade on a profile copy first. Historical timestamp values are preserved; new record timestamps use UTC, and capture/EXIF wall times retain their existing meaning. See the [beta evidence and timestamp policy](docs/rust-port/BETA.md).
+
+The last Python/React source and packages remain available at [v0.7.9](https://github.com/EinAeffchen/Omoide/releases/tag/v0.7.9). For parity and rollback tools, `python scripts/rust_port/python_reference.py` extracts that pinned local Git tag into ignored `out/python-reference-v0.7.9`. It does not fetch from the network or open a profile. `uv sync --frozen` installs the optional reference dependencies; the Rust product does not use them. Run rollback checks on copies, as described in the beta guide.
 
 ---
 
@@ -172,7 +163,7 @@ Omoide skips hidden folders (like Syncthing's `.stversions`) and files that are 
 
 ## 🧩 How It Works
 
-- **Backend**: [FastAPI](https://fastapi.tiangolo.com/) + [SQLModel](https://sqlmodel.tiangolo.com/) (SQLite).
+- **Backend**: [axum](https://github.com/tokio-rs/axum) + [SQLx](https://github.com/launchbadge/sqlx) (SQLite), written in Rust.
 - **Vector Search**: [sqlite-vec](https://github.com/asg017/sqlite-vec) for high-performance similarity search.
 - **AI Models**:
     - **Vision**: [OpenCLIP](https://huggingface.co/docs/hub/open_clip) models (ONNX exports) for embeddings and search.
@@ -180,7 +171,7 @@ Omoide skips hidden folders (like Syncthing's `.stversions`) and files that are 
     - **Faces**: [InsightFace](https://github.com/deepinsight/insightface) (ONNX) for detection and recognition.
     - **Clustering**: [HDBSCAN](https://scikit-learn.org/stable/modules/generated/sklearn.cluster.HDBSCAN.html)/[Chinese Whispers](https://chinese-whispers.readthedocs.io/latest/tutorial/) for grouping faces.
     - **Scene detection**: [scenedetect](https://www.scenedetect.com/)
-- **Frontend**: [React](https://react.dev/) + [MUI](https://mui.com/).
+- **Frontend**: [Dioxus](https://dioxuslabs.com/) (Rust/WebAssembly).
 
 ---
 

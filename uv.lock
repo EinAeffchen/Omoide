@@ -893,8 +893,8 @@ wheels = [
 ]
 
 [[package]]
-name = "omoide"
-version = "0.7.9"
+name = "omoide-reference-tools"
+version = "0.0.0"
 source = { virtual = "." }
 dependencies = [
     { name = "alembic" },

@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
   push:
     branches: [rust-port]
-    paths: ["rust/**", ".github/workflows/rust.yml"]
+    paths: ["rust/**", "scripts/rust_port/ensure_nasm.py", ".github/workflows/rust.yml"]
   pull_request:
-    paths: ["rust/**", ".github/workflows/rust.yml"]
+    paths: ["rust/**", "scripts/rust_port/ensure_nasm.py", ".github/workflows/rust.yml"]
 
 defaults:
   run:
@@ -25,6 +25,15 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
+      - name: Linux JPEG SIMD prerequisites
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y cmake nasm
+      - name: macOS JPEG SIMD prerequisites
+        if: runner.os == 'macOS'
+        run: command -v nasm || brew install nasm
+      - name: Pinned Windows NASM for JPEG SIMD
+        if: runner.os == 'Windows'
+        run: python ../scripts/rust_port/ensure_nasm.py --github-path
       # rustup picks up rust/rust-toolchain.toml (pinned version + components)
       - name: Toolchain
         run: rustup show active-toolchain || rustup toolchain install

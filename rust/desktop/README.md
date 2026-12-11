@@ -1,5 +1,11 @@
 # Rust desktop preview (P6-3)
 
+Native builds require JPEG SIMD. The desktop build helper automatically
+provisions verified portable NASM 2.16.03 on Windows; `--offline` uses the
+existing verified cache. Linux/Intel macOS require `nasm` on PATH, and
+Apple Silicon builds use NEON. A missing SIMD build prerequisite fails the
+build instead of silently producing a slow scalar JPEG decoder.
+
 The native shell runs the same axum backend and release WASM frontend as Docker.
 Windows uses WebView2 and DirectML, macOS uses WKWebView and CoreML, and Linux
 uses WebKitGTK and CPU inference. This remains a preview: macOS, Intel macOS

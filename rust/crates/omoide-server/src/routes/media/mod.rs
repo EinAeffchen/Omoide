@@ -6,4 +6,5 @@ pub mod folders;
 pub mod geotagging;
 pub mod listing;
 pub mod playback;
+pub mod preview;
 pub mod scenes;

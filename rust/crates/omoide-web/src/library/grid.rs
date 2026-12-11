@@ -326,6 +326,8 @@ pub fn MediaCard(
     let current = use_route::<Route>();
     let mut busy = use_signal(|| false);
     let mut failed = use_signal(|| false);
+    let mut recovered_preview = use_signal(|| None::<String>);
+    let mut preview_revision = use_signal(|| 0_u32);
     let mut hover = use_signal(|| false);
     let selecting = store.selection.read().enabled;
     let selected = store.selection.read().ids.contains(&media.id);
@@ -367,6 +369,9 @@ pub fn MediaCard(
                 .unwrap_or(&format!("{}.jpg", media.id)),
         )
     };
+    let src = recovered_preview()
+        .map(|url| format!("{url}?retry={}", preview_revision()))
+        .unwrap_or(src);
     let id = media.id;
     let dimensions = media
         .width
@@ -386,7 +391,7 @@ pub fn MediaCard(
                 let _=transfer.set_data("text/plain",&drag_path);let _=transfer.set_data("DownloadURL",&format!("{}:{}:{}",mime(&drag_name),drag_name,drag_url));let _=transfer.set_data("text/html",&format!("<img src=\"{}\">",drag_url));event.stop_propagation();
             },
             img{src,alt:media.filename.clone(),loading:"lazy",class:if failed(){"media-thumb broken"}else{"media-thumb"},onerror:move |_|failed.set(true)}
-            if failed(){span{class:"media-image-error","Preview unavailable"}}
+            if failed(){span{class:"media-image-error",crate::ui::PreviewRecovery{media_id:id,onready:move |url|{recovered_preview.set(Some(url));preview_revision+=1;failed.set(false);}}}}
             if video && hover() && !selecting && let Some(Some(src))=preview(){video{src,autoplay:true,muted:true,r#loop:true,playsinline:true,preload:"metadata",class:"media-preview",aria_hidden:"true",onmounted:move |event|mute_preview(&event.data())}}
             if video{span{class:"media-duration","▶ {duration_label(media.duration.unwrap_or(0.0))}"}}
             span{class:"media-dimensions","{dimensions}"}

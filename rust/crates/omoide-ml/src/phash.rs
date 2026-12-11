@@ -26,9 +26,9 @@ fn luma(r: u8, g: u8, b: u8) -> u8 {
 /// alpha; `I;16` clips at 255 (`I16_L`); 16-bit RGB files open as 8-bit RGB
 /// from the high bytes (`RGB;16B`).
 pub fn pillow_convert_l(img: &DynamicImage) -> GrayImage {
-    let rgb_luma = |w: u32, h: u32, px: &mut dyn Iterator<Item = [u8; 3]>| {
+    fn rgb_luma(w: u32, h: u32, px: impl Iterator<Item = [u8; 3]>) -> GrayImage {
         GrayImage::from_raw(w, h, px.map(|[r, g, b]| luma(r, g, b)).collect()).expect("image size")
-    };
+    }
     let (w, h) = (img.width(), img.height());
     match img {
         DynamicImage::ImageLuma8(g) => g.clone(),

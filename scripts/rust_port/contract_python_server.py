@@ -20,7 +20,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _isolate import REPO_ROOT, assert_isolated, isolate  # noqa: E402
+from _isolate import prepare_reference_static, python_source_root
+from _isolate import assert_isolated, isolate  # noqa: E402
 
 SKIP_TASKS = contextvars.ContextVar("skip_tasks", default=False)
 
@@ -34,20 +35,18 @@ def main() -> int:
     from alembic.config import Config
 
     import app.tasks.common as task_common
-    from app.config import settings
     from app.database import ensure_vec_tables
+    prepare_reference_static(root)
     from app.main import _cleanup_tasks_on_startup, app
     from app.processor_registry import load_processors
 
     assert_isolated(root)
-    cfg = Config(str(REPO_ROOT / "alembic.ini"))
-    cfg.set_main_option("script_location", str(REPO_ROOT / "alembic"))
+    cfg = Config(str(python_source_root() / "alembic.ini"))
+    cfg.set_main_option("script_location", str(python_source_root() / "alembic"))
     command.upgrade(cfg, "head")
     ensure_vec_tables()
     load_processors()
     _cleanup_tasks_on_startup()
-    if (REPO_ROOT / "frontend" / "dist" / "index.html").is_file():
-        settings.general.static_dir = REPO_ROOT / "frontend" / "dist"
 
     original = task_common._run_task_guarded
 

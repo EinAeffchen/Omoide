@@ -1,6 +1,56 @@
 use super::{IconButton, IconKind, Tone, use_ui_id};
 use dioxus::prelude::*;
 
+/// Only mounted after an image fails, so healthy grids do not stat each file.
+#[component]
+pub fn PreviewRecovery(media_id: i64, onready: EventHandler<String>) -> Element {
+    use crate::api::{ApiClient, Method, Query};
+    use omoide_types::{PreviewState, PreviewStatus};
+    let api = use_context::<ApiClient>();
+    let config = use_context::<crate::config::RuntimeConfig>();
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut status = use_resource(move || async move {
+        api.get::<PreviewStatus>(
+            &format!("/api/media/{media_id}/preview"),
+            Query::default(),
+            None,
+        )
+        .await
+    });
+    let value = status().and_then(Result::ok);
+    let label = match value.as_ref().map(|v| v.state) {
+        Some(PreviewState::OriginalMissing) => "Original file missing",
+        Some(PreviewState::PreviewFailed) => "Preview generation failed",
+        Some(PreviewState::PreviewMissing) => "Preview missing",
+        _ => "Preview unavailable",
+    };
+    let missing = value.as_ref().is_some_and(|v| !v.original_exists);
+    rsx! {span{class:"preview-recovery",
+        span{"{label}"}
+        if let Some(message)=error(){span{role:"alert","{message}"}}
+        if let Some(Err(e))=status(){span{role:"alert","{e}"}}
+        if !config.presentation_mode && !missing {
+            button{r#type:"button",disabled:busy(),onclick:move |event:MouseEvent|{
+                event.prevent_default(); event.stop_propagation();
+                if *busy.peek(){return;}
+                busy.set(true);error.set(None);
+                spawn(async move {
+                    let result=api.request(Method::Post,&format!("/api/media/{media_id}/preview")).read::<PreviewStatus>().await;
+                    match result {
+                        Ok(value) if value.state == PreviewState::Ready => {
+                            if let Some(path)=value.thumbnail_path {onready.call(crate::interop::thumbnail_url(&path));}
+                        }
+                        Ok(value) => {error.set(value.error.or(Some("The preview could not be generated.".into())));status.restart();}
+                        Err(e) => error.set(Some(e.message)),
+                    }
+                    busy.set(false);
+                });
+            },if busy(){"Generating preview…"}else{"Retry"}}
+        }
+    }}
+}
+
 /// A square thumbnail that keeps its size when loading fails and offers a
 /// reload (U1). Regenerating a missing preview is the backend's job (U2).
 #[component]
@@ -9,9 +59,12 @@ pub fn Thumbnail(
     alt: String,
     #[props(default)] class: String,
     #[props(default = "lazy".into())] loading: String,
+    #[props(default)] media_id: Option<i64>,
 ) -> Element {
     let mut failed = use_signal(|| false);
     let mut attempt = use_signal(|| 0_u32);
+    let mut recovered = use_signal(|| None::<String>);
+    let src = recovered().unwrap_or(src);
     let url = if attempt() == 0 {
         src.clone()
     } else {
@@ -24,8 +77,8 @@ pub fn Thumbnail(
     rsx! {span{class:"thumb-frame {class}",
         if failed(){span{class:"thumb-failed",role:"img",aria_label:"Preview unavailable for {alt}",
             super::Icon{kind:super::IconKind::ImageOff}
-            span{"Preview unavailable"}
-            button{r#type:"button",onclick:move |e:MouseEvent|{e.prevent_default();e.stop_propagation();failed.set(false);attempt+=1;},"Retry"}
+            if let Some(id)=media_id {PreviewRecovery{media_id:id,onready:move |url|{recovered.set(Some(url));failed.set(false);attempt+=1;}}}
+            else {span{"Preview unavailable"}button{r#type:"button",onclick:move |e:MouseEvent|{e.prevent_default();e.stop_propagation();failed.set(false);attempt+=1;},"Retry"}}
         }}else{img{src:url,alt:alt.clone(),loading,onerror:move |_|failed.set(true)}}
     }}
 }

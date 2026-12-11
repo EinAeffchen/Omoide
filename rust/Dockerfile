@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # Build from the repository root: docker build -f rust/Dockerfile .
-# Keep the Python Dockerfile until the Phase 7 cutover.
+# The root Dockerfile uses this same Rust build and runtime.
 ARG RUST_VERSION=1.99.1
 ARG OMOIDE_BUILD_FLAVOR=cpu
 ARG CUDA_IMAGE=nvidia/cuda:13.0.2-cudnn-runtime-ubuntu24.04
@@ -153,7 +153,7 @@ FROM runtime-${OMOIDE_BUILD_FLAVOR}-base AS runtime
 ARG OMOIDE_BUILD_FLAVOR
 ARG APP_UID=1000
 ARG APP_GID=1000
-ARG APP_VERSION=0.7.7
+ARG APP_VERSION=
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ffmpeg libde265-0 ca-certificates libgomp1 curl \
  && rm -rf /var/lib/apt/lists/* \

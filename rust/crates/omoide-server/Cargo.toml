@@ -18,6 +18,7 @@ name = "omoide-server"
 path = "src/main.rs"
 
 [dependencies]
+omoide-types.workspace = true
 omoide-config.workspace = true
 omoide-db.workspace = true
 omoide-media.workspace = true

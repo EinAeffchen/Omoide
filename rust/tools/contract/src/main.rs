@@ -185,7 +185,7 @@ fn start_server(o: &Options, p: &Profile, port: u16, log: &Path) -> Result<Child
             c.args(["--port", &port.to_string(), "--contract"]);
             c.env(
                 "OMOIDE_GENERAL__STATIC_DIR",
-                repo_root().join("frontend/dist"),
+                repo_root().join("rust/target/dx/omoide-web/release/web/public"),
             );
             c
         }

@@ -297,16 +297,27 @@ pub fn resize_area(src: &Mat, out_w: usize, out_h: usize) -> Mat {
     let mut sum = vec![0f32; width];
     let mut prev_dy = ytab[0].0;
     let flush = |dst: &mut [u8], dy: usize, sum: &[f32]| {
-        for (d, s) in dst[dy * width..(dy + 1) * width].iter_mut().zip(sum) {
-            *d = cv_round_f32(*s).clamp(0, 255) as u8;
-        }
+        clip_area_row(sum, &mut dst[dy * width..(dy + 1) * width]);
     };
     for &(dy, sy, beta) in &ytab {
         let row = src.row(sy);
         buf.fill(0.0);
-        for &(dx, sx, alpha) in &xtab {
-            for c in 0..cn {
-                buf[dx * cn + c] += f32::from(row[sx * cn + c]) * alpha;
+        if cn == 3 {
+            // The processing frames are RGB. Keep the same per-channel
+            // accumulation order while removing the dynamic channel loop and
+            // its per-channel bounds checks from every horizontal contribution.
+            for &(dx, sx, alpha) in &xtab {
+                let pixel = &row[sx * 3..][..3];
+                let dest = &mut buf[dx * 3..][..3];
+                dest[0] += f32::from(pixel[0]) * alpha;
+                dest[1] += f32::from(pixel[1]) * alpha;
+                dest[2] += f32::from(pixel[2]) * alpha;
+            }
+        } else {
+            for &(dx, sx, alpha) in &xtab {
+                for c in 0..cn {
+                    buf[dx * cn + c] += f32::from(row[sx * cn + c]) * alpha;
+                }
             }
         }
         if dy != prev_dy {
@@ -323,6 +334,52 @@ pub fn resize_area(src: &Mat, out_w: usize, out_h: usize) -> Mat {
     }
     flush(&mut dst, prev_dy, &sum);
     Mat::new(out_w, out_h, cn, dst)
+}
+
+/// Round the completed float row with cvRound's ties-to-even and saturate.
+/// Explicit vector rounding avoids a scalar software round for every channel
+/// on baseline x86-64, without depending on the caller's FP rounding mode.
+#[allow(unsafe_code)] // Runtime-dispatched, bounds-checked SIMD call only.
+fn clip_area_row(src: &[f32], dst: &mut [u8]) {
+    assert_eq!(src.len(), dst.len());
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("sse4.1") {
+        // SAFETY: runtime feature detection; equal lengths checked above.
+        unsafe { clip_area_row_sse41(src, dst) };
+        return;
+    }
+    for (d, &s) in dst.iter_mut().zip(src) {
+        *d = cv_round_f32(s).clamp(0, 255) as u8;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse4.1")]
+#[allow(unsafe_code)] // Four-float loads from exact chunks, no pointer writes.
+unsafe fn clip_area_row_sse41(src: &[f32], dst: &mut [u8]) {
+    use std::arch::x86_64::*;
+    let mut written = 0;
+    for (values, output) in src
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dst.as_chunks_mut::<4>().0)
+    {
+        // SAFETY: values has exactly four f32s; loadu needs no alignment.
+        let v = unsafe { _mm_loadu_ps(values.as_ptr()) };
+        // Clamp before conversion: includes Rust's NaN -> 0 and finite/infinite
+        // overflow saturation, as well as the ordinary 0..255 resize range.
+        let v = _mm_min_ps(_mm_max_ps(v, _mm_setzero_ps()), _mm_set1_ps(255.0));
+        let rounded = _mm_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(v);
+        let ints = _mm_cvttps_epi32(rounded);
+        let shorts = _mm_packs_epi32(ints, ints);
+        let bytes = _mm_packus_epi16(shorts, shorts);
+        output.copy_from_slice(&_mm_cvtsi128_si32(bytes).to_ne_bytes());
+        written += 4;
+    }
+    for (d, &s) in dst[written..].iter_mut().zip(&src[written..]) {
+        *d = cv_round_f32(s).clamp(0, 255) as u8;
+    }
 }
 
 /// `computeResizeAreaTab`: `(dst index, src index, weight)` triples.
@@ -600,6 +657,32 @@ pub fn np_var_f64(a: &[f64]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn area_row_rounds_ties_and_saturates_for_every_tail_length() {
+        let values = [
+            f32::NAN,
+            f32::NEG_INFINITY,
+            -1.5,
+            -0.5,
+            0.0,
+            0.5,
+            1.5,
+            2.5,
+            127.5,
+            128.5,
+            254.5,
+            255.5,
+            f32::INFINITY,
+            f32::MAX,
+        ];
+        let expected = [0, 0, 0, 0, 0, 0, 2, 2, 128, 128, 254, 255, 255, 255];
+        for count in 0..=values.len() {
+            let mut output = vec![0; count];
+            clip_area_row(&values[..count], &mut output);
+            assert_eq!(output, expected[..count]);
+        }
+    }
 
     /// The pattern image of the reference script (no RNG, so both sides can
     /// build it): `(x*7 + y*13 + c*29 + (x*y)%17 + (x*x)%23) % 256`.

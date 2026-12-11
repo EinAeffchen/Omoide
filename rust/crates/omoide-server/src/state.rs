@@ -19,9 +19,7 @@ use tokio::runtime::Handle;
 pub type DirectoryPicker =
     dyn Fn() -> tokio::sync::oneshot::Receiver<Result<String, String>> + Send + Sync;
 
-/// `get_app_version()`: `OMOIDE_VERSION`, else the crate version (Python
-/// falls back to the package metadata and pyproject, which carry the same
-/// version).
+/// `OMOIDE_VERSION` when explicitly set, otherwise the Cargo crate version.
 pub fn app_version() -> String {
     std::env::var("OMOIDE_VERSION")
         .ok()
@@ -46,6 +44,7 @@ pub struct AppState {
     contract_mode: AtomicBool,
     pub directory_picker: OnceLock<Arc<DirectoryPicker>>,
     pub directory_picker_gate: tokio::sync::Semaphore,
+    pub preview_gate: tokio::sync::Semaphore,
     /// `app/api/search.py`'s person name cache.
     pub person_names: crate::person_names::PersonNames,
 }
@@ -71,6 +70,7 @@ impl AppState {
             contract_mode: AtomicBool::new(false),
             directory_picker: OnceLock::new(),
             directory_picker_gate: tokio::sync::Semaphore::new(1),
+            preview_gate: tokio::sync::Semaphore::new(1),
             person_names: Default::default(),
         })
     }

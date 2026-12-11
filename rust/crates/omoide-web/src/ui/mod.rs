@@ -1,5 +1,5 @@
 //! Shared UI kit. Controlled form state belongs to the caller; no component
-//! writes application settings or makes an API request.
+//! writes application settings. Preview recovery performs explicit API reads/writes.
 mod controls;
 pub mod demo;
 mod directory;

@@ -1,6 +1,9 @@
 services:
   omoide:
     image: einaeffchen/omoide:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
     container_name: omoide
     ports:
       - "${PORT}:8123"

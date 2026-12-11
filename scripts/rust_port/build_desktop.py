@@ -61,6 +61,11 @@ def main():
     if args.formats and args.dev:
         parser.error("Installers require the release build; omit --dev")
 
+    if sys.platform == "win32":
+        from ensure_nasm import ensure_windows_nasm
+        directory = ensure_windows_nasm(offline=args.offline)
+        os.environ["PATH"] = str(directory) + os.pathsep + os.environ.get("PATH", "")
+
     if not args.skip_web:
         run([sys.executable, str(REPO / "scripts/rust_port/build_web.py"), *(["--offline"] if args.offline else [])])
     public = RUST / "target/dx/omoide-web/release/web/public"
@@ -135,7 +140,7 @@ def main():
     config = json.loads((RUST / "desktop/packager.json").read_text(encoding="utf-8"))
     config.update(version=version, binariesDir=str(stage), outDir=str(output / "installers"), targetTriple=target,
                   licenseFile=str(stage / "LICENSE.md"),
-                  icons=[str(REPO / "frontend/public/brand" / name) for name in ("favicon.ico", "app-icon.png")],
+                  icons=[str(RUST / "assets/brand" / name) for name in ("favicon.ico", "app-icon.png")],
                   resources=[{"src":str(p), "target":p.name} for p in stage.iterdir() if p != stage / executable.name])
     if sys.platform == "darwin":
         # Native libraries are code, not ordinary bundle resources: place them

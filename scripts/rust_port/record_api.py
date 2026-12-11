@@ -36,6 +36,7 @@ from typing import Any
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _isolate import python_source_root, prepare_reference_static
 from _isolate import REPO_ROOT, assert_isolated, isolate_with_profile_copy, unlink_dirs  # noqa: E402
 
 DEFAULT_OUT = REPO_ROOT / "docs" / "rust-port" / "fixtures" / "api"
@@ -468,13 +469,14 @@ def main() -> int:
 
         from app.config import settings
         from app.database import ensure_vec_tables
+        prepare_reference_static(root)
         from app.main import _cleanup_tasks_on_startup, app
         from app.processor_registry import load_processors
 
         assert_isolated(root)
         # What the lifespan does, minus scheduler / prewarm threads.
-        cfg = Config(str(REPO_ROOT / "alembic.ini"))
-        cfg.set_main_option("script_location", str(REPO_ROOT / "alembic"))
+        cfg = Config(str(python_source_root() / "alembic.ini"))
+        cfg.set_main_option("script_location", str(python_source_root() / "alembic"))
         command.upgrade(cfg, "head")
         ensure_vec_tables()
         load_processors()
@@ -482,8 +484,8 @@ def main() -> int:
 
         # static_dir defaults to the cwd-relative "dist/assets"; serve the built
         # React app so the SPA fallback + runtimeConfig injection is recorded.
-        if (REPO_ROOT / "frontend" / "dist" / "index.html").is_file():
-            settings.general.static_dir = REPO_ROOT / "frontend" / "dist"
+        if (python_source_root() / "frontend" / "dist" / "index.html").is_file():
+            settings.general.static_dir = python_source_root() / "frontend" / "dist"
         db_path = Path(settings.general.database_dir) / "omoide.db"
         ids = sample_ids(db_path)
         if args.out.exists():

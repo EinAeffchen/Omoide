@@ -9,7 +9,15 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Changed
 
+- The default Docker, Make and release paths now use the Rust/Dioxus application. The Python/React reference remains frozen at v0.7.9 for rollback and parity checks.
+- JPEG builds require SIMD support; exact vectorized area resizing improves photo import and processing throughput.
+- CPU-only inference workers sleep between requests, reducing contention with photo preparation when multiple models are loaded.
+
+
 ### Fixed
+
+- Missing media previews now explain whether the original is missing or preview generation failed. Retry regenerates the preview and preserves unrelated processing errors.
+
 
 ## [0.7.9] - 2026-12-11
 

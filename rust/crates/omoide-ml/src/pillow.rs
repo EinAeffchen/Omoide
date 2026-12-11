@@ -289,6 +289,14 @@ fn horizontal_pass(
         for xx in 0..out_w {
             let (xmin, taps) = horiz.bounds[xx];
             let k = &horiz.kk[xx * horiz.ksize..xx * horiz.ksize + taps];
+            if channels == 1 {
+                let pixels = &row[xmin..xmin + taps];
+                let ss = pixels.iter().zip(k).fold(half, |sum, (&pixel, &weight)| {
+                    sum + i32::from(pixel) * weight
+                });
+                tmp[y * out_w + xx] = clip8(ss);
+                continue;
+            }
             for c in 0..channels {
                 let mut ss = half;
                 for (x, &kx) in k.iter().enumerate() {

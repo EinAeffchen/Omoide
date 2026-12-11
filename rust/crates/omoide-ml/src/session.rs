@@ -335,6 +335,16 @@ fn build(
     options: &SessionOptions,
 ) -> Result<(Session, Vec<&'static str>), MlError> {
     let mut builder: SessionBuilder = Session::builder(environment()?)?;
+    if providers == [CPU_PROVIDER] {
+        // Several models stay resident while the same task thread decodes and
+        // resizes photos. Idle inference workers should sleep instead of
+        // competing with that image preparation on the CPU.
+        builder = builder
+            .with_intra_op_spinning(false)
+            .map_err(ort::Error::from)?
+            .with_inter_op_spinning(false)
+            .map_err(ort::Error::from)?;
+    }
     if providers.contains(&DIRECTML) {
         builder = builder
             .with_memory_pattern(false)

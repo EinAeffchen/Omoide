@@ -1,4 +1,4 @@
-# Optional override, while the root Dockerfile/Compose still ship Python.
+# Optional explicit Rust image/build-argument overrides for root Compose.
 # docker compose -f docker-compose.yml -f rust/compose.yaml up --build -d
 services:
   omoide:
@@ -7,6 +7,6 @@ services:
       context: .
       dockerfile: rust/Dockerfile
       args:
-        APP_VERSION: ${APP_VERSION:-0.7.7}
+        APP_VERSION: ${APP_VERSION:-}
         APP_UID: ${APP_UID:-1000}
         APP_GID: ${APP_GID:-1000}

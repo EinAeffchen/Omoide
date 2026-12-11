@@ -22,6 +22,31 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
+
+def python_source_root() -> Path:
+    """The legacy source, kept outside the Rust product tree after cutover."""
+    if (REPO_ROOT / "app/__init__.py").is_file():
+        return REPO_ROOT
+    from python_reference import ensure_reference
+    return ensure_reference()
+
+
+def prepare_reference_static(root: Path) -> None:
+    """Provide API harness assets before the frozen app mounts StaticFiles."""
+    from app.config import settings
+
+    built = python_source_root() / "frontend/dist"
+    if (built / "index.html").is_file():
+        settings.general.static_dir = built
+    elif not settings.general.static_dir.is_dir():
+        static = root / "reference-static"
+        static.mkdir(exist_ok=True)
+        (static / "index.html").write_text(
+            "<!doctype html><html><head><title>Omoide API reference</title></head><body></body></html>",
+            encoding="utf-8",
+        )
+        settings.general.static_dir = static
+
 # The real OS config dir, captured before isolate() rewrites the env vars.
 _ORIGINAL_CONFIG_BASE = (
     os.getenv("APPDATA") if sys.platform == "win32" else os.getenv("XDG_CONFIG_HOME")
@@ -65,6 +90,9 @@ def isolate(root: Path | None = None) -> Path:
     os.environ["XDG_CONFIG_HOME"] = str(root)
     if str(REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(REPO_ROOT))
+    reference = str(python_source_root())
+    if reference not in sys.path:
+        sys.path.insert(0, reference)
     return root
 
 

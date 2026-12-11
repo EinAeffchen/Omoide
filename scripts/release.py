@@ -9,8 +9,9 @@
 otherwise the next patch version. Add --dry-run to only show what would
 happen, --yes to skip the confirmation prompts.
 
-The Rust workspace is the version source. Until cutover, app/VERSION,
-pyproject.toml, uv.lock and the local Cargo.lock entries stay in sync.
+The Rust workspace is the version source. Only the application workspace and
+its local Cargo.lock entries are versioned together. The optional Python
+reference/tooling environment has an independent version.
 Release notes come from the "Unreleased" section of
 CHANGELOG.md, which becomes the new version's section. Pushing the tag
 (`make push`) lets CI build the release and attach these notes.
@@ -27,13 +28,10 @@ from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION_FILE = ROOT / "app" / "VERSION"
-PYPROJECT = ROOT / "pyproject.toml"
-UV_LOCK = ROOT / "uv.lock"
 CHANGELOG = ROOT / "CHANGELOG.md"
 RUST_MANIFEST = ROOT / "rust" / "Cargo.toml"
 CARGO_LOCK = ROOT / "rust" / "Cargo.lock"
-RELEASE_FILES = [VERSION_FILE, PYPROJECT, UV_LOCK, RUST_MANIFEST, CARGO_LOCK, CHANGELOG]
+RELEASE_FILES = [RUST_MANIFEST, CARGO_LOCK, CHANGELOG]
 
 VERSION_RE = re.compile(r"^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$")
 UNRELEASED_HEADING = "## [Unreleased]"
@@ -85,12 +83,7 @@ def check_versions() -> str:
     version = current_version()
     if not VERSION_RE.fullmatch(version):
         raise ValueError(f"Invalid release version in Rust workspace: {version}")
-    versions = {
-        "app/VERSION": VERSION_FILE.read_text(encoding="utf-8").strip(),
-        "pyproject.toml": tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["project"]["version"],
-    }
-    project = next(p for p in tomllib.loads(UV_LOCK.read_text(encoding="utf-8"))["package"] if p["name"] == "omoide")
-    versions["uv.lock"] = project["version"]
+    versions = {}
     local = workspace_packages()
     locked = {p["name"]: p["version"] for p in tomllib.loads(CARGO_LOCK.read_text(encoding="utf-8"))["package"] if p["name"] in local and "source" not in p}
     if set(locked) != local:
@@ -184,12 +177,10 @@ def roll_changelog(version: str, notes: str) -> None:
 
 def write_version(version: str) -> None:
     if not VERSION_RE.fullmatch(version):
-        raise ValueError(f"Invalid Rust/Python release version: {version}")
+        raise ValueError(f"Invalid Rust release version: {version}")
     check_versions()
-    updates = {VERSION_FILE: version + "\n"}
+    updates = {}
     patterns = {
-        PYPROJECT: r'^(version\s*=\s*)"[^"]*"',
-        UV_LOCK: r'^(name = "omoide"\nversion = )"[^"]*"',
         RUST_MANIFEST: r'(\[workspace\.package\][\s\S]*?^version\s*=\s*)"[^"]*"',
     }
     # Validate every replacement before writing any file. Neither dependency
@@ -251,7 +242,9 @@ def release(target: str, dry_run: bool, assume_yes: bool) -> None:
     tracked = {p.relative_to(ROOT).as_posix() for p in RELEASE_FILES}
     dirty = [
         line[3:].strip('"')
-        for line in git("status", "--porcelain").splitlines()
+        # Untracked personal assets are outside the release. Only explicitly
+        # listed RELEASE_FILES are staged below; tracked changes still block.
+        for line in git("status", "--porcelain", "--untracked-files=no").splitlines()
         if line[3:].strip('"') not in tracked
     ]
     if dirty:

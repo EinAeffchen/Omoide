@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _isolate import REPO_ROOT, assert_isolated, isolate  # noqa: E402
+from _isolate import REPO_ROOT, assert_isolated, isolate, prepare_reference_static  # noqa: E402
 
 DEFAULT_OUT = REPO_ROOT / "docs" / "rust-port" / "openapi.json"
 
@@ -28,6 +28,7 @@ def main() -> int:
     root = isolate()
     try:
         import app.api  # noqa: F401  (import order avoids the app.tasks cycle)
+        prepare_reference_static(root)
         from app.main import app
 
         assert_isolated(root)

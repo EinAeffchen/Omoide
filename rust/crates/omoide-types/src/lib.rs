@@ -25,6 +25,24 @@ pub use settings::*;
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewState {
+    Ready,
+    OriginalMissing,
+    PreviewMissing,
+    PreviewFailed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PreviewStatus {
+    pub state: PreviewState,
+    pub original_exists: bool,
+    pub preview_exists: bool,
+    pub thumbnail_path: Option<String>,
+    pub error: Option<String>,
+}
+
 /// The settings models (`app/config/schema.py`), owned by `omoide-config`.
 pub mod settings {
     pub use omoide_config::{

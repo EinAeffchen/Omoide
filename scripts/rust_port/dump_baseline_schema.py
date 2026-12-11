@@ -26,6 +26,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _isolate import python_source_root
 from _isolate import REPO_ROOT, assert_isolated, isolate  # noqa: E402
 
 OUT_DIR = REPO_ROOT / "docs" / "rust-port" / "schema"
@@ -69,8 +70,8 @@ def _head_revision() -> str:
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
-    cfg = Config(str(REPO_ROOT / "alembic.ini"))
-    cfg.set_main_option("script_location", str(REPO_ROOT / "alembic"))
+    cfg = Config(str(python_source_root() / "alembic.ini"))
+    cfg.set_main_option("script_location", str(python_source_root() / "alembic"))
     heads = ScriptDirectory.from_config(cfg).get_heads()
     if len(heads) != 1:
         raise RuntimeError(f"expected one Alembic head, got {heads}")
@@ -84,8 +85,8 @@ def _migrate_fresh_db() -> Path:
     from app.config import settings
     from app.database import ensure_vec_tables
 
-    cfg = Config(str(REPO_ROOT / "alembic.ini"))
-    cfg.set_main_option("script_location", str(REPO_ROOT / "alembic"))
+    cfg = Config(str(python_source_root() / "alembic.ini"))
+    cfg.set_main_option("script_location", str(python_source_root() / "alembic"))
     command.upgrade(cfg, "head")
     ensure_vec_tables()
     return Path(settings.general.database_dir) / "omoide.db"

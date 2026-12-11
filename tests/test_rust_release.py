@@ -25,7 +25,7 @@ class ReleaseVersionTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
-        files = ["app/VERSION", "pyproject.toml", "uv.lock", "rust/Cargo.toml", "rust/Cargo.lock", "CHANGELOG.md"]
+        files = ["rust/Cargo.toml", "rust/Cargo.lock", "CHANGELOG.md"]
         workspace = tomllib.loads((ROOT / "rust/Cargo.toml").read_text(encoding="utf-8"))["workspace"]
         files.extend(f"rust/{member}/Cargo.toml" for member in workspace["members"])
         for name in files:
@@ -33,36 +33,37 @@ class ReleaseVersionTests(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, target)
         overrides = {name:self.root / path for name,path in {
-            "VERSION_FILE":"app/VERSION", "PYPROJECT":"pyproject.toml", "UV_LOCK":"uv.lock",
             "RUST_MANIFEST":"rust/Cargo.toml", "CARGO_LOCK":"rust/Cargo.lock", "CHANGELOG":"CHANGELOG.md",
         }.items()}
+        overrides["RELEASE_FILES"] = [self.root / name for name in files[:3]]
         self.patches = patch.multiple(release, ROOT=self.root, **overrides)
         self.patches.start()
         self.addCleanup(self.patches.stop)
 
-    def test_bump_updates_both_stacks_without_reresolving_dependencies(self):
+    def test_bump_updates_rust_without_reresolving_dependencies(self):
         cargo_before = tomllib.loads(release.CARGO_LOCK.read_text())["package"]
-        uv_before = tomllib.loads(release.UV_LOCK.read_text())["package"]
+        tooling = self.root / "pyproject.toml"
+        tooling.write_text('[project]\nname="omoide-reference-tools"\nversion="0.0.0"\n')
+        tooling_before = tooling.read_bytes()
         with patch.object(release.subprocess, "run", side_effect=AssertionError("No resolver or git writes")):
             release.write_version("9.9.9")
         self.assertEqual(release.check_versions(), "9.9.9")
         cargo_after = tomllib.loads(release.CARGO_LOCK.read_text())["package"]
-        uv_after = tomllib.loads(release.UV_LOCK.read_text())["package"]
         local = release.workspace_packages()
         self.assertEqual([p for p in cargo_before if p["name"] not in local or "source" in p],
                          [p for p in cargo_after if p["name"] not in local or "source" in p])
-        self.assertEqual([p for p in uv_before if p["name"] != "omoide"], [p for p in uv_after if p["name"] != "omoide"])
+        self.assertEqual(tooling.read_bytes(), tooling_before)
 
-    def test_stale_python_version_refuses_a_partial_release(self):
-        release.VERSION_FILE.write_text("0.0.0")
-        before = {path:path.read_bytes() for path in (release.VERSION_FILE,release.PYPROJECT,release.UV_LOCK,release.RUST_MANIFEST,release.CARGO_LOCK)}
-        with self.assertRaises(ValueError): release.write_version("9.9.9")
-        self.assertEqual(before, {path:path.read_bytes() for path in before})
+    def test_cutover_needs_no_python_application_version_files(self):
+        self.assertFalse((self.root / "app").exists())
+        release.write_version("9.9.9")
+        self.assertEqual(release.check_versions(), "9.9.9")
+        self.assertFalse((self.root / "app").exists())
 
     def test_python_only_four_part_version_cannot_break_cargo(self):
-        before = release.VERSION_FILE.read_bytes()
+        before = release.RUST_MANIFEST.read_bytes()
         with self.assertRaises(ValueError): release.write_version("1.2.3.4")
-        self.assertEqual(release.VERSION_FILE.read_bytes(), before)
+        self.assertEqual(release.RUST_MANIFEST.read_bytes(), before)
 
     def test_stale_cargo_lock_is_rejected_before_writes(self):
         text = release.CARGO_LOCK.read_text()
@@ -86,6 +87,28 @@ class ReleaseVersionTests(unittest.TestCase):
         self.assertEqual(release.section_notes("9.9.9"), "### Fixed\n\n- Native startup")
         self.assertEqual(release.section_notes("0.0.1"), "- Previous")
         self.assertEqual(release.unreleased_notes(), "")
+
+    def test_release_ignores_untracked_assets_but_rejects_tracked_edits(self):
+        release.CHANGELOG.write_text("## [Unreleased]\n\n### Fixed\n\n- Test release\n")
+        def git(*args):
+            if args[0] == "tag":
+                return ""
+            if args[0] == "status":
+                self.assertIn("--untracked-files=no", args)
+                return ""
+            if args[:2] == ("branch", "--show-current"):
+                return "release-test"
+            raise AssertionError(args)
+        with patch.object(release, "git", side_effect=git), contextlib.redirect_stdout(io.StringIO()):
+            release.release("patch", dry_run=True, assume_yes=True)
+
+        def dirty_git(*args):
+            if args[0] == "status":
+                return " M rust/crates/omoide-server/src/main.rs"
+            return git(*args)
+        with patch.object(release, "git", side_effect=dirty_git):
+            with self.assertRaisesRegex(SystemExit, "Commit or stash"):
+                release.release("patch", dry_run=True, assume_yes=True)
 
 
 class ReleaseArchiveTests(unittest.TestCase):

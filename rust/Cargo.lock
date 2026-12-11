@@ -4704,6 +4704,7 @@ dependencies = [
  "omoide-media",
  "omoide-ml",
  "omoide-tasks",
+ "omoide-types",
  "opener",
  "percent-encoding",
  "regex",

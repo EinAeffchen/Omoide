@@ -9,6 +9,7 @@
 .media-thumb { width: 100%; aspect-ratio: 1; height: auto; object-fit: cover; display: block; background: var(--overlay-hover); }
 .media-thumb.broken { opacity: .3; }
 .media-image-error { position: absolute; inset: 0; display: grid; place-items: center; background: var(--color-paper); color: var(--color-text-secondary); text-align: center; padding: 12px; }
+.preview-recovery { display: grid; gap: 8px; justify-items: center; overflow-wrap: anywhere; max-height: 100%; overflow-y: auto; }
 .media-preview { position: absolute; inset: 0; height: 100%; width: 100%; object-fit: cover; }
 .media-duration,.media-dimensions { position: absolute; bottom: 8px; padding: 3px 6px; border-radius: 6px; background: #000a; color: white; font-size: .75rem; pointer-events: none; }
 .media-duration { left: 8px; }

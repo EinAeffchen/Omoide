@@ -1,7 +1,7 @@
 [project]
-name = "omoide"
-version = "0.7.9"
-description = "Add your description here"
+name = "omoide-reference-tools"
+version = "0.0.0"
+description = "Optional frozen Python reference and parity tooling; the application runtime is Rust"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

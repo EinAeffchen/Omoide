@@ -14,11 +14,13 @@ on:
       - 'rust/**'
       - 'scripts/rust_port/**'
       - 'scripts/release.py'
-      - 'app/VERSION'
       - 'pyproject.toml'
       - 'uv.lock'
       - 'tests/test_rust_release.py'
-      - 'frontend/public/brand/**'
+      - 'tests/test_rust_nasm.py'
+      - 'Dockerfile*'
+      - 'tests/test_python_reference.py'
+      - 'tests/test_rust_beta.py'
       - '.github/workflows/rust-release.yml'
       - 'Makefile'
   pull_request:
@@ -26,11 +28,13 @@ on:
       - 'rust/**'
       - 'scripts/rust_port/**'
       - 'scripts/release.py'
-      - 'app/VERSION'
       - 'pyproject.toml'
       - 'uv.lock'
       - 'tests/test_rust_release.py'
-      - 'frontend/public/brand/**'
+      - 'tests/test_rust_nasm.py'
+      - 'Dockerfile*'
+      - 'tests/test_python_reference.py'
+      - 'tests/test_rust_beta.py'
       - '.github/workflows/rust-release.yml'
       - 'Makefile'
 
@@ -58,11 +62,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Check tag and all Rust/Python version files
+      - name: Check tag and Rust workspace version files
         id: metadata
         run: python scripts/rust_port/ci_release.py metadata
+      - name: Keep the compatibility Dockerfile identical to the default
+        run: cmp Dockerfile rust/Dockerfile
       - name: Release helper tests (temporary repositories only)
         run: python -m unittest discover -s tests -p test_rust_release.py -v
+      - name: Pinned assembler helper tests (no downloads)
+        run: python -m unittest discover -s tests -p test_rust_nasm.py -v
+      - name: Frozen reference helper tests (temporary repositories only)
+        run: python -m unittest discover -s tests -p test_python_reference.py -v
+      - name: Copy-only beta safety tests
+        run: |
+          python -m pip install sqlite-vec==0.1.9 pyyaml==6.0.3
+          python -m unittest discover -s tests -p test_rust_beta.py -v
 
   web:
     needs: metadata
@@ -161,6 +175,9 @@ jobs:
             $install = Start-Process -FilePath $bootstrapper -ArgumentList '/silent', '/install' -Wait -PassThru -WindowStyle Hidden
             if ($install.ExitCode -notin @(0, 3010)) { throw "WebView2 installation failed: $($install.ExitCode)" }
           }
+      - name: Pinned Windows NASM for JPEG SIMD
+        if: runner.os == 'Windows'
+        run: python scripts/rust_port/ensure_nasm.py --github-path
       - name: Pinned Rust toolchain
         run: python scripts/rust_port/ci_release.py toolchain
       - uses: Swatinem/rust-cache@v2
@@ -262,7 +279,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: rust/Dockerfile
+          file: Dockerfile
           platforms: linux/amd64,linux/arm64
           push: ${{ startsWith(github.ref, 'refs/tags/') }}
           tags: ${{ needs.metadata.outputs.image }}:${{ needs.metadata.outputs.version }}-${{ matrix.flavor }}
@@ -295,8 +312,6 @@ jobs:
           RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
         run: python scripts/release.py notes "$RELEASE_VERSION" > release-notes.md
       - name: Attach complete Rust packages to the release
-        # The legacy PyInstaller workflow keeps attaching its own distinct assets
-        # until Phase 7; both workflows use the same changelog/version tag.
         uses: softprops/action-gh-release@v2
         with:
           body_path: release-notes.md

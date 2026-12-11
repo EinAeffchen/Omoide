@@ -280,10 +280,8 @@ fn run(env: RuntimeEnv, boot: BootLog, smoke_test: bool) -> Result<(), Box<dyn s
 }
 
 fn window_icon() -> Result<Icon, Box<dyn std::error::Error>> {
-    let image = image::load_from_memory(include_bytes!(
-        "../../../../frontend/public/brand/app-icon.png"
-    ))?
-    .into_rgba8();
+    let image =
+        image::load_from_memory(include_bytes!("../../../assets/brand/app-icon.png"))?.into_rgba8();
     let (width, height) = image.dimensions();
     Ok(Icon::from_rgba(image.into_raw(), width, height)?)
 }

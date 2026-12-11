@@ -7,7 +7,7 @@ VERSION = $(shell python scripts/release.py version)
 DOCKER_TARGETS := docker-start docker-down push
 
 .PHONY: up build dev setup docker-start docker-down backup build-image \
-	release push alembic-generate alembic-upgrade alembic-downgrade \
+	release push \
 	rust-tools rust-web rust-web-release rust-desktop rust-desktop-dev \
 	rust-run rust-run-web rust-dev rust-check
 
@@ -25,18 +25,14 @@ ifneq ($(strip $(wildcard $(ENV_FILE))),)
 	export
 endif
 
-VENV		?= $(CURDIR)/venv
-PIP			:= $(VENV)/bin/pip
-PYTHON		:= $(VENV)/bin/python
-
 up: 
-	uvicorn app.main:app --reload --log-level debug --host 0.0.0.0 --port 8000 
+	$(MAKE) rust-run
 
 build: 
-	uv run python scripts/build_desktop.py
+	$(MAKE) rust-desktop
 
 dev:
-	cd frontend && npm install && npm run dev
+	$(MAKE) rust-dev
 
 setup:
 	@echo "--- Creating mount directories from $(ENV_FILE) ---"
@@ -47,7 +43,7 @@ setup:
 	@chown 1000:1000 "$(HOST_MEDIA_DIR)" "$(HOST_DATA_DIR)" || echo "Warning: could not set ownership to 1000:1000 — run 'sudo chown 1000:1000 $(HOST_MEDIA_DIR) $(HOST_DATA_DIR)' if the container cannot write to these directories"
 
 docker-start: setup
-	docker compose up -d
+	docker compose up --build -d
 
 docker-down:
 	@echo "--- Using Docker environment from $(ENV_FILE) ---"
@@ -72,11 +68,11 @@ build-image:
 # Rust workspace version is released if it is not tagged yet, else the next
 # patch version.
 release:
-	uv run python scripts/release.py $(V)
+	$(PY) scripts/release.py $(V)
 	$(MAKE) push
 
 # GitHub builds the native packages and Rust CPU/GPU images. No local Docker
-# daemon is required. build-image remains the explicit legacy Docker Hub target.
+# daemon is required. build-image explicitly publishes the Rust runtime to Docker Hub.
 push:
 	python scripts/release.py version
 	git push --atomic origin HEAD v${VERSION}
@@ -123,13 +119,3 @@ rust-dev: rust-web rust-run-web
 
 rust-check:
 	$(RUST_DEV) check
-
-alembic-generate:
-	echo ${DATA_DIR}
-	alembic revision --autogenerate -m "RENAME_ME"
-
-alembic-upgrade:
-	alembic upgrade head
-
-alembic-downgrade:
-	alembic downgrade -1

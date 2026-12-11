@@ -30,7 +30,7 @@ EXE = "omoide-desktop.exe" if sys.platform == "win32" else "omoide-desktop"
 
 def tool_dirs():
     """Pinned tool folders unpacked under out/tools (see PLAN.md §4.0)."""
-    patterns = ["dioxus-*", "wasm-bindgen-*/wasm-bindgen-*", "binaryen-*/binaryen-version_*/bin"]
+    patterns = ["dioxus-*", "wasm-bindgen-*/wasm-bindgen-*", "binaryen-*/binaryen-version_*/bin", "nasm-*/nasm-*"]
     found = []
     for pattern in patterns:
         found.extend(sorted(p for p in TOOLS.glob(pattern) if p.is_dir()))
@@ -57,7 +57,7 @@ def which(name):
 
 def cmd_tools(_):
     missing = False
-    for name in ("cargo", "rustc", "dx", "wasm-bindgen", "wasm-opt", "node"):
+    for name in ("cargo", "rustc", "dx", "wasm-bindgen", "wasm-opt", "nasm", "node"):
         path = which(name)
         missing |= path is None and name != "node"
         print(f"{name:13} {path or 'NOT FOUND'}")

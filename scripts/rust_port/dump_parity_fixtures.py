@@ -49,6 +49,7 @@ from types import SimpleNamespace
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _isolate import python_source_root, prepare_reference_static
 from _isolate import REPO_ROOT, assert_isolated, isolate_with_profile_copy, unlink_dirs  # noqa: E402
 
 FIXTURES = REPO_ROOT / "docs" / "rust-port" / "fixtures"
@@ -718,8 +719,8 @@ def main() -> int:
 
         assert_isolated(root)
         settings.processors.prefer_gpu = False
-        cfg = Config(str(REPO_ROOT / "alembic.ini"))
-        cfg.set_main_option("script_location", str(REPO_ROOT / "alembic"))
+        cfg = Config(str(python_source_root() / "alembic.ini"))
+        cfg.set_main_option("script_location", str(python_source_root() / "alembic"))
         command.upgrade(cfg, "head")
         ensure_vec_tables()
         db_path = Path(settings.general.database_dir) / "omoide.db"

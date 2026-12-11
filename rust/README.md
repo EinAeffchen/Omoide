@@ -1,4 +1,4 @@
-# Omoide: Rust port (work in progress)
+# Omoide: Rust application
 
 The Rust/Dioxus rewrite of Omoide. The plan, task board and progress log live in
 [`docs/rust-port/PLAN.md`](../docs/rust-port/PLAN.md); read it before working here.
@@ -16,6 +16,14 @@ make rust-check      # WASM clippy + omoide-web unit tests
 `CONFIG_DIR=<folder>` runs another configuration directory. On Windows the
 ONNX Runtime and libheif DLLs come from `.venv` (`uv sync`); override them
 with `ORT_DIR` / `HEIF_DIR`. Details: [`desktop/README.md`](desktop/README.md).
+
+JPEG SIMD is required for native builds. Install `nasm` and CMake on Linux
+or Intel macOS; Apple Silicon uses NEON. Windows desktop builds provision
+SHA-256-verified portable NASM 2.16.03 under `out/tools/`, without a system
+installation. Before direct Windows Cargo commands, run
+`python scripts/rust_port/ensure_nasm.py` and add the printed directory to
+that shell's `PATH`. `make rust-tools` also discovers the cached assembler.
+Offline desktop builds require that verified cache to exist already.
 
 | Crate | Role |
 |---|---|
@@ -90,8 +98,8 @@ The data volume survives `down`; adding `--volumes` deletes this test profile,
 including its database and downloaded models. On Linux, the sample folder must
 be writable by uid/gid 1000 (or your selected `APP_UID`/`APP_GID`).
 
-The CPU container builds from the repository root, alongside the Python image
-until cutover:
+The CPU container builds from the repository root. Both `Dockerfile` and
+`rust/Dockerfile` build the same Rust application:
 
 ```sh
 docker buildx build --platform linux/amd64 --load -f rust/Dockerfile -t omoide-rust:local .
@@ -102,9 +110,8 @@ The Compose override uses the existing `.env`/`ENV_FILE`, port and media/data
 mounts. Use a **disposable profile or a copy** while testing the port. The image
 runs as uid/gid 1000; on Linux, make the data directory writable by that user.
 `APP_UID`, `APP_GID`, `APP_VERSION` and `OMOIDE_RUST_IMAGE` can override the
-defaults. The root Dockerfile remains the Python build; `make build-image
-DOCKERFILE=rust/Dockerfile` selects the Rust Dockerfile for the existing publish
-target (which pushes images).
+defaults. The root Dockerfile and default Compose service now build Rust.
+`make build-image` explicitly publishes the Rust runtime to Docker Hub.
 
 Build arm64 with `--platform linux/arm64` and a separate tag, or publish both
 architectures with `--platform linux/amd64,linux/arm64 --push`. The backend is
