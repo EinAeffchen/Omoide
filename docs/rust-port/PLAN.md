@@ -1302,6 +1302,9 @@ _Newest first. One entry per implementation step (see §0.2)._
 
 | 2026-12-11 | P6-4 | **First run completed:** v0.7.8 metadata, web, Windows NSIS/WebView2 startup/shutdown, Linux deb/WebKitGTK/X11 startup/shutdown, CPU and GPU amd64/arm64 builds all pass; Rust release asset publication correctly skipped after the macOS profile failure. On corrected `f3a3a7c`, macOS profile/alias and all server tests pass and the desktop job reaches packaging. Broader backend tests expose a Windows CRLF schema-reference parser failure and a macOS scheduler timing race (F315/F316) | Normalize only reference-file line endings, add LF/CRLF regression, replace scheduler timing windows with controlled deadlines and a blocked worker | Local migration tests 6/6 (LF/CRLF regression included), scheduler tests 60/60 across ten repetitions, fmt and affected-crate clippy pass. Corrected full hosted backend suite and macOS packaging still pending |
 
+
+| 2026-12-11 | P6-4 | **macOS release linker correction:** profile tests/server checks now pass, but the CoreML static ORT archive references `___isPlatformVersionAtLeast`; the thin-LTO final link has no compiler-rt provider (F317). Add `omoide-ml/build.rs` to locate Xcode clang resources and propagate `static:-bundle=clang_rt.osx` to final consumers on static macOS builds. Dynamic runtime/non-macOS builds skip it | Hosted macOS job 149787118067 captured the exact link error; supported remedy documented by [other Rust/ORT consumers](https://github.com/pan93412/yolo-rs#building-on-macos) and [Clang](https://clang.llvm.org/docs/ClangCommandLineReference.html) | Hosted macOS release link/package/startup still required |
+
 ---
 
 ## 16. Findings log
@@ -1643,6 +1646,9 @@ _Rust handling: **replicate** (same behavior, per §0.4), **fixed** (bug not car
 
 | F315 | 2026-12-11 | test portability | GitHub Windows checkout uses CRLF; schema reference helper split on LF-only blank lines and panicked before comparing migrations | Backend Windows job 149784613743, `migrations.rs:51` | fixed: normalize reference text to LF, preserving exact SQL comparison; explicit LF/CRLF test | |
 | F316 | 2026-12-11 | flaky test | Scheduler overlap test waited for a 250ms job to finish and then asserted a single run; a delayed observer can see a second valid run. Other scheduler tests also used short sleep windows around deadlines | Backend macOS job 149784613669, `scheduler.rs:370` | fixed: block/release the worker through a channel, explicitly advance due deadlines, and stop scheduling before asserting completion. First-run/reschedule/misfire checks use deadline state rather than narrow sleeps; production scheduler unchanged | |
+
+
+| F317 | 2026-12-11 | native build | macOS debug tests link, but thin-LTO desktop release fails on CoreML ORT references to `___isPlatformVersionAtLeast` without clang compiler-rt | Hosted macOS desktop job 149787118067 | add macOS-static-only ML build script linking Xcode `libclang_rt.osx.a` with `static:-bundle`, propagated to every final consumer; skip dynamic builds | Verify hosted release link, package and native startup |
 
 ### 16.1 Fixed in the rebuild
 _Python bugs the Rust port deliberately does not carry over (§0.4). Newest at the bottom. "Check" says how parity still proves the rest of the behavior. These are user-visible differences to mention in the cutover release notes (P7)._
