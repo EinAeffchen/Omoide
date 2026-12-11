@@ -158,6 +158,7 @@ def roll_changelog(version: str, notes: str) -> None:
         CHANGELOG.write_text(
             CHANGELOG_TEMPLATE.format(unreleased=EMPTY_UNRELEASED + "\n" + released),
             encoding="utf-8",
+            newline="\n",
         )
         return
     text = CHANGELOG.read_text(encoding="utf-8")
@@ -169,7 +170,7 @@ def roll_changelog(version: str, notes: str) -> None:
         first = re.search(r"^## ", text, flags=re.M)
         at = first.start() if first else len(text)
         text = text[:at] + replacement + text[at:]
-    CHANGELOG.write_text(text.rstrip() + "\n", encoding="utf-8")
+    CHANGELOG.write_text(text.rstrip() + "\n", encoding="utf-8", newline="\n")
 
 
 # --- Version files ------------------------------------------------------------

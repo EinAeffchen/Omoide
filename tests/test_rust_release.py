@@ -84,6 +84,7 @@ class ReleaseVersionTests(unittest.TestCase):
     def test_changelog_roll_preserves_old_releases(self):
         release.CHANGELOG.write_text("# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n- Native startup\n\n## [0.0.1]\n\n- Previous\n")
         release.roll_changelog("9.9.9", release.unreleased_notes())
+        self.assertNotIn(b"\r\n", release.CHANGELOG.read_bytes())
         self.assertEqual(release.section_notes("9.9.9"), "### Fixed\n\n- Native startup")
         self.assertEqual(release.section_notes("0.0.1"), "- Previous")
         self.assertEqual(release.unreleased_notes(), "")
