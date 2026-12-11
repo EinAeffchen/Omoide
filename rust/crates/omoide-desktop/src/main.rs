@@ -23,10 +23,24 @@ enum DesktopEvent {
     Failed(String),
     Focus,
     PickDirectory(tokio::sync::oneshot::Sender<Result<String, String>>),
+    SmokeReady,
+    SmokeTimeout,
 }
 
-fn environment() -> Result<Option<RuntimeEnv>, String> {
+struct Options {
+    env: RuntimeEnv,
+    smoke_test: Option<PathBuf>,
+}
+
+fn environment() -> Result<Option<Options>, String> {
     let mut env = RuntimeEnv::from_process(true);
+    if let Some(bundle) = std::env::current_exe()
+        .ok()
+        .as_deref()
+        .and_then(boot::sibling_bundle)
+    {
+        env.default_static_dir = bundle;
+    }
     if !env.default_static_dir.join("index.html").is_file() {
         use cargo_packager_resource_resolver::{PackageFormat, resources_dir};
         #[cfg(windows)]
@@ -44,9 +58,12 @@ fn environment() -> Result<Option<RuntimeEnv>, String> {
         }
     }
     let mut args = std::env::args().skip(1);
+    let mut smoke_test = None;
+    let mut explicit_config = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--config-dir" => {
+                explicit_config = true;
                 env.config_dir = PathBuf::from(args.next().ok_or("--config-dir needs a path")?)
             }
             "--static-dir" => {
@@ -54,8 +71,15 @@ fn environment() -> Result<Option<RuntimeEnv>, String> {
                     PathBuf::from(args.next().ok_or("--static-dir needs a path")?)
             }
             "--help" | "-h" => {
-                println!("omoide-desktop [--config-dir PATH] [--static-dir PATH]");
+                println!(
+                    "omoide-desktop [--config-dir PATH] [--static-dir PATH] [--smoke-test REPORT.json]"
+                );
                 return Ok(None);
+            }
+            "--smoke-test" => {
+                smoke_test = Some(PathBuf::from(
+                    args.next().ok_or("--smoke-test needs a report path")?,
+                ));
             }
             _ => return Err(format!("Unknown argument: {arg}")),
         }
@@ -63,7 +87,10 @@ fn environment() -> Result<Option<RuntimeEnv>, String> {
     if env.is_docker {
         return Err("Use omoide-server inside Docker.".into());
     }
-    Ok(Some(env))
+    if smoke_test.is_some() && !explicit_config {
+        return Err("--smoke-test requires an explicit disposable --config-dir".into());
+    }
+    Ok(Some(Options { env, smoke_test }))
 }
 
 fn open_external(value: &str) {
@@ -86,8 +113,11 @@ fn same_app_url(value: &str, origin: &Mutex<Option<url::Url>>) -> bool {
         })
 }
 
-fn run(env: RuntimeEnv, boot: BootLog) -> Result<(), Box<dyn std::error::Error>> {
+fn run(env: RuntimeEnv, boot: BootLog, smoke_test: bool) -> Result<(), Box<dyn std::error::Error>> {
     let Some(instance) = instance::Instance::acquire(&env.config_dir)? else {
+        if smoke_test {
+            return Err("Smoke profile is already in use".into());
+        }
         boot.write("launcher: focused existing instance");
         return Ok(());
     };
@@ -109,9 +139,16 @@ fn run(env: RuntimeEnv, boot: BootLog) -> Result<(), Box<dyn std::error::Error>>
     let mut context = WebContext::new(Some(storage));
     let origin = Arc::new(Mutex::new(None));
     let navigation_origin = origin.clone();
+    let smoke_proxy = events.create_proxy();
     let builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_html(LOADING_HTML)
         .with_initialization_script("window.__OMOIDE_DESKTOP__ = true;")
+        .with_initialization_script(if smoke_test { SMOKE_SCRIPT } else { "" })
+        .with_ipc_handler(move |request| {
+            if smoke_test && request.body() == "omoide-smoke-ready" {
+                let _ = smoke_proxy.send_event(DesktopEvent::SmokeReady);
+            }
+        })
         .with_navigation_handler(move |url| {
             if same_app_url(&url, &navigation_origin) {
                 return true;
@@ -141,6 +178,13 @@ fn run(env: RuntimeEnv, boot: BootLog) -> Result<(), Box<dyn std::error::Error>>
         builder.build_gtk(window.default_vbox().ok_or("Missing GTK container")?)?
     };
     boot.write("launcher: loading window created");
+    if smoke_test {
+        let timeout = events.create_proxy();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(60));
+            let _ = timeout.send_event(DesktopEvent::SmokeTimeout);
+        });
+    }
 
     let focus = events.create_proxy();
     let listener = instance.listener.try_clone()?;
@@ -156,6 +200,11 @@ fn run(env: RuntimeEnv, boot: BootLog) -> Result<(), Box<dyn std::error::Error>>
         })?;
     let (stop, stopped, server) = server::start(env, events.create_proxy(), boot.clone())?;
     let mut stop = Some(stop);
+    let mut smoke_result = if smoke_test {
+        Err("The WebView did not render the application".to_owned())
+    } else {
+        Ok(())
+    };
     events.run_return(|event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {
@@ -169,7 +218,22 @@ fn run(env: RuntimeEnv, boot: BootLog) -> Result<(), Box<dyn std::error::Error>>
             }
             Event::UserEvent(DesktopEvent::Failed(error)) => {
                 boot.write(format!("boot: FAILED: {error}"));
-                let _ = webview.load_html(&boot.error_html(&error));
+                if let Err(e) = webview.load_html(&boot.error_html(&error)) {
+                    boot.write(format!("boot: could not display the error page: {e}"));
+                }
+                // Exit the broken window and let main show a native error.
+                // NavigateToString error pages alone can leave a blank view.
+                smoke_result = Err(error);
+                *flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(DesktopEvent::SmokeReady) => {
+                boot.write("smoke: actual WASM application rendered and API replied");
+                smoke_result = Ok(());
+                *flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(DesktopEvent::SmokeTimeout) => {
+                boot.write("smoke: WebView startup timed out");
+                *flow = ControlFlow::Exit;
             }
             Event::UserEvent(DesktopEvent::Focus) => {
                 window.set_minimized(false);
@@ -200,7 +264,9 @@ fn run(env: RuntimeEnv, boot: BootLog) -> Result<(), Box<dyn std::error::Error>>
             _ => {}
         }
     });
-    drop(stop);
+    if let Some(stop) = stop.take() {
+        let _ = stop.send(());
+    }
     drop(webview);
     drop(context);
     if stopped.recv_timeout(Duration::from_secs(10)).is_ok() {
@@ -209,6 +275,7 @@ fn run(env: RuntimeEnv, boot: BootLog) -> Result<(), Box<dyn std::error::Error>>
         boot.write("shutdown: exceeded 10 second deadline");
     }
     boot.write("launcher: stopped");
+    smoke_result.map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
     Ok(())
 }
 
@@ -222,8 +289,8 @@ fn window_icon() -> Result<Icon, Box<dyn std::error::Error>> {
 }
 
 fn main() {
-    let env = match environment() {
-        Ok(Some(env)) => env,
+    let Options { env, smoke_test } = match environment() {
+        Ok(Some(options)) => options,
         Ok(None) => return,
         Err(error) => {
             eprintln!("{error}");
@@ -232,7 +299,22 @@ fn main() {
     };
     let boot = BootLog::new(&env.config_dir);
     boot.write("launcher: starting Rust desktop");
-    if let Err(error) = run(env, boot.clone()) {
+    let result = run(env, boot.clone(), smoke_test.is_some());
+    if let Some(report) = smoke_test {
+        let document = match &result {
+            Ok(()) => serde_json::json!({"status":"passed", "webview_rendered":true}),
+            Err(error) => serde_json::json!({"status":"failed", "error":error.to_string()}),
+        };
+        if let Err(error) = std::fs::write(report, document.to_string()) {
+            boot.write(format!("Could not write smoke report: {error}"));
+            std::process::exit(1);
+        }
+        if result.is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
+    if let Err(error) = result {
         boot.write(format!("launcher: FAILED: {error}"));
         rfd::MessageDialog::new()
             .set_title("Omoide – Startup Error")
@@ -242,6 +324,22 @@ fn main() {
         std::process::exit(1);
     }
 }
+
+// Only enabled by the explicit CI diagnostic flag. This checks the actual
+// shared WASM app, rather than treating a listening socket as a working UI.
+const SMOKE_SCRIPT: &str = r#"
+if (location.hostname === '127.0.0.1') {
+    const timer = setInterval(async () => {
+        if (!document.querySelector('#main-content h1') || !window.runtimeConfig) return;
+        clearInterval(timer);
+        try {
+            const response = await fetch('/api/config/');
+            const settings = await response.json();
+            if (response.ok && settings.general.is_binary) window.ipc.postMessage('omoide-smoke-ready');
+        } catch (_) { /* Rust's watchdog reports the failure. */ }
+    }, 100);
+}
+"#;
 
 #[cfg(test)]
 mod tests {

@@ -6,6 +6,11 @@ uses WebKitGTK and CPU inference. This remains a preview: macOS, Intel macOS
 runtime distribution, Linux X11/Wayland, and broader WebView/media validation
 still need native hosts. P6-3 is not complete until those gates pass.
 
+`rust/target/release/omoide-desktop.exe` is a Cargo compilation output, not a
+complete app folder. Use an installer or the executable under the packaging
+helper's `out/desktop/<build>/app/` folder. A missing `dist/index.html` now stops
+startup with a native message explaining how to obtain the complete package.
+
 The launcher shows a loading window before opening the profile, binds only to
 `127.0.0.1`, and reuses its last available port to preserve browser preferences.
 A kernel-held lock allows one desktop process per configuration directory;
@@ -39,8 +44,12 @@ It never copies profiles or models. Windows requires `--heif-dir` with libheif
 and its decoder dependencies. Hashed pillow-heif DLL dependencies retain their
 names; the main library is also provided as `libheif.dll`. Use `--notices-dir`
 for the matching libraries' original license/notice directories (repeatable).
-Linux normally uses the system `libheif1` package. macOS dylibs must have
-relocatable dependency install names; verify them with `otool -L` on that host.
+The hosted builds obtain the reference libheif 1.23.6 libraries from pinned
+pillow-heif 1.8.1 wheels and verify native dependency loading. Linux libraries
+use a sibling-library RPATH. macOS packaging rewrites bundled dylib dependencies
+to `@loader_path`, signs them and places them under `Contents/Frameworks`.
+The macOS release targets Apple Silicon and macOS 14 or newer; Intel builds
+remain the separate ONNX Runtime distribution question in PLAN.md (R10).
 FFmpeg follows the existing configured-path/system/download behavior.
 
 `--skip-web` reuses the existing hash-checked, size-checked release web bundle.
@@ -81,8 +90,47 @@ Build formats on their own OS; tool downloads may need network access.
 The Windows package is named **Omoide Rust Preview**: NSIS derives registry and
 shortcut names from the product name, so the preview must not replace a Python
 installation. macOS packaging requests ad-hoc signing; the existing root
-README's Gatekeeper instructions still apply. Release publishing and workflow
-integration remain P6-4.
+README's Gatekeeper instructions still apply. The hosted release workflow is
+implemented below; its first successful GitHub run remains the P6-4 gate.
+
+## Hosted release builds
+
+`.github/workflows/rust-release.yml` runs on relevant pushes/PRs, version tags,
+and manual dispatch. It builds the shared release web bundle once on Ubuntu
+24.04, then builds/packages Windows (`windows-2022`, x64), Linux
+(`ubuntu-24.04`, x64) and macOS (`macos-15`, Apple Silicon) natively.
+
+- Windows: NSIS installer and complete ZIP folder, including DirectML and HEIF.
+- Linux: deb, AppImage and complete tar.gz folder.
+- macOS: ad-hoc signed app ZIP and DMG, including bundled HEIF dylibs.
+
+Each platform uploads its manifests/checksums and startup diagnostics. The
+native smoke installs the Windows/deb package or runs the macOS app bundle,
+uses a fresh profile with model downloads disabled, waits for the actual WASM
+UI plus API, and checks server cleanup. Linux uses Xvfb/X11; Wayland and actual
+DirectML/CoreML inference/fullscreen/performance remain the P6-3/P7 hardware
+checks. CI does not download multi-GB ML weights or use personal profiles.
+
+Version tags must match every Rust/Python version file and local lockfile
+entry. `make release V=patch` prepares the version/changelog commit and tag;
+`make push` pushes them atomically. GitHub then attaches packages from all
+three targets to that release and publishes versioned CPU/GPU multi-platform
+images as `ghcr.io/einaeffchen/omoide-rust:<version>-cpu` and `:<version>-gpu`.
+Manual dispatch builds desktop artifacts without publishing; its optional
+`build_images` input also checks the container builds. The existing PyInstaller
+workflow remains until cutover, and the Python Docker Hub image is unchanged.
+`make build-image` remains its explicit manual publishing target.
+
+`scripts/rust_port/build_desktop.py --result-file <path>` writes its output
+paths as JSON for CI. `ci_release.py` verifies versions, installs pinned web
+tools, checks native libraries, and collects complete release artifacts.
+The desktop diagnostic flag `--smoke-test <report.json>` requires an explicit
+`--config-dir`; it exits automatically after rendering the app, on startup
+failure, or after a 60 second watchdog timeout. `ci_smoke_desktop.py --binary`
+can test a staged app locally without replacing an existing installation.
+
+Hosted results are only known after this workflow is pushed and run. Do not
+mark P6-3 or P6-4 complete based solely on local Windows checks or YAML lint.
 
 ## Verify with disposable data
 

@@ -7,6 +7,11 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Added
 
+- Rust photo/video library: filename, capture/import time, resolution, file size, views and video-length ordering; resolution, orientation, filename, favorite and video-length filters with shareable URLs.
+
+- GitHub release builds for Rust desktop packages on Windows x64, Linux x64 and macOS Apple Silicon, with native WebView startup checks, complete archives, installers and checksums.
+- Tag-triggered Rust CPU/GPU container builds for amd64 and arm64, published with versioned tags to GitHub Container Registry.
+
 - Rust desktop preview with an in-process server, native folder browsing, startup diagnostics, single-instance focus and Windows installer packaging.
 
 - Initial Rust/Dioxus frontend foundation with existing page URLs, responsive navigation, runtime feature flags, light/dark theme, and a typed API client.
@@ -29,9 +34,25 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Changed
 
+- Person media filters expand below the toolbar; suggested faces show similarity bars beneath portraits. Close-match merge explains the configured threshold and lists the exact people to be merged.
+
+- `make release` keeps the Rust workspace and Python version files synchronized; `make push` starts hosted builds without requiring local Docker.
+
 - Size-optimized Dioxus release bundle (under 0.8 MB Brotli) and windowed scrolling for large libraries, retaining selection, navigation and an optional full list.
 
+- Reworked Rust app layout. Navigation is grouped into Library, Explore, Review and System, and the sidebar can be hidden. Background work appears under Activity. Each grid has its own Select button and a Comfortable/Compact density switch, and grids add columns on wide windows.
+- The media viewer fills the window and has one toolbar: back, previous/next with position, favorite, details and a More menu. The details panel can be collapsed.
+- Face review keeps the grid in place while you assign faces. A side panel offers recent and frequent people as portraits, assignments apply immediately with Undo, and similar people are shown as comparison cards before merging.
+- Adding locations: the pin's tip marks the exact spot, photos that already have a location are shown on the map, several photos can be placed at once, and Save/Cancel stay visible.
+
 ### Fixed
+
+- Rust desktop history controls stay within the app session and are disabled at startup when no previous page exists.
+- Face-review selection, loaded pages, assignment choice, Undo and scroll survive source-media inspection; narrow screens have enough scroll space above the assignment panel.
+- Video library sorting now follows the selected ordering.
+
+- Launching an incomplete Rust desktop build now shows an actionable missing-web-bundle message instead of leaving a blank window.
+- Rust app: the Tags page shows a grid of tag collages, Unassigned Faces uses the full width, missing previews show a placeholder with Retry instead of a broken image, and Missing Files shows readable dates.
 
 ## [0.7.7] - 2026-12-04
 

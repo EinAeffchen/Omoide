@@ -94,14 +94,41 @@ fn MapEditor(params: RouteQuery) -> Element {
     );
     let state = (pager.state)();
     let mut selected = use_signal(|| None::<MissingGeoMedia>);
+    // More photos that get the same location (Ctrl-click, U7).
+    let mut extra = use_signal(Vec::<MissingGeoMedia>::new);
+    let mut place_name = use_signal(|| None::<String>);
     let mut position = use_signal(|| None::<Coordinate>);
+    // Existing locations in view, drawn differently from the new pin.
+    let mut view = use_signal(|| None::<Viewport>);
+    let located = use_resource(move || {
+        let bounds = view();
+        async move {
+            let Some(bounds) = bounds else {
+                return Ok(vec![]);
+            };
+            let abort = RequestAbort::new();
+            api.media_locations(Some(bounds), abort.signal()).await
+        }
+    });
+    let existing = located().and_then(Result::ok).unwrap_or_default();
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let mut notice = use_signal(String::new);
     use_effect(use_reactive((&params,), move |(_,)| {
         selected.set(None);
+        extra.set(vec![]);
         position.set(None);
     }));
+    let is_chosen = move |media: &MissingGeoMedia| {
+        selected.read().as_ref().is_some_and(|m| m.id == media.id)
+            || extra.read().iter().any(|m| m.id == media.id)
+    };
+    let writable = selected
+        .read()
+        .iter()
+        .chain(extra.read().iter())
+        .filter(|m| m.write_block_reason.is_none())
+        .count();
     let mut search = use_signal(String::new);
     let mut map_bounds = use_signal(|| None::<Viewport>);
     let results = use_resource(move || {
@@ -174,41 +201,79 @@ fn MapEditor(params: RouteQuery) -> Element {
         let (Some(media), Some(coordinate)) = (selected.peek().clone(), *position.peek()) else {
             return;
         };
-        if !coordinate.is_valid() || media.write_block_reason.is_some() {
+        let targets = std::iter::once(media)
+            .chain(extra.peek().iter().cloned())
+            .filter(|m| m.write_block_reason.is_none())
+            .collect::<Vec<_>>();
+        if !coordinate.is_valid() || targets.is_empty() {
             return;
         }
         busy.set(true);
         error.set(None);
         notice.set(String::new());
         spawn(async move {
-            let result = api
-                .action(
-                    Method::Patch,
-                    &format!("/api/media/{}/geolocation", media.id),
-                    Some(json!({"latitude":coordinate.latitude,"longitude":coordinate.longitude})),
-                )
-                .await;
-            busy.set(false);
-            match result {
-                Ok(_) => {
-                    let mut state = pager.state;
-                    state.write().items.retain(|m| m.id != media.id);
-                    selected.set(None);
-                    position.set(None);
-                    folders.restart();
-                    notice.set("Location saved!".into());
+            let mut saved = vec![];
+            let mut failure = None;
+            for media in &targets {
+                match api
+                    .action(
+                        Method::Patch,
+                        &format!("/api/media/{}/geolocation", media.id),
+                        Some(json!({"latitude":coordinate.latitude,"longitude":coordinate.longitude})),
+                    )
+                    .await
+                {
+                    Ok(_) => saved.push(media.id),
+                    Err(e) => {
+                        failure = Some(if targets.len() == 1 {
+                            e.message
+                        } else {
+                            format!("{}: {}", media.filename, e.message)
+                        });
+                        break;
+                    }
                 }
-                Err(e) => error.set(Some(e.message)),
+            }
+            busy.set(false);
+            let mut state = pager.state;
+            state.write().items.retain(|m| !saved.contains(&m.id));
+            if !saved.is_empty() {
+                folders.restart();
+                notice.set(if saved.len() == 1 {
+                    "Location saved.".into()
+                } else {
+                    format!("Location saved for {} photos.", saved.len())
+                });
+            }
+            match failure {
+                None => {
+                    selected.set(None);
+                    extra.set(vec![]);
+                    position.set(None);
+                    place_name.set(None);
+                }
+                Some(message) => {
+                    extra.write().retain(|m| !saved.contains(&m.id));
+                    if selected
+                        .peek()
+                        .as_ref()
+                        .is_some_and(|m| saved.contains(&m.id))
+                    {
+                        let next = extra.write().pop();
+                        selected.set(next);
+                    }
+                    error.set(Some(message));
+                }
             }
         });
     });
     let empty = state.items.is_empty();
     rsx! {document::Title{"Add locations · Omoide"}section{class:"page geotagger-page",h1{"Add locations"}
-        div{class:"geotagger-layout",aside{class:"geotagger-sidebar",aria_label:"Un-located media",h2{"Un-located Media"}
+        div{class:"geotagger-layout",aside{class:"geotagger-sidebar",aria_label:"Un-located media",h2{"Photos without a location"}
             Autocomplete{id:"location-search",label:"Search for a location",value:search(),options,loading:results.pending(),disabled:busy(),oninput:move |v|search.set(v),onselect:move |selection|{if let AutocompleteSelection::Existing(value)=selection && let Some(place)=value.parse::<usize>().ok().and_then(|i|places.get(i)) && let (Ok(lat),Ok(lon))=(place.lat.parse::<f64>(),place.lon.parse::<f64>()){
                 let c=Coordinate{latitude:lat,longitude:lon};if !c.is_valid(){return;}
                 let fallback=Viewport{north:(lat+0.1).min(90.0),south:(lat-0.1).max(-90.0),east:(lon+0.1).min(180.0),west:(lon-0.1).max(-180.0),zoom:12.0};
-                let value=place.boundingbox.as_ref().and_then(|v|{if v.len()!=4{return None;}let values=v.iter().map(|v|v.parse::<f64>()).collect::<Result<Vec<_>,_>>().ok()?;let b=Viewport{south:values[0],north:values[1],west:values[2],east:values[3],zoom:12.0};valid_bounds(b).then_some(b)}).unwrap_or(fallback);map_bounds.set(Some(value));
+                let value=place.boundingbox.as_ref().and_then(|v|{if v.len()!=4{return None;}let values=v.iter().map(|v|v.parse::<f64>()).collect::<Result<Vec<_>,_>>().ok()?;let b=Viewport{south:values[0],north:values[1],west:values[2],east:values[3],zoom:12.0};valid_bounds(b).then_some(b)}).unwrap_or(fallback);map_bounds.set(Some(value));if selected.peek().is_some(){position.set(Some(c));place_name.set(Some(place.display_name.clone()));}
             }}}
             if let Some(Err(e))=results(){p{role:"alert","{e}"}}
             Select{id:"geo-folder",label:"Folder",value:folder.clone().unwrap_or_default(),options:folder_options,disabled:busy(),onchange:move |value:String|{nav.replace(Route::MapEditor{params:folder_params.updated(&[("folder",(!value.is_empty()).then_some(value))])});}}
@@ -216,17 +281,50 @@ fn MapEditor(params: RouteQuery) -> Element {
             ReadStatus{loading:folders.pending(),error:folders().and_then(Result::err).map(|e|e.message),onretry:move |_|folders.restart()}
             if let Some(f)=selected_folder && let Some(reason)=&f.write_block_reason{p{role:"status","{reason} Turn off Write Locations into Files in Configuration to store locations only in Omoide."}}
             if let Some(data)=&folder_data && folder.is_none(){p{"{data.folders.iter().filter(|f|f.write_status==Some(WriteStatus::Blocked)).count()} write-protected folders, marked in the list"}}
-            InfiniteList{item_count:state.items.len(),has_more:pager.has_more(),loading:state.loading,error:state.error,cursor_key:pager.cursor_key(),onloadmore:move |_|pager.more(),div{class:"geo-media-grid",for media in state.items{button{key:"{media.id}",r#type:"button",class:if selected.read().as_ref().is_some_and(|m|m.id==media.id){"geo-media selected"}else{"geo-media"},disabled:busy(),aria_label:format!("Select location for {}",media.filename),title:media.write_block_reason.clone().unwrap_or_else(||media.path.clone()),onclick:{let media=media.clone();move |_|{selected.set(Some(media.clone()));position.set(None);error.set(None);}},img{src:thumbnail_url(media.thumbnail_path.as_deref().unwrap_or(&format!("{}.jpg",media.id))),alt:media.filename.clone(),loading:"lazy"}if media.write_block_reason.is_some(){span{"Write-protected"}}}}}}
+            InfiniteList{item_count:state.items.len(),has_more:pager.has_more(),loading:state.loading,error:state.error,cursor_key:pager.cursor_key(),onloadmore:move |_|pager.more(),div{class:"geo-media-grid",for media in state.items{button{key:"{media.id}",r#type:"button",class:if is_chosen(&media){"geo-media selected"}else{"geo-media"},aria_pressed:is_chosen(&media).to_string(),disabled:busy(),aria_label:format!("Select location for {}",media.filename),title:media.write_block_reason.clone().unwrap_or_else(||format!("{} (Ctrl-click to add more photos)",media.path)),onclick:{let media=media.clone();move |e:MouseEvent|{
+                // Ctrl/Cmd/Shift-click adds photos to the same location (U7).
+                let add=e.modifiers().ctrl() || e.modifiers().meta() || e.modifiers().shift();
+                if add && selected.peek().is_some(){if selected.peek().as_ref().is_some_and(|m|m.id==media.id){return;}let mut list=extra.write();if let Some(i)=list.iter().position(|m|m.id==media.id){list.remove(i);}else{list.push(media.clone());}}
+                else{selected.set(Some(media.clone()));extra.set(vec![]);position.set(None);place_name.set(None);}
+                error.set(None);}},img{src:thumbnail_url(media.thumbnail_path.as_deref().unwrap_or(&format!("{}.jpg",media.id))),alt:media.filename.clone(),loading:"lazy"}if media.write_block_reason.is_some(){span{"Write-protected"}}}}}}
             if state.initialized && empty{p{"No un-located media left."}}
         }
         div{class:"geotagger-map",
-            LeafletMap{locations:vec![],options:MapOptions{editable:selected().is_some() && !busy(),selection:position(),fit_bounds:map_bounds(),..Default::default()},onevent:move |event|{if !*busy.peek() && selected.peek().is_some(){match event{RendererEvent::MapClick{latitude,longitude}|RendererEvent::MarkerDrag{latitude,longitude}=>{let c=Coordinate{latitude,longitude};if c.is_valid(){position.set(Some(c));}},_=>{}}}}}
-            if let Some(media)=selected(){section{class:"geo-confirm",aria_label:"Location confirmation",h2{"{media.filename}"}if let Some(reason)=media.write_block_reason.clone(){p{role:"alert","{reason}"}}else{p{"Click the map to choose a location. Drag the marker to adjust it."}}
-                if let Some(c)=position(){p{"Latitude {c.latitude:.6}, longitude {c.longitude:.6}"}Button{loading:busy(),disabled:media.write_block_reason.is_some(),onclick:move |_|save.call(()),"Confirm location"}Button{variant:ButtonVariant::Quiet,disabled:busy(),onclick:move |_|position.set(None),"Cancel location"}}
-            }}
+            LeafletMap{locations:existing.clone(),options:MapOptions{editable:selected().is_some() && !busy(),selection:position(),fit_bounds:map_bounds(),..Default::default()},onevent:move |event|{match event{
+                RendererEvent::View{north,south,east,west,zoom}=>view.set(Some(Viewport{north,south,east,west,zoom})),
+                RendererEvent::MapClick{latitude,longitude}|RendererEvent::MarkerDrag{latitude,longitude} if !*busy.peek() && selected.peek().is_some()=>{let c=Coordinate{latitude,longitude};if c.is_valid(){position.set(Some(c));place_name.set(None);}},
+                _=>{}}}}
+            div{class:"geo-legend",span{class:"geo-legend-existing",aria_hidden:"true"}span{"Photos that have a location"}span{class:"geo-legend-pin",aria_hidden:"true"}span{"New location"}}
+            section{class:"geo-confirm",aria_label:"Location confirmation",
+                if let Some(media)=selected(){
+                    div{class:"geo-confirm-what",
+                        strong{"{media.filename}"}
+                        if !extra.read().is_empty(){span{" + {extra.read().len()} more"}}
+                        if let Some(reason)=media.write_block_reason.clone(){p{role:"alert","{reason}"}}
+                    }
+                    if let Some(c)=position(){
+                        p{class:"geo-coordinate",if let Some(name)=place_name(){strong{"{name}"}br{}}"{coordinate_label(c)}"}
+                        p{class:"assign-hint","Drag the pin to fine-tune; its tip marks the exact spot."}
+                    }else{p{class:"assign-hint","Click the map where this was taken, or search for a place. Ctrl-click more photos to give them the same location."}}
+                    div{class:"geo-confirm-actions",
+                        Button{loading:busy(),disabled:position().is_none() || writable==0,onclick:move |_|save.call(()),if writable<=1{"Save location"}else{"Save location for {writable} photos"}}
+                        Button{variant:ButtonVariant::Quiet,disabled:busy(),onclick:move |_|{position.set(None);selected.set(None);extra.set(vec![]);place_name.set(None);},"Cancel"}
+                    }
+                }else{p{class:"assign-hint","Choose a photo on the left to place it on the map."}}
+            }
             if let Some(error)=error(){p{role:"alert","{error}"}}if !notice().is_empty(){p{role:"status","{notice}"}}
         }}
     }}
+}
+/// "35.68950° N, 139.69171° E"
+fn coordinate_label(c: Coordinate) -> String {
+    format!(
+        "{:.5}° {}, {:.5}° {}",
+        c.latitude.abs(),
+        if c.latitude >= 0.0 { 'N' } else { 'S' },
+        c.longitude.abs(),
+        if c.longitude >= 0.0 { 'E' } else { 'W' }
+    )
 }
 fn valid_bounds(b: Viewport) -> bool {
     Coordinate {

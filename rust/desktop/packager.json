@@ -8,6 +8,6 @@
   "category": "Photography",
   "binaries": [{"path": "omoide-desktop", "main": true}],
   "nsis": {"installMode": "currentUser"},
-  "macos": {"minimumSystemVersion": "12.0", "signingIdentity": "-"},
+  "macos": {"minimumSystemVersion": "14.0", "signingIdentity": "-"},
   "deb": {"depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0", "libheif1", "ffmpeg", "xdg-utils"]}
 }

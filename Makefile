@@ -3,12 +3,13 @@
 
 ENV_FILE ?= omoide.env
 DOCKERFILE ?= Dockerfile
-VERSION_FILE := app/VERSION
-VERSION := $(shell type $(subst /,\,$(VERSION_FILE)))
+VERSION = $(shell python scripts/release.py version)
 DOCKER_TARGETS := docker-start docker-down push
 
 .PHONY: up build dev setup docker-start docker-down backup build-image \
-	release push alembic-generate alembic-upgrade alembic-downgrade
+	release push alembic-generate alembic-upgrade alembic-downgrade \
+	rust-tools rust-web rust-web-release rust-desktop rust-desktop-dev \
+	rust-run rust-run-web rust-dev rust-check
 
 ifneq (,$(filter $(DOCKER_TARGETS),$(MAKECMDGOALS)))
 	ifndef ENV_FILE
@@ -68,16 +69,60 @@ build-image:
 
 # Set the version, roll CHANGELOG.md, commit, tag, then build and publish.
 # V: patch | minor | major | an exact version like 0.8.0. Without V, the
-# version in app/VERSION is released if it is not tagged yet, else the next
+# Rust workspace version is released if it is not tagged yet, else the next
 # patch version.
 release:
 	uv run python scripts/release.py $(V)
 	$(MAKE) push
 
-# Publish an already tagged release (e.g. to retry after a failed image build).
-# Pushing the tag lets CI build the desktop apps and the GitHub release.
-push: build-image
+# GitHub builds the native packages and Rust CPU/GPU images. No local Docker
+# daemon is required. build-image remains the explicit legacy Docker Hub target.
+push:
+	python scripts/release.py version
 	git push --atomic origin HEAD v${VERSION}
+
+# --- Rust app (local build and run) -----------------------------------------
+# The logic lives in scripts/rust_port/dev.py so these targets behave the same
+# under cmd, PowerShell and Git Bash. It adds the pinned tools in out/tools/ to
+# PATH and, on Windows, takes ONNX Runtime and libheif DLLs from .venv
+# (override with ORT_DIR / HEIF_DIR; ORT_STATIC=1 links ONNX Runtime statically).
+#
+#   make rust-desktop     build the release web bundle + desktop app, staged in out/desktop/
+#   make rust-run         start the newest staged app on the default (dev) profile
+#   make rust-dev         rebuild only the web frontend (debug) and run it in the staged app
+#   make rust-check       WASM clippy and omoide-web unit tests
+#
+# CONFIG_DIR=<folder> runs the app with another configuration directory.
+PY ?= python
+RUST_DEV := $(PY) scripts/rust_port/dev.py
+RUN_ARGS := $(if $(CONFIG_DIR),--config-dir "$(CONFIG_DIR)",)
+
+rust-tools:
+	$(RUST_DEV) tools
+
+rust-web:
+	$(RUST_DEV) web
+
+rust-web-release:
+	$(RUST_DEV) web --release
+
+rust-desktop:
+	$(RUST_DEV) desktop
+
+# Faster development executable; reuses the existing release web bundle.
+rust-desktop-dev:
+	$(RUST_DEV) desktop --dev --skip-web
+
+rust-run:
+	$(RUST_DEV) run $(RUN_ARGS)
+
+rust-run-web:
+	$(RUST_DEV) run --web-dev $(RUN_ARGS)
+
+rust-dev: rust-web rust-run-web
+
+rust-check:
+	$(RUST_DEV) check
 
 alembic-generate:
 	echo ${DATA_DIR}

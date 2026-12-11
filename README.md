@@ -130,6 +130,12 @@ locked Python build environment, stamps the version, builds `main.spec`, and
 applies the Windows VC runtime workaround. Do not use the ignored legacy
 `local.spec` for release testing.
 
+The Rust desktop preview has a separate [build and release guide](rust/desktop/README.md).
+Its GitHub workflow builds Windows x64, Linux x64 and macOS Apple Silicon
+installers and complete app archives. Use those packages rather than the
+unbundled executable in `rust/target/release`. `make release` synchronizes both
+stacks' versions and starts the hosted release builds after pushing the tag.
+
 ---
 
 ## 📱 Syncing Photos From Your Phone

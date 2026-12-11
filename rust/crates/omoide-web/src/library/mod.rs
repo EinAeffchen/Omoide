@@ -91,6 +91,33 @@ pub fn LibraryProvider(children: Element) -> Element {
     });
     rsx! {{children}}
 }
+/// Comfortable or compact card grids (U3). A UI preference like the theme, so
+/// it lives in localStorage (`gridDensity`) and is applied before WASM boots.
+#[component]
+pub fn DensityToggle() -> Element {
+    let mut compact = use_signal(|| preference("gridDensity").as_deref() == Some("compact"));
+    let mut choose = move |value: bool| {
+        compact.set(value);
+        let name = if value { "compact" } else { "comfortable" };
+        save_preference("gridDensity", name);
+        apply_density(name);
+    };
+    rsx! {div{class:"density-toggle",role:"group",aria_label:"Card density",
+        button{r#type:"button",aria_pressed:(!compact()).to_string(),title:"Larger cards",onclick:move |_|choose(false),"Comfortable"}
+        button{r#type:"button",aria_pressed:compact().to_string(),title:"More cards per row",onclick:move |_|choose(true),"Compact"}
+    }}
+}
+fn apply_density(name: &str) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(root) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.document_element())
+    {
+        let _ = root.set_attribute("data-density", name);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = name;
+}
 pub(crate) fn preference(key: &str) -> Option<String> {
     #[cfg(target_arch = "wasm32")]
     {

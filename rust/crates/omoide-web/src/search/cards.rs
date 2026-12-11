@@ -5,7 +5,7 @@ use crate::{
     interop::thumbnail_url,
     library::{MediaNavigation, use_library_store},
     routes::{Route, RouteQuery},
-    ui::{Button, ButtonVariant, Dialog},
+    ui::{Button, ButtonVariant, Dialog, Icon, IconKind},
 };
 use dioxus::prelude::*;
 use omoide_types::{PersonRead, SceneSearchResult, TagRead};
@@ -28,11 +28,12 @@ pub fn PersonResultCard(
         .get(&person.id)
         .copied()
         .unwrap_or(person.is_favorite);
+    let named = person.name.as_deref().is_some_and(|n| !n.trim().is_empty());
     let label = person
         .name
         .clone()
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| "Unknown".into());
+        .filter(|_| named)
+        .unwrap_or_else(|| "Unnamed".into());
     let initials = label
         .split_whitespace()
         .filter_map(|p| p.chars().next())
@@ -42,13 +43,13 @@ pub fn PersonResultCard(
     let id = person.id;
     let content = rsx! {
         if let Some(face)=person.profile_face{img{src:thumbnail_url(&face.thumbnail_path),alt:label.clone(),loading:"lazy"}}else{span{class:"person-initials",aria_hidden:"true","{initials}"}}
-        div{class:"search-card-caption",strong{"{label}"}if let Some(count)=person.appearance_count.filter(|v|*v>0){span{"{count} media"}}}
+        div{class:"search-card-caption",strong{class:if named{""}else{"unnamed"},"{label}"}if let Some(count)=person.appearance_count.filter(|v|*v>0){span{"{count} media"}}}
     };
     rsx! {article{class:"search-person", "data-person-id":"{id}",aria_label:label.clone(),
         if selectable{button{r#type:"button",class:"search-person-link",role:"checkbox",aria_checked:selected.to_string(),aria_label:label.clone(),onclick:move |_|ontoggle.call(id),{content}}}else{Link{to:Route::PersonDetail{id:id.to_string()},class:"search-person-link",aria_label:label.clone(),{content}}}
         if selectable{span{class:"search-card-favorite",aria_hidden:"true",if selected{"☑"}else{"☐"}}}else if !config.presentation_mode{button{r#type:"button",class:"search-card-favorite",aria_label:if favorite{"Remove person from favorites"}else{"Add person to favorites"},aria_pressed:favorite.to_string(),disabled:busy(),onclick:move |_|{
             if *busy.peek(){return;}busy.set(true);error.set(None);spawn(async move{match api.person_favorite(id,!favorite).await{Ok(())=>{store.person_favorites.write().insert(id,!favorite);},Err(e)=>error.set(Some(e.message))}busy.set(false);});
-        },if favorite{"♥"}else{"♡"}}}else if favorite{span{class:"search-card-favorite",aria_label:"Favorite person","♥"}}
+        },Icon{kind:IconKind::Heart}}}else if favorite{span{class:"search-card-favorite is-favorite",role:"img",aria_label:"Favorite person",Icon{kind:IconKind::Heart}}}
         if let Some(e)=error(){div{class:"search-card-error",role:"alert",p{"{e}"}button{r#type:"button",aria_label:"Dismiss person error",onclick:move |_|error.set(None),"Dismiss"}}}
     }}
 }
@@ -85,18 +86,26 @@ pub fn TagResultCard(tag: TagRead, ondelete: EventHandler<i64>) -> Element {
         )
         .take(4)
         .collect::<Vec<_>>();
+    let preview_count = previews.len();
     rsx! {article{class:"search-tag", "data-tag-id":"{id}",aria_label:name.clone(),
         Link{to:Route::TagDetail{id:id.to_string()},class:"search-tag-link",
-            if !previews.is_empty(){div{class:"tag-collage",for (i,src) in previews.into_iter().enumerate(){img{key:"{i}",src,alt:"",loading:"lazy"}}}}
-            div{class:"search-card-caption",strong{"{name}"}span{"{media_count} media · {person_count} people"}}
+            div{class:"tag-collage count-{preview_count}",aria_hidden:"true",if preview_count==0{span{class:"collage-missing",Icon{kind:IconKind::ImageOff}}}for (i,src) in previews.into_iter().enumerate(){CollageImage{key:"{i}",src}}}
+            div{class:"tag-caption",strong{"{name}"}span{"{media_count} media · {person_count} people"}}
         }
-        if !config.presentation_mode{button{r#type:"button",class:"search-card-delete",aria_label:"Delete tag {name}",onclick:move |_|{error.set(None);open.set(true);},"×"}}
+        if !config.presentation_mode{button{r#type:"button",class:"search-card-delete",aria_label:"Delete tag {name}",title:"Delete tag {name}",onclick:move |_|{error.set(None);open.set(true);},Icon{kind:IconKind::Close}}}
         Dialog{open:open(),title:"Delete Tag?",busy:busy(),onclose:move |_|open.set(false),
             p{"Permanently delete the tag \"{name}\"? This cannot be undone."}
             if let Some(e)=error(){p{role:"alert","{e}"}}
             div{class:"ui-dialog-actions",Button{variant:ButtonVariant::Quiet,disabled:busy(),onclick:move |_|open.set(false),"Cancel"}Button{variant:ButtonVariant::Danger,loading:busy(),onclick:move |_|{if *busy.peek() || config.presentation_mode{return;}busy.set(true);error.set(None);let store=store.clone();spawn(async move{match api.delete_tag(id).await{Ok(())=>{store.remove_tag(id);library.tag_version+=1;open.set(false);ondelete.call(id);},Err(e)=>error.set(Some(e.message))}busy.set(false);});},"Delete tag"}}
         }
     }}
+}
+/// A collage cell keeps its place when its thumbnail fails, so the tag card
+/// keeps its proportions (U1).
+#[component]
+fn CollageImage(src: String) -> Element {
+    let mut failed = use_signal(|| false);
+    rsx! {if failed(){span{class:"collage-missing",Icon{kind:IconKind::ImageOff}}}else{img{src,alt:"",loading:"lazy",onerror:move |_|failed.set(true)}}}
 }
 #[component]
 pub fn SceneResultCard(

@@ -145,6 +145,7 @@ omoide_tst/
 omoide.env
 .gemini
 .aider*
+.claude/settings.local.json
 .data
 # Rust port: generated fixtures contain library paths/names (never commit)
 /docs/rust-port/fixtures/*
@@ -159,4 +160,5 @@ omoide.env
 /out/docker-gpu-*.log
 /out/desktop*/
 /out/desktop*.log
+/out/release/
 /rust-test/

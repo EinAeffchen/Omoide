@@ -1,6 +1,32 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+/// Resolve sibling package resources too, including extracted AppImages that
+/// do not use the resource-resolver crate's strict `.mount_` directory pattern.
+pub fn sibling_bundle(exe: &Path) -> Option<PathBuf> {
+    let directory = exe.parent()?;
+    [
+        directory.join("dist"),
+        directory.join("../Resources/dist"),
+        directory.join("../lib").join(exe.file_name()?).join("dist"),
+    ]
+    .into_iter()
+    .find(|path| path.join("index.html").is_file())
+}
+
+pub fn validate_bundle(path: &Path) -> Result<(), String> {
+    if !path.join("index.html").is_file() {
+        return Err(format!(
+            "The desktop web bundle is missing: {}\n\n\
+             A Cargo target/release executable is not a complete desktop package. \
+             Run the app from the packaged app folder or install the desktop release.\n\
+             Developers: run python scripts/rust_port/build_desktop.py to build the complete app.",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct BootLog(pub PathBuf);
 
@@ -47,6 +73,27 @@ pub const LOADING_HTML: &str = "<html><head><meta charset='utf-8'><title>Omoide<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn extracted_linux_package_resources_resolve_relative_to_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("usr/bin")).unwrap();
+        let bundle = dir.path().join("usr/lib/omoide-desktop/dist");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::write(bundle.join("index.html"), "app").unwrap();
+        let found = sibling_bundle(&dir.path().join("usr/bin/omoide-desktop")).unwrap();
+        assert_eq!(
+            found.canonicalize().unwrap(),
+            bundle.canonicalize().unwrap()
+        );
+    }
+    #[test]
+    fn unbundled_executable_has_an_actionable_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = validate_bundle(dir.path()).unwrap_err();
+        assert!(error.contains("complete desktop package"));
+        std::fs::write(dir.path().join("index.html"), "<html></html>").unwrap();
+        assert!(validate_bundle(dir.path()).is_ok());
+    }
     #[test]
     fn error_messages_are_text_and_early_logs_are_durable() {
         let dir = tempfile::tempdir().unwrap();

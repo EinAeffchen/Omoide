@@ -69,7 +69,7 @@ try{
   });
   await check('keyboard selection, existing album, processor selection and busy guards',async()=>{
     await go('/images?sort=newest');
-    await page.getByRole('button',{name:'Select items',exact:true}).click();
+    await page.getByRole('button',{name:'Select',exact:true}).click();
     await card(124).getByRole('checkbox').focus();await page.keyboard.press('Space');
     await card(123).getByRole('checkbox').click();
     const toolbar=page.getByRole('toolbar',{name:'Selected media actions',exact:true});await toolbar.getByText('2 selected',{exact:true}).waitFor();
@@ -85,7 +85,7 @@ try{
   });
   await check('create album retry retains the created album after partial failure',async()=>{
     await go('/images?sort=newest');
-    await page.getByRole('button',{name:'Select items',exact:true}).click();await card(122).getByRole('checkbox').click();
+    await page.getByRole('button',{name:'Select',exact:true}).click();await card(122).getByRole('checkbox').click();
     await page.getByRole('toolbar').getByRole('button',{name:'Add to Album',exact:true}).click();
     const dialog=page.getByRole('dialog',{name:'Add 1 items to album',exact:true});
     const name=`Chrome album ${Date.now()}`;await dialog.getByLabel('New album name',{exact:true}).fill(name);
@@ -148,7 +148,7 @@ try{
     const ctx=await browser.newContext({viewport:{width:390,height:844}});const tab=await ctx.newPage();tab.on('pageerror',e=>errors.push(e.message));
     await ctx.route(`${base}/images`,async route=>{const response=await route.fetch();let body=await response.text();body=body.replace(/("VITE_API_PRESENTATION_MODE"\s*:\s*)"[^"]*"/,'$1"true"');await route.fulfill({response,body});});
     await tab.goto(base+'/images');await tab.locator('.media-card').first().waitFor();
-    assert.equal(await tab.getByRole('button',{name:'Select items',exact:true}).count(),0);assert.equal(await tab.locator('button.media-favorite').count(),0);assert.equal(await tab.getByRole('toolbar',{name:'Selected media actions',exact:true}).count(),0);
+    assert.equal(await tab.getByRole('button',{name:'Select',exact:true}).count(),0);assert.equal(await tab.locator('button.media-favorite').count(),0);assert.equal(await tab.getByRole('toolbar',{name:'Selected media actions',exact:true}).count(),0);
     await ctx.close();
   });
   assert.deepEqual(errors,[],'Uncaught Chrome errors');

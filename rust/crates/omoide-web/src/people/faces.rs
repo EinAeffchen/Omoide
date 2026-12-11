@@ -1,9 +1,9 @@
-use super::{tags::PersonPicker, toggle};
+use super::toggle;
 use crate::{
     actions::ActionDialog,
     api::{ApiClient, Method, Query, RequestAbort},
     config::RuntimeConfig,
-    data::use_paged,
+    data::{PageCache, use_paged_cached},
     interop::thumbnail_url,
     library::{MediaNavigation, preference, save_preference, use_library_store},
     routes::{Route, RouteQuery},
@@ -12,6 +12,21 @@ use crate::{
 use dioxus::prelude::*;
 use omoide_types::FaceRead;
 use serde_json::json;
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+#[derive(Clone, Default)]
+pub struct FaceReviewStore {
+    pages: PageCache<FaceRead>,
+    reviews: Rc<RefCell<HashMap<String, ReviewSnapshot>>>,
+}
+#[derive(Clone, Default)]
+struct ReviewSnapshot {
+    selected: Vec<i64>,
+    hidden: Vec<i64>,
+    choice: Option<PersonOption>,
+    undo: Option<UndoMove>,
+    scroll: f64,
+}
 
 #[component]
 pub fn FaceManager(
@@ -23,6 +38,14 @@ pub fn FaceManager(
 ) -> Element {
     let api = use_context::<ApiClient>();
     let config = use_context::<RuntimeConfig>();
+    let review_store = use_context::<FaceReviewStore>();
+    let review_key = format!("{person_id:?}:{suggested}:{pinned_media:?}");
+    let snapshot = review_store
+        .reviews
+        .borrow()
+        .get(&review_key)
+        .cloned()
+        .unwrap_or_default();
     let mut sort = use_signal(|| {
         preference("personFacesSortBy")
             .filter(|v| ["id_desc", "date_desc", "date_asc"].contains(&v.as_str()))
@@ -39,13 +62,14 @@ pub fn FaceManager(
         || "/api/faces/orphans".into(),
         |id| format!("/api/person/{id}/faces"),
     );
-    let pager = use_paged::<FaceRead>(
+    let pager = use_paged_cached::<FaceRead>(
         if suggested { String::new() } else { path },
         Query::default()
             .push("limit", 20)
             .push("sort_by", sort())
             .optional("media_id", pinned_media),
         revision + refresh(),
+        Some(review_store.pages.clone()),
     );
     let suggestions = use_resource(use_reactive(
         (&suggested, &person_id, &revision),
@@ -73,7 +97,7 @@ pub fn FaceManager(
     } else {
         state.items.clone()
     };
-    let mut selected = use_signal(Vec::<i64>::new);
+    let mut selected = use_signal(|| snapshot.selected.clone());
     use_effect(use_reactive((&suggested,), move |(suggested,)| {
         let ids = if suggested {
             suggestions()
@@ -85,13 +109,31 @@ pub fn FaceManager(
         } else {
             (pager.state)().items.into_iter().map(|f| f.id).collect()
         };
-        selected.write().retain(|id| ids.contains(id));
+        if suggested && !suggestions.pending() || !suggested && (pager.state)().initialized {
+            selected.write().retain(|id| ids.contains(id));
+        }
     }));
     let nav = use_navigator();
     let mut frozen = use_signal(Vec::<i64>::new);
     let mut action = use_signal(String::new);
     let mut name = use_signal(String::new);
-    let mut target = use_signal(|| None::<i64>);
+    let choice = use_signal(|| snapshot.choice.clone());
+    let mut hidden = use_signal(|| snapshot.hidden.clone());
+    let mut undo = use_signal(|| snapshot.undo.clone());
+    use_effect(move || crate::library::scroll_to(snapshot.scroll));
+    use_drop(move || {
+        review_store.reviews.borrow_mut().insert(
+            review_key,
+            ReviewSnapshot {
+                selected: selected.peek().clone(),
+                hidden: hidden.peek().clone(),
+                choice: choice.peek().clone(),
+                undo: undo.peek().clone(),
+                scroll: crate::library::scroll_y(),
+            },
+        );
+    });
+    let mut busy = use_signal(|| false);
     let mut group = use_signal(|| config.group_faces_by_video);
     let mut profile_busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
@@ -125,11 +167,6 @@ pub fn FaceManager(
         .append_to("/api/faces/");
     let (method, path, body) = match action().as_str() {
         "delete" => (Method::Delete, queryids, None),
-        "assign" => (
-            Method::Post,
-            "/api/faces/assign".into(),
-            Some(json!({"face_ids":frozen(),"person_id":target()})),
-        ),
         "create_person" => (
             Method::Post,
             "/api/faces/create_person".into(),
@@ -141,50 +178,305 @@ pub fn FaceManager(
             Some(json!({"face_ids":frozen()})),
         ),
     };
-    let groups = face_groups(&faces, group());
-    let all_ids = faces.iter().map(|f| f.id).collect::<Vec<_>>();
-    rsx! {section{aria_label:if suggested{"Suggested faces"}else{"Faces"},
+    // Faces assigned or detached here leave the grid without reloading it,
+    // so the scroll position survives and Undo can bring them back (U6).
+    let visible = faces
+        .iter()
+        .filter(|f| !hidden.read().contains(&f.id))
+        .cloned()
+        .collect::<Vec<_>>();
+    let groups = face_groups(&visible, group());
+    let all_ids = visible.iter().map(|f| f.id).collect::<Vec<_>>();
+    let count = selected.read().len();
+    let moved = use_callback(move |(ids, to, label): (Vec<i64>, Option<i64>, String)| {
+        if busy() || config.presentation_mode || ids.is_empty() {
+            return;
+        }
+        busy.set(true);
+        error.set(None);
+        spawn(async move {
+            let result = match to {
+                Some(person) => {
+                    api.action(
+                        Method::Post,
+                        "/api/faces/assign",
+                        Some(json!({"face_ids":ids,"person_id":person})),
+                    )
+                    .await
+                }
+                None => {
+                    api.action(
+                        Method::Post,
+                        "/api/faces/detach",
+                        Some(json!({"face_ids":ids})),
+                    )
+                    .await
+                }
+            };
+            busy.set(false);
+            match result {
+                Ok(_) => {
+                    hidden.write().extend(ids.iter().copied());
+                    selected.write().retain(|id| !ids.contains(id));
+                    // Undo returns faces to where they came from: this person,
+                    // or unassigned. Suggestions come from several people.
+                    undo.set((!suggested).then_some(UndoMove {
+                        ids,
+                        back_to: person_id,
+                        label,
+                    }));
+                    onchanged.call(());
+                }
+                Err(e) => error.set(Some(e.message)),
+            }
+        });
+    });
+    let undo_last = move |_| {
+        let Some(last) = undo() else { return };
+        if busy() {
+            return;
+        }
+        busy.set(true);
+        error.set(None);
+        spawn(async move {
+            let result = match last.back_to {
+                Some(person) => {
+                    api.action(
+                        Method::Post,
+                        "/api/faces/assign",
+                        Some(json!({"face_ids":last.ids,"person_id":person})),
+                    )
+                    .await
+                }
+                None => {
+                    api.action(
+                        Method::Post,
+                        "/api/faces/detach",
+                        Some(json!({"face_ids":last.ids})),
+                    )
+                    .await
+                }
+            };
+            busy.set(false);
+            match result {
+                Ok(_) => {
+                    hidden.write().retain(|id| !last.ids.contains(id));
+                    undo.set(None);
+                    onchanged.call(());
+                }
+                Err(e) => error.set(Some(e.message)),
+            }
+        });
+    };
+    let chosen = choice();
+    let editable = !config.presentation_mode;
+    rsx! {section{class:if editable{"face-review"}else{"face-review read-only"},aria_label:if suggested{"Suggested faces"}else{"Faces"},
         div{class:"library-toolbar",
             if !suggested{Select{id:"face-sort",label:"Sort faces",value:sort(),options:vec![Choice::new("id_desc","Newest added"),Choice::new("date_desc","Newest photo"),Choice::new("date_asc","Oldest photo")],onchange:move |v:String|{save_preference("personFacesSortBy",&v);sort.set(v);selected.set(vec![]);}}}
-            else{label{"Suggestion limit" input{r#type:"range",min:"10",max:"300",step:"10",value:limit(),onchange:move |e|{if let Ok(v)=e.value().parse::<i64>(){let v=v.clamp(10,300);limit.set(v);save_preference("personSuggestedFacesLimit",&v.to_string());}}}}}
-            Button{variant:ButtonVariant::Quiet,onclick:move |_|refresh+=1,if suggested{"Refresh Suggestions"}else{"Refresh faces"}}
-            Button{variant:ButtonVariant::Quiet,onclick:move |_|group.set(!group()),if group(){"Show flat faces"}else{"Group by video"}}
-            if !config.presentation_mode{Button{variant:ButtonVariant::Quiet,onclick:move |_|{if selected.read().len()==all_ids.len(){selected.set(vec![]);}else{selected.set(all_ids.clone());}},"Select all / none"}}
+            else{label{class:"face-limit","Suggestion limit" input{r#type:"range",min:"10",max:"300",step:"10",value:limit(),onchange:move |e|{if let Ok(v)=e.value().parse::<i64>(){let v=v.clamp(10,300);limit.set(v);save_preference("personSuggestedFacesLimit",&v.to_string());}}}}}
+            crate::ui::Switch{label:"Group video faces",checked:group(),onchange:move |v:bool|group.set(v)}
+            crate::library::DensityToggle{}
+            if suggested{Button{variant:ButtonVariant::Quiet,onclick:move |_|refresh+=1,"Refresh suggestions"}}
         }
         if let Some(e)=error(){p{role:"alert","{e}"}}
-        if !config.presentation_mode && !selected.read().is_empty(){div{class:"library-toolbar",strong{"{selected.read().len()} selected"}
-            if suggested && person_id.is_some(){Button{onclick:move |_|{frozen.set(selected());target.set(person_id);action.set("assign".into());},"Assign to this person"}}
-            for (key,label) in [("assign","Assign"),("create_person","Create New Person"),("detach","Detach"),("delete","Delete Faces")]{Button{variant:if key=="delete"{ButtonVariant::Danger}else{ButtonVariant::Secondary},onclick:move |_|{frozen.set(selected());target.set(None);name.set(String::new());action.set(key.into());},"{label}"}}
-            if person_id.is_some(){Button{disabled:selected.read().len()!=1 || profile_busy(),onclick:move |_|{if let Some(id)=selected.read().first(){mutate_profile.call(*id);}},"Set as Profile"}}
-        }}
-        if suggested && suggestions.pending(){p{role:"status","Loading suggestions…"}}
-        if suggested && let Some(Err(e))=suggestions(){p{role:"alert","{e}"}}
-        if faces.is_empty() && !state.loading && !suggestions.pending(){p{"No faces to display."}}
-        for (media,items) in groups{section{key:"{media}",class:"face-group",
-            if group() && items.iter().any(|f|f.timestamp.is_some()){FaceSource{media}}
-            div{class:"face-grid",for face in items{FaceTile{key:"{face.id}",face:face.clone(),selected:selected.read().contains(&face.id),ontoggle:move |id|toggle(&mut selected,id),onprofile:person_id.map(|_|EventHandler::new(move |id|mutate_profile.call(id)))}}}
-        }}
-        if !suggested{InfiniteList{item_count:state.items.len(),has_more:pager.has_more(),loading:state.loading,error:state.error,cursor_key:pager.cursor_key(),onloadmore:move |_|pager.more(),div{}}}
-        ActionDialog{open:!action().is_empty(),title:match action().as_str(){"assign"=>"Assign Faces","create_person"=>"Create New Person","delete"=>"Delete Faces",_=>"Detach Faces"},path,method,body,valid:action()!="assign" || target().is_some(),destructive:action()=="delete",onclose:move |_|action.set(String::new()),ondone:move |value:serde_json::Value|{selected.set(vec![]);refresh+=1;onchanged.call(());if person_id.is_none() && action()=="create_person" && let Some(id)=value["id"].as_i64(){nav.push(Route::PersonDetail{id:id.to_string()});}},
+        div{class:"face-review-body",
+            div{class:"face-review-grid",
+                if suggested && suggestions.pending(){p{role:"status","Loading suggestions…"}}
+                if suggested && let Some(Err(e))=suggestions(){p{role:"alert","{e}"}}
+                if visible.is_empty() && !state.loading && !suggestions.pending(){div{class:"empty-state",h2{"No faces to review"}p{if person_id.is_some(){"This person has no faces in this view."}else{"Every detected face is assigned to a person."}}}}
+                for (media,items) in groups{section{key:"{media}",class:"face-group",
+                    if group() && items.iter().any(|f|f.timestamp.is_some()){FaceSource{media}}
+                    div{class:"face-grid",for face in items{FaceTile{key:"{face.id}",face:face.clone(),selected:selected.read().contains(&face.id),ontoggle:move |id|toggle(&mut selected,id),onprofile:person_id.map(|_|EventHandler::new(move |id|mutate_profile.call(id)))}}}
+                }}
+                if !suggested{InfiniteList{item_count:state.items.len(),has_more:pager.has_more(),loading:state.loading,error:state.error,cursor_key:pager.cursor_key(),onloadmore:move |_|pager.more(),div{}}}
+            }
+            if editable{aside{class:if count>0{"assign-panel has-selection"}else{"assign-panel"},aria_label:"Assign selected faces",
+                div{class:"assign-panel-head",
+                    strong{if count==0{"No faces selected"}else if count==1{"1 face selected"}else{"{count} faces selected"}}
+                    if count>0{Button{variant:ButtonVariant::Quiet,onclick:move |_|selected.set(vec![]),"Clear"}}
+                    else if !all_ids.is_empty(){Button{variant:ButtonVariant::Quiet,onclick:move |_|selected.set(all_ids.clone()),"Select all"}}
+                }
+                if count==0{p{class:"assign-hint","Select faces in the grid, then choose who they show."}}
+                if let Some(last)=undo(){div{class:"undo-bar",role:"status",
+                    span{"{last.label}"}
+                    Button{variant:ButtonVariant::Secondary,disabled:busy(),onclick:undo_last,crate::ui::Icon{kind:crate::ui::IconKind::Undo}"Undo"}
+                }}
+                if suggested && person_id.is_some(){Button{disabled:count==0 || busy(),onclick:move |_|{let ids=selected();let n=ids.len();moved.call((ids,person_id,format!("Assigned {n} faces to this person.")));},"Assign to this person"}}
+                else{
+                    PersonChooser{choice,exclude:person_id}
+                    div{class:"assign-actions",
+                    Button{disabled:count==0 || chosen.is_none() || busy(),loading:busy(),onclick:move |_|{
+                        let Some(target)=choice() else {return};let ids=selected();let n=ids.len();remember_person(&target);
+                        moved.call((ids,Some(target.id),format!("Assigned {n} {} to {}.",if n==1{"face"}else{"faces"},target.name)));
+                    },if let Some(target)=chosen.as_ref(){"Assign to {target.name}"}else{"Choose a person"}}
+                    Button{variant:ButtonVariant::Secondary,disabled:count==0,onclick:move |_|{frozen.set(selected());name.set(String::new());action.set("create_person".into());},"New person…"}
+                    }
+                }
+                div{class:"assign-panel-more",
+                    if person_id.is_some() && !suggested{Button{variant:ButtonVariant::Secondary,disabled:count!=1 || profile_busy(),onclick:move |_|{if let Some(id)=selected.read().first(){mutate_profile.call(*id);}},"Set as profile"}}
+                    if person_id.is_some() && !suggested{Button{variant:ButtonVariant::Secondary,disabled:count==0 || busy(),onclick:move |_|{let ids=selected();let n=ids.len();moved.call((ids,None,format!("Removed {n} {} from this person.",if n==1{"face"}else{"faces"})));},"Not this person"}}
+                    Button{variant:ButtonVariant::Danger,disabled:count==0,onclick:move |_|{frozen.set(selected());action.set("delete".into());},"Delete faces…"}
+                }
+            }}
+        }
+        ActionDialog{open:!action().is_empty(),title:match action().as_str(){"create_person"=>"Create New Person",_=>"Delete Faces"},path,method,body,valid:action()!="create_person" || !name().trim().is_empty(),destructive:action()=="delete",onclose:move |_|action.set(String::new()),ondone:move |value:serde_json::Value|{
+                let ids=frozen();hidden.write().extend(ids.iter().copied());selected.write().retain(|id|!ids.contains(id));undo.set(None);onchanged.call(());
+                if person_id.is_none() && action()=="create_person" && let Some(id)=value["id"].as_i64(){nav.push(Route::PersonDetail{id:id.to_string()});}},
             p{"{frozen.read().len()} faces selected."}
-            if action()=="assign"{PersonPicker{target}}
             if action()=="create_person"{TextField{id:"new-person-name",label:"Person name",value:name(),oninput:move |v|name.set(v)}}
             if action()=="delete"{p{"Delete the selected faces? This cannot be undone."}}
         }
     }}
 }
+/// A person shown in the assignment picker, with a portrait for recognition.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PersonOption {
+    pub id: i64,
+    pub name: String,
+    #[serde(default)]
+    pub thumb: Option<String>,
+    #[serde(default)]
+    pub count: Option<i64>,
+}
+impl From<omoide_types::PersonRead> for PersonOption {
+    fn from(p: omoide_types::PersonRead) -> Self {
+        Self {
+            id: p.id,
+            name: p
+                .name
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| format!("Unnamed #{}", p.id)),
+            thumb: p.profile_face.map(|f| f.thumbnail_path),
+            count: p.appearance_count,
+        }
+    }
+}
+const RECENT_KEY: &str = "recentAssignPeople";
+fn recent_people() -> Vec<PersonOption> {
+    preference(RECENT_KEY)
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default()
+}
+/// The last eight people faces were assigned to, newest first.
+fn remember_person(person: &PersonOption) {
+    let mut recent = recent_people();
+    recent.retain(|p| p.id != person.id);
+    recent.insert(0, person.clone());
+    recent.truncate(8);
+    if let Ok(json) = serde_json::to_string(&recent) {
+        save_preference(RECENT_KEY, &json);
+    }
+}
+/// Portrait list: recent people and the people with the most media before
+/// typing, matching names after two characters.
+#[component]
+pub fn PersonChooser(
+    mut choice: Signal<Option<PersonOption>>,
+    #[props(default)] exclude: Option<i64>,
+) -> Element {
+    let api = use_context::<ApiClient>();
+    let mut query = use_signal(String::new);
+    let recent = use_hook(recent_people);
+    let frequent = use_resource(move || async move {
+        let abort = RequestAbort::new();
+        api.get::<omoide_types::CursorPage<omoide_types::PersonRead>>(
+            "/api/person/",
+            Query::default()
+                .push("sort", "appearances_desc")
+                .push("limit", 12),
+            abort.signal(),
+        )
+        .await
+        .map(|p| p.items)
+    });
+    let found = use_resource(move || {
+        let query = query();
+        async move {
+            if query.trim().chars().count() < 2 {
+                return Ok(vec![]);
+            }
+            #[cfg(target_arch = "wasm32")]
+            gloo_timers::future::TimeoutFuture::new(250).await;
+            let abort = RequestAbort::new();
+            api.people_options(query.trim(), abort.signal()).await
+        }
+    });
+    let searching = query().trim().chars().count() >= 2;
+    let mut sections: Vec<(&str, Vec<PersonOption>)> = vec![];
+    if searching {
+        sections.push((
+            "Matches",
+            found()
+                .and_then(Result::ok)
+                .unwrap_or_default()
+                .into_iter()
+                .map(PersonOption::from)
+                .collect(),
+        ));
+    } else {
+        let recent = recent
+            .iter()
+            .filter(|p| Some(p.id) != exclude)
+            .cloned()
+            .collect::<Vec<_>>();
+        let frequent = frequent()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+            .into_iter()
+            .map(PersonOption::from)
+            .filter(|p| Some(p.id) != exclude && !recent.iter().any(|r| r.id == p.id))
+            .collect::<Vec<_>>();
+        if !recent.is_empty() {
+            sections.push(("Recent", recent));
+        }
+        sections.push(("Most media", frequent));
+    }
+    let selected = choice().map(|c| c.id);
+    rsx! {div{class:"person-chooser",
+        TextField{id:"assign-person-search",label:"Who is this?",value:query(),oninput:move |v|query.set(v),hint:"Type a name, or pick a portrait"}
+        if searching && found.pending(){p{role:"status","Searching people…"}}
+        if let Some(Err(e))=found(){p{role:"alert","{e}"}}
+        for (title,people) in sections{
+            if !people.is_empty(){h3{class:"person-chooser-title","{title}"}
+                ul{class:"person-options",role:"listbox",aria_label:"{title}",
+                    for person in people.into_iter().filter(|p|Some(p.id)!=exclude){li{key:"{title}-{person.id}",
+                        button{r#type:"button",class:"person-option",role:"option",aria_label:"{person.name}",aria_selected:(selected==Some(person.id)).to_string(),onclick:{let person=person.clone();move |_|choice.set(Some(person.clone()))},
+                            if let Some(thumb)=person.thumb.clone(){img{src:thumbnail_url(&thumb),alt:"",loading:"lazy"}}else{span{class:"person-option-blank",aria_hidden:"true"}}
+                            span{class:"person-option-name","{person.name}"}
+                            if let Some(n)=person.count{span{class:"person-option-count","{n}"}}
+                        }
+                    }}
+                }
+            }
+            else if searching && !found.pending(){p{class:"assign-hint","No people match “{query}”."}}
+        }
+    }}
+}
+#[derive(Clone, PartialEq)]
+struct UndoMove {
+    ids: Vec<i64>,
+    back_to: Option<i64>,
+    label: String,
+}
+/// Video faces are grouped by their source video when grouping is on. Every
+/// other face joins the run of ungrouped faces next to it, so still photos
+/// share one grid instead of one row per photo (U1). Run keys are the
+/// negated id of their first face and never collide with media ids.
 fn face_groups(faces: &[FaceRead], group: bool) -> Vec<(i64, Vec<FaceRead>)> {
     let mut result: Vec<(i64, Vec<FaceRead>)> = vec![];
     for face in faces {
-        let key = if group && face.timestamp.is_some() {
-            face.media_id
-        } else {
-            -face.id
-        };
-        if let Some((_, items)) = result.iter_mut().find(|(id, _)| *id == key) {
+        if group && face.timestamp.is_some() {
+            if let Some((_, items)) = result.iter_mut().find(|(id, _)| *id == face.media_id) {
+                items.push(face.clone());
+            } else {
+                result.push((face.media_id, vec![face.clone()]));
+            }
+        } else if let Some((key, items)) = result.last_mut()
+            && *key < 0
+        {
             items.push(face.clone());
         } else {
-            result.push((key, vec![face.clone()]));
+            result.push((-face.id, vec![face.clone()]));
         }
     }
     result
@@ -219,11 +511,33 @@ pub fn FaceTile(
                 .unwrap_or_default(),
         ),
     };
+    let href = target.to_string();
+    let open = use_callback(move |e: MouseEvent| {
+        if !e.modifiers().ctrl() && !e.modifiers().meta() {
+            e.prevent_default();
+            navigation.set(MediaNavigation {
+                key: String::new(),
+                ids: vec![face.media_id],
+                return_to: route.to_string(),
+            });
+            nav.push(target.clone());
+        }
+    });
+    let img = rsx! {FaceImage{src:thumbnail_url(&face.thumbnail_path),alt:format!("Face {id}")}};
+    // In review the whole tile selects; a corner link opens the source (U6).
     rsx! {article{class:if selected{"face-tile selected"}else{"face-tile"},"data-face-id":"{id}",
-        a{href:target.to_string(),aria_label:format!("Open face {id} source media"),onclick:move |e|{if !e.modifiers().ctrl() && !e.modifiers().meta(){e.prevent_default();navigation.set(MediaNavigation{key:String::new(),ids:vec![face.media_id],return_to:route.to_string()});nav.push(target.clone());}},img{src:thumbnail_url(&face.thumbnail_path),alt:format!("Face {id}"),loading:"lazy"}}
-        if !config.presentation_mode{input{class:"face-select",r#type:"checkbox",aria_label:format!("Select face {id}"),checked:selected,onchange:move |_|ontoggle.call(id)}if let Some(handler)=onprofile{button{r#type:"button",class:"face-profile",aria_label:format!("Set face {id} as profile"),onclick:move |_|handler.call(id),"★"}}}
+        if config.presentation_mode{a{href,aria_label:format!("Open face {id} source media"),onclick:move |e|open.call(e),{img}}}
+        else{
+            button{r#type:"button",class:"face-pick",role:"checkbox",aria_checked:selected.to_string(),aria_label:format!("Select face {id}"),onclick:move |_|ontoggle.call(id),{img}
+                span{class:"face-check",aria_hidden:"true",if selected{crate::ui::Icon{kind:crate::ui::IconKind::Check}}}
+            }
+            a{class:"face-open",href,aria_label:format!("Open face {id} source media"),title:"Open source photo",onclick:move |e|open.call(e),crate::ui::Icon{kind:crate::ui::IconKind::Image}}
+            if let Some(handler)=onprofile{button{r#type:"button",class:"face-profile",aria_label:format!("Set face {id} as profile"),title:"Set as profile picture",onclick:move |_|handler.call(id),"★"}}
+        }
         if let Some(t)=face.timestamp{span{class:"face-time","{crate::search::scene_time(t)}"}}
-        if let Some(score)=face.similarity{span{class:"face-score","{score:.1}%"}}
+        if let Some(score)=face.similarity{div{class:"face-similarity",title:format!("{score:.1}% similar"),
+            span{class:"similar-meter",role:"meter",aria_label:"Face similarity",aria_valuemin:"0",aria_valuemax:"100",aria_valuenow:score.clamp(0.0,100.0).to_string(),aria_valuetext:format!("{score:.1}% similar"),span{style:format!("width:{}%",score.clamp(0.0,100.0))}}
+        }}
     }}
 }
 #[cfg(test)]
@@ -247,7 +561,22 @@ mod tests {
             ],
             true,
         );
-        assert_eq!(groups.len(), 3);
+        assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].1.len(), 2);
+        assert_eq!(groups[1].1.len(), 2, "still photos share one grid");
+        let flat = face_groups(
+            &[face(1, 5, Some(0.0)), face(3, 6, None), face(4, 7, None)],
+            false,
+        );
+        assert_eq!(flat.len(), 1);
+        assert_eq!(flat[0].1.len(), 3);
     }
+}
+
+/// A face crop that keeps its square when the thumbnail file is missing,
+/// instead of showing alt text under the tile overlays (U1).
+#[component]
+fn FaceImage(src: String, alt: String) -> Element {
+    let mut failed = use_signal(|| false);
+    rsx! {if failed(){span{class:"face-missing",role:"img",aria_label:"{alt}: preview unavailable",crate::ui::Icon{kind:crate::ui::IconKind::ImageOff}}}else{img{src,alt,loading:"lazy",onerror:move |_|failed.set(true)}}}
 }

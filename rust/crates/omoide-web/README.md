@@ -445,3 +445,13 @@ a Docker-only runtime setting; non-Docker finalize intentionally resets it.
 For the shared UI runner against a release bundle, set
 `OMOIDE_WEB_TEST_RELEASE=1`; development-only demo navigation is intentionally
 hidden in release, and the runner opens those test routes directly.
+
+The frontend follow-up suite uses the disposable **p5-8** people profile and
+its existing fixture. Run `npm run test:followup` with that isolated server on
+8136. It verifies initial desktop history boundaries/back/forward, face selection
+and scroll after source-media inspection, expandable person filters, suggested-face
+meters, frozen close-match confirmation, library sort/filter bookmarks and mobile
+layout. Reports and screenshots go to `out/web-smoke/frontend-followup`. The suite
+checks `data_dir` and empty `media_dirs` before resetting its own fixture; it never
+uses a personal profile. Chrome enables desktop header controls in its config
+response; native WebView checks remain separate.

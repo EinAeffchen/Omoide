@@ -3,6 +3,20 @@
 The Rust/Dioxus rewrite of Omoide. The plan, task board and progress log live in
 [`docs/rust-port/PLAN.md`](../docs/rust-port/PLAN.md); read it before working here.
 
+**Build and run locally** (from the repository root; works in cmd, PowerShell and Git Bash):
+
+```sh
+make rust-tools      # check cargo, dx, wasm-bindgen, wasm-opt (pinned copies in out/tools/ are used)
+make rust-desktop    # release web bundle + desktop app, staged in out/desktop/<timestamp>/app/
+make rust-run        # start the newest staged app on your default profile
+make rust-dev        # after frontend edits: fast debug web build, served by the staged app
+make rust-check      # WASM clippy + omoide-web unit tests
+```
+
+`CONFIG_DIR=<folder>` runs another configuration directory. On Windows the
+ONNX Runtime and libheif DLLs come from `.venv` (`uv sync`); override them
+with `ORT_DIR` / `HEIF_DIR`. Details: [`desktop/README.md`](desktop/README.md).
+
 | Crate | Role |
 |---|---|
 | `crates/omoide-types` | API request/response types shared by server and web (native + wasm32) |
@@ -34,6 +48,10 @@ without them the parity tests skip themselves.
 The native desktop preview, installer commands and isolated validation workflow
 are documented in [`desktop/README.md`](desktop/README.md). P6-3 remains in
 progress while native macOS/Linux and the remaining WebView checks are pending.
+The hosted release workflow builds native Windows/Linux/macOS packages and
+versioned multi-platform container images; see the desktop guide's hosted
+release section. Run packaged apps from their complete app folder: Cargo's
+`target/release` executable alone does not contain the web/native resources.
 
 For a standalone local test system, run these commands from the repository root.
 No environment file is needed. On this development machine, use the NVIDIA GPU

@@ -128,7 +128,7 @@ pub fn ReviewTile(
     let route = use_route::<Route>();
     let id = media.id;
     rsx! {article{class:if selected{"review-tile selected"}else{"review-tile"},"data-review-id":"{id}",
-        a{href:format!("/medium/{id}"),aria_label:format!("Open {}",media.filename),onclick:move |e|{if !e.modifiers().ctrl() && !e.modifiers().meta(){e.prevent_default();library.navigation.set(MediaNavigation{key:"review".into(),ids:ids.clone(),return_to:route.to_string()});nav.push(Route::MediaDetail{id:id.to_string(),params:RouteQuery::default()});}},img{src:thumbnail_url(media.thumbnail_path.as_deref().unwrap_or(&format!("{}.jpg",id))),alt:media.filename.clone(),loading:"lazy"}}
+        a{href:format!("/medium/{id}"),aria_label:format!("Open {}",media.filename),onclick:move |e|{if !e.modifiers().ctrl() && !e.modifiers().meta(){e.prevent_default();library.navigation.set(MediaNavigation{key:"review".into(),ids:ids.clone(),return_to:route.to_string()});nav.push(Route::MediaDetail{id:id.to_string(),params:RouteQuery::default()});}},crate::ui::Thumbnail{src:thumbnail_url(media.thumbnail_path.as_deref().unwrap_or(&format!("{}.jpg",id))),alt:media.filename.clone()}}
         div{class:"review-caption",if !config.presentation_mode{label{input{r#type:if radio_group.is_some(){"radio"}else{"checkbox"},name:radio_group.clone(),checked:selected,aria_label:format!("{} {}",if radio_group.is_some(){"Keep"}else{"Select"},media.filename),onchange:move |_|ontoggle.call(id)}if radio_group.is_some(){"Keep this one"}else{"Select"}}}
             p{title:media.path.clone(),"{media.filename}"}p{"{caption}"}p{class:"review-path","{media.path}"}
         }

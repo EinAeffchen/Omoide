@@ -12,8 +12,11 @@ use omoide_types::AlbumRead;
 pub fn SelectionControls() -> Element {
     let mut store = use_library_store();
     let selection = (store.selection)();
-    rsx! {button{r#type:"button",class:"ui-icon-button",aria_label:if selection.enabled{format!("Exit select mode: {} selected",selection.ids.len())}else{"Select items".into()},aria_pressed:selection.enabled.to_string(),
-        onclick:move |_|{let mut state=store.selection.write();state.enabled = !state.enabled;if !state.enabled{state.ids.clear();}},Icon{kind:IconKind::Check}
+    // A labelled control beside the grid it affects (U4); the action bar
+    // shows the count and actions once selecting.
+    rsx! {button{r#type:"button",class:if selection.enabled{"ui-button primary select-toggle"}else{"ui-button secondary select-toggle"},aria_pressed:selection.enabled.to_string(),
+        onclick:move |_|{let mut state=store.selection.write();state.enabled = !state.enabled;if !state.enabled{state.ids.clear();}},Icon{kind:if selection.enabled{IconKind::Check}else{IconKind::SelectBox}}
+        if selection.enabled{"Done"}else{"Select"}
     }}
 }
 

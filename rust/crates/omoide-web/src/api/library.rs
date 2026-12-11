@@ -13,6 +13,8 @@ pub struct LibraryQuery {
     pub folder: Option<String>,
     pub camera_make: Option<String>,
     pub camera_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<(String, String)>,
 }
 impl LibraryQuery {
     pub fn key(&self) -> String {
@@ -38,6 +40,9 @@ impl ApiClient {
         let mut query = Query::default()
             .push("sort", &spec.sort)
             .optional("cursor", cursor);
+        for (key, value) in &spec.filters {
+            query = query.push(key, value);
+        }
         if spec.collection == "media" {
             if let Some(folder) = &spec.folder {
                 query = query.push_empty("folder", folder).push("recursive", false);

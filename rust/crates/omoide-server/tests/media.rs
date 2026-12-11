@@ -10,6 +10,96 @@ use common::{fixture, ids};
 use serde_json::{Value, json};
 
 #[tokio::test(flavor = "multi_thread")]
+async fn library_filters_and_extended_orders_apply_before_paging() {
+    let f = fixture().await;
+    f.exec("UPDATE media SET width=4000, height=3000, size=100, views=3 WHERE id=1")
+        .await;
+    f.exec("UPDATE media SET width=2000, height=3000, size=300, is_favorite=1 WHERE id=2")
+        .await;
+    f.exec("UPDATE media SET width=4000, height=3000, size=200 WHERE id=3")
+        .await;
+    f.exec("UPDATE media SET width=1920, height=1080 WHERE id=4")
+        .await;
+    assert_eq!(
+        ids(&f.get("/api/media/images?sort=oldest").await.2),
+        [1, 3, 2]
+    );
+    assert_eq!(
+        ids(&f.get("/api/media/images?sort=size_desc").await.2),
+        [2, 3, 1]
+    );
+    assert_eq!(
+        ids(&f.get("/api/media/images?sort=name_desc").await.2),
+        [3, 2, 1]
+    );
+    assert_eq!(
+        ids(&f.get("/api/media/images?sort=views_desc").await.2),
+        [1, 3, 2]
+    );
+    assert_eq!(ids(&f.get("/api/media/images?min_pixels=12000000&orientation=landscape&favorite=false&filename=.JPG").await.2), [3,1]);
+    assert_eq!(
+        ids(&f
+            .get("/api/media/images?max_pixels=6000000&orientation=portrait&favorite=true")
+            .await
+            .2),
+        [2]
+    );
+    assert_eq!(
+        ids(&f
+            .get("/api/media/videos?min_duration=12&max_duration=13")
+            .await
+            .2),
+        [4]
+    );
+    assert!(ids(&f.get("/api/media/videos?min_duration=13").await.2).is_empty());
+    assert_eq!(
+        ids(&f.get("/api/media/favorites?min_pixels=6000000").await.2),
+        [2]
+    );
+    // Equal resolutions use the ID as a stable tie-breaker on every page.
+    let (_, _, page) = f
+        .get("/api/media/images?sort=resolution_desc&min_pixels=6000000&limit=1")
+        .await;
+    assert_eq!(ids(&page), [3]);
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let (_, _, next) = f
+        .get(&format!(
+            "/api/media/images?sort=resolution_desc&min_pixels=6000000&limit=1&cursor={cursor}"
+        ))
+        .await;
+    assert_eq!(ids(&next), [1]);
+    let (status, _, _) = f
+        .get(&format!(
+            "/api/media/images?sort=resolution_desc&min_pixels=12000000&cursor={cursor}"
+        ))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    for query in [
+        "min_duration=-1",
+        "min_pixels=NaN",
+        "min_pixels=2&max_pixels=1",
+        "min_duration=2&max_duration=1",
+    ] {
+        assert_eq!(
+            f.get(&format!("/api/media/videos?{query}")).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    // Duration sorts are honored for videos, and paging survives unknown sizes.
+    f.exec("UPDATE media SET duration=5, width=NULL, height=NULL WHERE id=2")
+        .await;
+    assert_eq!(
+        ids(&f.get("/api/media/videos?sort=duration_asc").await.2),
+        [2, 4]
+    );
+    assert_eq!(
+        ids(&f.get("/api/media/videos?sort=duration_desc").await.2),
+        [4, 2]
+    );
+    assert_eq!(ids(&f.get("/api/media/videos?min_pixels=1").await.2), [4]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn lists_page_with_cursors() {
     let f = fixture().await;
     let (status, _, page) = f.get("/api/media/?limit=2").await;
@@ -39,7 +129,7 @@ async fn lists_page_with_cursors() {
     let (status, _, body) = f.get("/api/media/?cursor=xyz").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["detail"], "Invalid cursor format");
-    let (status, _, body) = f.get("/api/media/?sort=oldest&limit=0").await;
+    let (status, _, body) = f.get("/api/media/?sort=unsupported&limit=0").await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["detail"][0]["type"], "literal_error");
     assert_eq!(body["detail"][1]["ctx"], json!({"ge": 1}));

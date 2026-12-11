@@ -1,6 +1,34 @@
 use super::{IconButton, IconKind, Tone, use_ui_id};
 use dioxus::prelude::*;
 
+/// A square thumbnail that keeps its size when loading fails and offers a
+/// reload (U1). Regenerating a missing preview is the backend's job (U2).
+#[component]
+pub fn Thumbnail(
+    src: String,
+    alt: String,
+    #[props(default)] class: String,
+    #[props(default = "lazy".into())] loading: String,
+) -> Element {
+    let mut failed = use_signal(|| false);
+    let mut attempt = use_signal(|| 0_u32);
+    let url = if attempt() == 0 {
+        src.clone()
+    } else {
+        format!(
+            "{src}{}retry={}",
+            if src.contains('?') { '&' } else { '?' },
+            attempt()
+        )
+    };
+    rsx! {span{class:"thumb-frame {class}",
+        if failed(){span{class:"thumb-failed",role:"img",aria_label:"Preview unavailable for {alt}",
+            super::Icon{kind:super::IconKind::ImageOff}
+            span{"Preview unavailable"}
+            button{r#type:"button",onclick:move |e:MouseEvent|{e.prevent_default();e.stop_propagation();failed.set(false);attempt+=1;},"Retry"}
+        }}else{img{src:url,alt:alt.clone(),loading,onerror:move |_|failed.set(true)}}
+    }}
+}
 #[component]
 pub fn Card(title: String, children: Element) -> Element {
     rsx! { section { class: "ui-card", h2 { "{title}" } {children} } }

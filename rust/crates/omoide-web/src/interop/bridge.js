@@ -149,7 +149,10 @@ function updateMap(handle, data) {
   }
   if (handle.selection) { map.removeLayer(handle.selection); handle.selection = null; }
   if (coordinate(options.selection)) {
-    const icon = L.divIcon({ className: "omoide-map-selection", html: "<span aria-hidden=\"true\">◆</span>", iconSize:[40,40],iconAnchor:[20,20] });
+    // A conventional pin whose tip is the coordinate (U7), not a centred dot.
+    const icon = L.divIcon({ className: "omoide-map-selection omoide-map-pin",
+      html: "<svg viewBox=\"0 0 32 44\" width=\"32\" height=\"44\" aria-hidden=\"true\"><path d=\"M16 43C16 43 3 27.5 3 16a13 13 0 0 1 26 0c0 11.5-13 27-13 27Z\"/><circle cx=\"16\" cy=\"16\" r=\"5\"/></svg>",
+      iconSize:[32,44], iconAnchor:[16,43] });
     handle.selection = L.marker([options.selection.latitude,options.selection.longitude], { icon, draggable:options.editable, title: options.editable ? "Selected location: drag to adjust" : "Selected location" }).addTo(map);
     handle.selection.on("dragend", event => {
       const p = event.target.getLatLng().wrap();

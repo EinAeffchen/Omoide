@@ -1,0 +1,304 @@
+name: Rust desktop and container release
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_images:
+        description: Also build the CPU/GPU multi-platform container images
+        type: boolean
+        default: false
+  push:
+    branches: ['**']
+    tags: ['v*']
+    paths:
+      - 'rust/**'
+      - 'scripts/rust_port/**'
+      - 'scripts/release.py'
+      - 'app/VERSION'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - 'tests/test_rust_release.py'
+      - 'frontend/public/brand/**'
+      - '.github/workflows/rust-release.yml'
+      - 'Makefile'
+  pull_request:
+    paths:
+      - 'rust/**'
+      - 'scripts/rust_port/**'
+      - 'scripts/release.py'
+      - 'app/VERSION'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - 'tests/test_rust_release.py'
+      - 'frontend/public/brand/**'
+      - '.github/workflows/rust-release.yml'
+      - 'Makefile'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: '2'
+
+jobs:
+  metadata:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.metadata.outputs.version }}
+      image: ${{ steps.metadata.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Check tag and all Rust/Python version files
+        id: metadata
+        run: python scripts/rust_port/ci_release.py metadata
+      - name: Release helper tests (temporary repositories only)
+        run: python -m unittest discover -s tests -p test_rust_release.py -v
+
+  web:
+    needs: metadata
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Native prerequisites for the web CLI
+        run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libssl-dev
+      - name: Pinned Rust toolchain
+        run: python scripts/rust_port/ci_release.py toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          key: release-web
+      - name: Install checksum-verified Dioxus 0.7.11 and Binaryen 133
+        run: python scripts/rust_port/ci_release.py web-tools
+      - name: Format and WASM lint
+        working-directory: rust
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked -p omoide-web --target wasm32-unknown-unknown -- -D warnings
+      - name: Build shared, size-checked release frontend
+        run: python scripts/rust_port/build_web.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-web-bundle
+          # Keep public/ and size.json together; each native job verifies the hash.
+          path: rust/target/dx/omoide-web/release/web/
+          if-no-files-found: error
+          retention-days: 7
+
+  desktop:
+    name: Desktop (${{ matrix.target }})
+    needs: [metadata, web]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+            formats: nsis
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            formats: deb,appimage
+          - os: macos-15
+            target: aarch64-apple-darwin
+            formats: app,dmg
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      APPIMAGE_EXTRACT_AND_RUN: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Linux desktop/build prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev cmake nasm patchelf xvfb xauth ffmpeg libfuse2t64 desktop-file-utils
+      - name: macOS desktop/build prerequisites
+        if: runner.os == 'macOS'
+        run: |
+          command -v cmake || brew install cmake
+          command -v nasm || brew install nasm
+          command -v ffmpeg || brew install ffmpeg
+      - name: Windows FFmpeg
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Windows WebView2 runtime for the native startup check
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $runtime = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe" -ErrorAction SilentlyContinue
+          if (!$runtime) {
+            $bootstrapper = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $bootstrapper
+            $install = Start-Process -FilePath $bootstrapper -ArgumentList '/silent', '/install' -Wait -PassThru -WindowStyle Hidden
+            if ($install.ExitCode -notin @(0, 3010)) { throw "WebView2 installation failed: $($install.ExitCode)" }
+          }
+      - name: Pinned Rust toolchain
+        run: python scripts/rust_port/ci_release.py toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          key: desktop-${{ matrix.target }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-web-bundle
+          path: rust/target/dx/omoide-web/release/web
+      - name: Obtain pinned native HEIF libraries and packaging tool
+        run: |
+          python -m pip install --only-binary=:all: --no-deps pillow-heif==1.8.1
+          npm install --prefix out/tools/packager --no-save @crabnebula/packager@0.11.2
+      - name: Verify runner architecture and find native libraries/notices
+        id: native
+        run: python scripts/rust_port/ci_release.py native-libraries --expected-target ${{ matrix.target }}
+      - name: Native unit tests and lint
+        working-directory: rust
+        run: |
+          cargo test --locked -p omoide-desktop -p omoide-server
+          cargo clippy --locked -p omoide-desktop -p omoide-server --all-targets -- -D warnings
+      - name: Build complete native release and installers
+        # Python subprocess argument arrays preserve paths with spaces on every OS.
+        env:
+          HEIF_DIR: ${{ steps.native.outputs.heif_dir }}
+          NOTICES_DIR: ${{ steps.native.outputs.notices_dir }}
+          PACKAGE_FORMATS: ${{ matrix.formats }}
+        shell: python
+        run: |
+          import os, subprocess, sys
+          subprocess.run([sys.executable, 'scripts/rust_port/build_desktop.py', '--skip-web',
+                          '--heif-dir', os.environ['HEIF_DIR'], '--notices-dir', os.environ['NOTICES_DIR'],
+                          '--formats', os.environ['PACKAGE_FORMATS'],
+                          '--packager-module', 'out/tools/packager/node_modules/@crabnebula/packager',
+                          '--result-file', 'out/desktop-ci/build.json'], check=True)
+      - name: Install generated Debian package
+        if: runner.os == 'Linux'
+        run: |
+          PACKAGE=$(python -c 'import json,pathlib; b=json.load(open("out/desktop-ci/build.json")); print(next(pathlib.Path(b["installers"]).glob("*.deb")))')
+          sudo apt-get install -y "$PACKAGE"
+      - name: Native WebView startup and clean-shutdown smoke (Linux X11)
+        if: runner.os == 'Linux'
+        env:
+          GDK_BACKEND: x11
+        run: xvfb-run -a python scripts/rust_port/ci_smoke_desktop.py --build-report out/desktop-ci/build.json
+      - name: Native WebView startup and clean-shutdown smoke (Windows/macOS)
+        if: runner.os != 'Linux'
+        run: python scripts/rust_port/ci_smoke_desktop.py --build-report out/desktop-ci/build.json
+      - name: Collect installers, complete archives, manifests and checksums
+        run: python scripts/rust_port/ci_release.py collect --build-report out/desktop-ci/build.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-desktop-${{ matrix.target }}
+          path: out/release/*
+          if-no-files-found: error
+      - name: Upload native startup diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-diagnostics-${{ matrix.target }}
+          path: |
+            out/desktop-ci/build.json
+            out/desktop-ci/smoke/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  images:
+    name: Docker (${{ matrix.flavor }}, amd64 + arm64)
+    needs: metadata
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.build_images)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [cpu, gpu]
+    env:
+      DOCKER_BUILD_RECORD_UPLOAD: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Free space on the disposable hosted runner
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build both architectures; publish only versioned release tags
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: rust/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ startsWith(github.ref, 'refs/tags/') }}
+          tags: ${{ needs.metadata.outputs.image }}:${{ needs.metadata.outputs.version }}-${{ matrix.flavor }}
+          build-args: |
+            APP_VERSION=${{ needs.metadata.outputs.version }}
+            OMOIDE_BUILD_FLAVOR=${{ matrix.flavor }}
+          cache-from: type=gha,scope=rust-release-${{ matrix.flavor }}
+          cache-to: type=gha,mode=max,scope=rust-release-${{ matrix.flavor }}
+
+  release:
+    needs: [metadata, desktop, images]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rust-desktop-*
+          path: release-assets
+          merge-multiple: true
+      - name: Release notes
+        env:
+          RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: python scripts/release.py notes "$RELEASE_VERSION" > release-notes.md
+      - name: Attach complete Rust packages to the release
+        # The legacy PyInstaller workflow keeps attaching its own distinct assets
+        # until Phase 7; both workflows use the same changelog/version tag.
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: release-notes.md
+          generate_release_notes: true
+          prerelease: ${{ contains(needs.metadata.outputs.version, '-') }}
+          fail_on_unmatched_files: true
+          files: release-assets/*

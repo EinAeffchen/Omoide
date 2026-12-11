@@ -23,6 +23,22 @@ def run(command, **kwargs):
     return subprocess.run(command, check=True, **kwargs)
 
 
+def relocate_macos_libraries(stage):
+    """Wheel dylibs may refer to their build machine or original wheel layout."""
+    libraries = {p.name: p for p in stage.glob("*.dylib")}
+    for name, library in libraries.items():
+        dependencies = subprocess.check_output(["otool", "-L", str(library)], text=True).splitlines()[1:]
+        run(["install_name_tool", "-id", "@rpath/" + name, str(library)])
+        for line in dependencies:
+            dependency = line.strip().split(" (", 1)[0]
+            basename = Path(dependency).name
+            if basename in libraries and basename != name:
+                run(["install_name_tool", "-change", dependency, "@loader_path/" + basename, str(library)])
+            elif not dependency.startswith(("/System/Library/", "/usr/lib/", "@rpath/" + name)) and basename != name:
+                raise ValueError(f"Unbundled macOS dependency: {library}: {dependency}")
+        run(["codesign", "--force", "--sign", "-", "--timestamp=none", str(library)])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--skip-web", action="store_true", help="Use the existing size-checked release web bundle")
@@ -36,6 +52,7 @@ def main():
     parser.add_argument("--formats", help="Native installer formats, e.g. nsis,wix / app,dmg / deb,appimage")
     parser.add_argument("--packager", default="cargo-packager", help="cargo-packager 0.11.8 or npm packager 0.11.2 executable")
     parser.add_argument("--packager-module", type=Path, help="Use the npm packager 0.11.2 structured API (recommended on Windows)")
+    parser.add_argument("--result-file", type=Path, help="Write the output paths as JSON for CI (no stdout parsing)")
     args = parser.parse_args()
     if args.load_dynamic and not args.runtime_dir:
         parser.error("--load-dynamic requires --runtime-dir; packages must not depend on a developer's Python installation")
@@ -112,11 +129,19 @@ def main():
         if args.load_dynamic:
             assert (stage / "DirectML.dll").is_file(), "Windows runtime must include DirectML.dll"
 
+    if sys.platform == "darwin":
+        relocate_macos_libraries(stage)
+
     config = json.loads((RUST / "desktop/packager.json").read_text(encoding="utf-8"))
     config.update(version=version, binariesDir=str(stage), outDir=str(output / "installers"), targetTriple=target,
                   licenseFile=str(stage / "LICENSE.md"),
                   icons=[str(REPO / "frontend/public/brand" / name) for name in ("favicon.ico", "app-icon.png")],
                   resources=[{"src":str(p), "target":p.name} for p in stage.iterdir() if p != stage / executable.name])
+    if sys.platform == "darwin":
+        # Native libraries are code, not ordinary bundle resources: place them
+        # where cargo-packager signs nested code before signing the app.
+        config["macos"]["frameworks"] = [str(p) for p in stage.glob("*.dylib")]
+        config["resources"] = [r for r in config["resources"] if not r["src"].endswith(".dylib")]
     if args.formats:
         config["formats"] = args.formats.split(",")
     config_path = output / "Packager.json"
@@ -129,6 +154,10 @@ def main():
             run(["node", str(REPO / "scripts/rust_port/package_desktop.cjs"), str(args.packager_module.resolve()), str(config_path)], cwd=REPO)
         else:
             run([args.packager, "--config", str(config_path)], cwd=REPO)
+    if args.result_file:
+        args.result_file.parent.mkdir(parents=True, exist_ok=True)
+        args.result_file.write_bytes((json.dumps({"output":str(output), "stage":str(stage), "installers":str(output / "installers"),
+                                                "manifest":str(output / "manifest.json"), "target":target, "version":version}) + "\n").encode("utf-8"))
     print(output, flush=True)
 
 

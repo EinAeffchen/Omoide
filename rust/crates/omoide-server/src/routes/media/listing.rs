@@ -15,18 +15,49 @@ use crate::pagination::{KeyKind, Page, SortKey, paginate};
 use crate::params::{Checks, QueryMap};
 use crate::state::AppState;
 
-const MEDIA_SORTS: [&str; 2] = ["newest", "latest"];
+const MEDIA_SORTS: [&str; 13] = [
+    "newest",
+    "latest",
+    "oldest",
+    "imported_asc",
+    "name_asc",
+    "name_desc",
+    "resolution_desc",
+    "resolution_asc",
+    "duration_desc",
+    "duration_asc",
+    "size_desc",
+    "size_asc",
+    "views_desc",
+];
 
-/// `_media_sort_keys`: "newest" by capture time, "latest" by import time.
 fn media_sort_keys(sort: &str) -> [SortKey; 2] {
-    let column = if sort == "newest" {
-        "media.created_at"
-    } else {
-        "media.inserted_at"
+    let (column, ascending, kind) = match sort {
+        "newest" => ("media.created_at", false, KeyKind::DateTime),
+        "oldest" => ("media.created_at", true, KeyKind::DateTime),
+        "imported_asc" => ("media.inserted_at", true, KeyKind::DateTime),
+        "name_asc" => ("media.filename", true, KeyKind::Text),
+        "name_desc" => ("media.filename", false, KeyKind::Text),
+        "resolution_desc" => (
+            "COALESCE(media.width * media.height, 0)",
+            false,
+            KeyKind::Int,
+        ),
+        "resolution_asc" => (
+            "COALESCE(media.width * media.height, 0)",
+            true,
+            KeyKind::Int,
+        ),
+        "duration_desc" => ("COALESCE(media.duration, 0)", false, KeyKind::Float),
+        "duration_asc" => ("COALESCE(media.duration, 0)", true, KeyKind::Float),
+        "size_desc" => ("media.size", false, KeyKind::Int),
+        "size_asc" => ("media.size", true, KeyKind::Int),
+        "views_desc" => ("media.views", false, KeyKind::Int),
+        _ => ("media.inserted_at", false, KeyKind::DateTime),
     };
     [
-        SortKey::new(column, false, KeyKind::DateTime),
-        SortKey::new("media.id", false, KeyKind::Int),
+        SortKey::new(column, ascending, kind),
+        SortKey::new("media.id", ascending, KeyKind::Int),
     ]
 }
 
@@ -219,72 +250,136 @@ pub async fn list_locations(
     ))
 }
 
-/// `GET /api/media/images`: media without a duration.
+/// Library filters run before keyset pagination, including on later pages.
+async fn filtered_library(
+    state: &AppState,
+    query: Option<&str>,
+    collection: &str,
+) -> ApiResult<Json<CursorPage<MediaPreview>>> {
+    let q = QueryMap::parse(query);
+    let mut checks = Checks::new();
+    let limit = checks.query_int_in(&q, "limit", 50, Some(1), Some(200));
+    let default_sort = if collection == "videos" {
+        "latest"
+    } else {
+        "newest"
+    };
+    let sort = checks.query_literal(&q, "sort", &MEDIA_SORTS, default_sort);
+    let orientation = checks.query_literal(
+        &q,
+        "orientation",
+        &["any", "landscape", "portrait", "square"],
+        "any",
+    );
+    let favorite = checks.query_bool(&q, "favorite");
+    let ranges = ["min_pixels", "max_pixels", "min_duration", "max_duration"]
+        .map(|key| checks.query_float(&q, key));
+    checks.finish()?;
+    if ranges.iter().flatten().any(|v| !v.is_finite() || *v < 0.0) {
+        return Err(crate::error::ApiError::bad_request(
+            "Filter bounds must be finite and nonnegative",
+        ));
+    }
+    if ranges[0].zip(ranges[1]).is_some_and(|(a, b)| a > b)
+        || ranges[2].zip(ranges[3]).is_some_and(|(a, b)| a > b)
+    {
+        return Err(crate::error::ApiError::bad_request(
+            "Minimum filter bound exceeds maximum",
+        ));
+    }
+    let sort = sort.unwrap_or_default();
+    let from = match collection {
+        "images" => "FROM media WHERE media.duration IS NULL AND media.processing_error IS NULL",
+        "videos" => {
+            "FROM media WHERE media.duration IS NOT NULL AND media.processing_error IS NULL"
+        }
+        _ => "FROM media WHERE media.is_favorite = 1 AND media.processing_error IS NULL",
+    };
+    let filename = q
+        .get("filename")
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let filter_tag =
+        serde_json::to_string(&(collection, &sort, &orientation, favorite, ranges, &filename))
+            .expect("serializable library filters");
+    let bind = |b: &mut QueryBuilder<Sqlite>| {
+        for (value, expr) in ranges.into_iter().zip([
+            " AND media.width * media.height >= ",
+            " AND media.width * media.height <= ",
+            " AND media.duration >= ",
+            " AND media.duration <= ",
+        ]) {
+            if let Some(value) = value {
+                b.push(expr).push_bind(value);
+            }
+        }
+        match orientation.as_deref() {
+            Some("landscape") => {
+                b.push(" AND media.width > media.height");
+            }
+            Some("portrait") => {
+                b.push(" AND media.width < media.height");
+            }
+            Some("square") => {
+                b.push(" AND media.width = media.height");
+            }
+            _ => {}
+        }
+        if let Some(favorite) = favorite {
+            b.push(" AND media.is_favorite = ").push_bind(favorite);
+        }
+        if let Some(filename) = filename {
+            b.push(" AND instr(lower(media.filename), lower(")
+                .push_bind(filename)
+                .push(")) > 0");
+        }
+    };
+    // Preserve legacy cursor tags for requests without any new filters.
+    let filtered = [
+        "min_pixels",
+        "max_pixels",
+        "min_duration",
+        "max_duration",
+        "orientation",
+        "favorite",
+        "filename",
+    ]
+    .iter()
+    .any(|key| q.get(key).is_some());
+    let tag = if filtered {
+        filter_tag
+    } else if collection == "videos" && q.get("sort").is_none() {
+        String::new()
+    } else {
+        sort.clone()
+    };
+    preview_page(
+        state,
+        from,
+        bind,
+        &media_sort_keys(&sort),
+        q.get("cursor"),
+        limit.unwrap_or(50),
+        &tag,
+    )
+    .await
+}
+
 pub async fn list_images(
     State(state): State<Arc<AppState>>,
     RawQuery(query): RawQuery,
 ) -> ApiResult<Json<CursorPage<MediaPreview>>> {
-    let q = QueryMap::parse(query.as_deref());
-    let mut checks = Checks::new();
-    let limit = checks.query_int_in(&q, "limit", 50, Some(1), Some(200));
-    let sort = checks.query_literal(&q, "sort", &MEDIA_SORTS, "newest");
-    let cursor = q.get("cursor").map(str::to_owned);
-    checks.finish()?;
-    let (limit, sort) = (limit.unwrap_or(50), sort.unwrap_or_default());
-    preview_page(
-        &state,
-        "FROM media WHERE media.duration IS NULL AND media.processing_error IS NULL",
-        |_| {},
-        &media_sort_keys(&sort),
-        cursor.as_deref(),
-        limit,
-        &sort,
-    )
-    .await
+    filtered_library(&state, query.as_deref(), "images").await
 }
-
-/// `GET /api/media/videos`: media with a duration, newest import first.
 pub async fn list_videos(
     State(state): State<Arc<AppState>>,
     RawQuery(query): RawQuery,
 ) -> ApiResult<Json<CursorPage<MediaPreview>>> {
-    let q = QueryMap::parse(query.as_deref());
-    let mut checks = Checks::new();
-    let limit = checks.query_int_in(&q, "limit", 50, Some(1), Some(200));
-    let cursor = q.get("cursor").map(str::to_owned);
-    checks.finish()?;
-    preview_page(
-        &state,
-        "FROM media WHERE media.duration IS NOT NULL AND media.processing_error IS NULL",
-        |_| {},
-        &media_sort_keys("latest"),
-        cursor.as_deref(),
-        limit.unwrap_or(50),
-        "",
-    )
-    .await
+    filtered_library(&state, query.as_deref(), "videos").await
 }
-
-/// `GET /api/media/favorites`.
 pub async fn list_favorites(
     State(state): State<Arc<AppState>>,
     RawQuery(query): RawQuery,
 ) -> ApiResult<Json<CursorPage<MediaPreview>>> {
-    let q = QueryMap::parse(query.as_deref());
-    let mut checks = Checks::new();
-    let limit = checks.query_int_in(&q, "limit", 50, Some(1), Some(200));
-    let sort = checks.query_literal(&q, "sort", &MEDIA_SORTS, "newest");
-    let cursor = q.get("cursor").map(str::to_owned);
-    checks.finish()?;
-    let (limit, sort) = (limit.unwrap_or(50), sort.unwrap_or_default());
-    preview_page(
-        &state,
-        "FROM media WHERE media.is_favorite = 1 AND media.processing_error IS NULL",
-        |_| {},
-        &media_sort_keys(&sort),
-        cursor.as_deref(),
-        limit,
-        &sort,
-    )
-    .await
+    filtered_library(&state, query.as_deref(), "favorites").await
 }

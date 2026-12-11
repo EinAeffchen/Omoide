@@ -18,6 +18,7 @@ use crate::{
 pub use detail::PersonDetailPage;
 use dioxus::prelude::*;
 pub use faces::FaceManager;
+pub use faces::FaceReviewStore;
 use omoide_types::PersonRead;
 use serde_json::json;
 pub use tags::{FilterPicker, TagsEditor};
@@ -50,11 +51,6 @@ fn PeopleList() -> Element {
         preference("peopleSort")
             .filter(|v| SORTS.iter().any(|(key, _)| key == v))
             .unwrap_or_else(|| "appearances_desc".into())
-    });
-    let mut size = use_signal(|| {
-        preference("peopleThumbSize")
-            .filter(|v| ["small", "medium", "large"].contains(&v.as_str()))
-            .unwrap_or_else(|| "medium".into())
     });
     let debounced = use_resource(move || {
         let name = name();
@@ -89,13 +85,18 @@ fn PeopleList() -> Element {
     rsx! {document::Title{"People · Omoide"}section{class:"page people-page",h1{"People"}
         div{class:"library-toolbar",TextField{id:"people-name",label:"Filter by name",value:name(),oninput:move |v|name.set(v)}Button{variant:ButtonVariant::Quiet,onclick:move |_|name.set(String::new()),"Clear filter"}
             Select{id:"people-sort",label:"Sort people",value:sort(),options:SORTS.iter().map(|(v,l)|Choice::new(*v,*l)).collect(),onchange:move |v:String|{save_preference("peopleSort",&v);sort.set(v);}}
-            Select{id:"people-size",label:"Thumbnail size",value:size(),options:vec![Choice::new("small","Small thumbnails"),Choice::new("medium","Medium thumbnails"),Choice::new("large","Large thumbnails")],onchange:move |v:String|{save_preference("peopleThumbSize",&v);size.set(v);}}
-            Button{variant:ButtonVariant::Quiet,onclick:move |_|pager.reload(),"Refresh people"}
-            if !config.presentation_mode{Button{variant:ButtonVariant::Secondary,onclick:move |_|{selecting.set(!selecting());selected.set(vec![]);},if selecting(){"Cancel Selection"}else{"Select People"}}Button{variant:ButtonVariant::Danger,disabled:selected.read().is_empty(),onclick:move |_|{frozen.set(selected());confirm.set(true);},"Delete Selected"}}
+            crate::library::DensityToggle{}
+            if !config.presentation_mode && !selecting(){Button{variant:ButtonVariant::Secondary,onclick:move |_|{selecting.set(true);selected.set(vec![]);},"Select"}}
         }
+        // Contextual action bar while selecting (U4).
+        if selecting(){div{class:"selection-bar",role:"toolbar",aria_label:"Selected people",
+            strong{"{selected.read().len()} selected"}
+            Button{variant:ButtonVariant::Danger,disabled:selected.read().is_empty(),onclick:move |_|{frozen.set(selected());confirm.set(true);},"Delete"}
+            Button{variant:ButtonVariant::Quiet,onclick:move |_|{selecting.set(false);selected.set(vec![]);},"Cancel"}
+        }}
         if let Some(text)=notice(){p{role:"status","{text}"}}
         if data.initialized && data.items.is_empty() && data.error.is_none(){p{"No people found."}}
-        InfiniteList{item_count:data.items.len(),has_more:pager.has_more(),loading:data.loading,error:data.error,cursor_key:pager.cursor_key(),onloadmore:move |_|pager.more(),div{class:"search-people-grid size-{size()}",aria_label:"People gallery",for person in data.items{div{key:"{person.id}",PersonResultCard{person:person.clone(),selectable:selecting(),selected:selected.read().contains(&person.id),ontoggle:move |id|toggle(&mut selected,id)}}}}}
+        InfiniteList{item_count:data.items.len(),has_more:pager.has_more(),loading:data.loading,error:data.error,cursor_key:pager.cursor_key(),onloadmore:move |_|pager.more(),div{class:"search-people-grid",aria_label:"People gallery",for person in data.items{div{key:"{person.id}",PersonResultCard{person:person.clone(),selectable:selecting(),selected:selected.read().contains(&person.id),ontoggle:move |id|toggle(&mut selected,id)}}}}}
         ActionDialog{open:confirm(),title:"Delete Selected People",path:"/api/person/bulk-delete",method:Method::Post,body:Some(json!({"person_ids":frozen()})),destructive:true,confirm_label:"Delete",onclose:move |_|confirm.set(false),ondone:move |value:serde_json::Value|{
             let deleted=value["deleted_ids"].as_array().map(|v|v.iter().filter_map(|v|v.as_i64()).collect::<Vec<_>>()).unwrap_or_default();selected.write().retain(|id|!deleted.contains(id));for id in &deleted{store.person_favorites.write().remove(id);}notice.set(Some(format!("Deleted {} people; {} skipped.",deleted.len(),value["skipped_ids"].as_array().map_or(0,Vec::len))));if selected.read().is_empty(){selecting.set(false);}pager.reload();
         },p{"Delete {frozen.read().len()} selected people? This cannot be undone. Media files are kept."}}

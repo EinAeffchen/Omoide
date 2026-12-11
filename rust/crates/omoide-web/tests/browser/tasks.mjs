@@ -27,11 +27,11 @@ const errors=[],writes=[],reads=[],results=[];
 page.on('pageerror',error=>errors.push(error.message));
 page.on('request',request=>{if(request.url().includes('/api/tasks/'))(request.method()==='POST'?writes:reads).push({url:request.url(),time:Date.now()});});
 await context.route('**/api/tasks/**',route=>route.continue({headers:{...route.request().headers(),'x-omoide-contract-tasks':'skip'}}));
-const panel=()=>page.getByRole('dialog',{name:'Task Manager',exact:true});
+const panel=()=>page.getByRole('dialog',{name:'Activity',exact:true});
 const active=()=>panel().getByRole('region',{name:'Active tasks',exact:true});
 const row=name=>panel().getByRole('article',{name,exact:true});
 async function refresh(){await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));}
-async function open(){if(!await panel().isVisible())await page.getByRole('button',{name:'Tasks & Processing',exact:true}).click();await panel().getByText('Active Tasks',{exact:true}).waitFor();}
+async function open(){if(!await panel().isVisible())await page.getByRole('button',{name:'Activity',exact:true}).click();await panel().getByText('Active Tasks',{exact:true}).waitFor();}
 async function check(name,action){try{await action();results.push({name,status:'passed'});console.log(`PASS ${name}`);}catch(error){results.push({name,status:'failed',error:error.stack||String(error)});console.error(`FAIL ${name}: ${error.message}`);await page.screenshot({path:path.join(output,`failure-${results.length}.png`),fullPage:true});}}
 const failures=[{path:'C:\\fixture\\旅行 <img src=x onerror="window.injected=true">.jpg',reason:'Unreadable test image & missing EXIF'},{path:'/fixture/b.png',reason:'Unsupported test file'}];
 try{
@@ -129,8 +129,8 @@ try{
         await route.fulfill({response,body});
       });
       await tab.goto(`${base}/images`);await tab.getByRole('heading',{name:'Images',exact:true}).waitFor();
-      if(readonly){assert.equal(await tab.getByRole('button',{name:'Tasks & Processing',exact:true}).count(),0);await tab.waitForTimeout(250);assert(taskRequests>=2,'Library consumers still observe import completions in read-only mode');assert.equal(taskWrites,0);}
-      else{await tab.getByRole('button',{name:'Tasks & Processing',exact:true}).click();const drawer=tab.getByRole('dialog',{name:'Task Manager',exact:true});assert.equal(await drawer.getByRole('button',{name:'Cluster All Persons',exact:true}).count(),0);assert.equal(await drawer.getByRole('button',{name:'Backfill Face Timestamps',exact:true}).count(),0);}
+      if(readonly){assert.equal(await tab.getByRole('button',{name:'Activity',exact:true}).count(),0);await tab.waitForTimeout(250);assert(taskRequests>=2,'Library consumers still observe import completions in read-only mode');assert.equal(taskWrites,0);}
+      else{await tab.getByRole('button',{name:'Activity',exact:true}).click();const drawer=tab.getByRole('dialog',{name:'Activity',exact:true});assert.equal(await drawer.getByRole('button',{name:'Cluster All Persons',exact:true}).count(),0);assert.equal(await drawer.getByRole('button',{name:'Backfill Face Timestamps',exact:true}).count(),0);}
       await ctx.close();
     }
   });
@@ -140,7 +140,7 @@ try{
     await page.setViewportSize({width:390,height:844});await open();
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     await page.screenshot({path:path.join(output,'mobile-light.png')});
-    await page.keyboard.press('Escape');assert.equal(await page.getByRole('button',{name:'Tasks & Processing',exact:true}).evaluate(el=>el===document.activeElement),true);
+    await page.keyboard.press('Escape');assert.equal(await page.getByRole('button',{name:'Activity',exact:true}).evaluate(el=>el===document.activeElement),true);
     await page.setViewportSize({width:1440,height:1000});
     for(let i=0;i<3;i++){await page.getByRole('link',{name:'UI components',exact:true}).click();await page.getByRole('heading',{name:'UI components',exact:true}).waitFor();await page.getByRole('link',{name:'Images',exact:true}).first().click();}
     await open();assert.equal(await panel().count(),1);

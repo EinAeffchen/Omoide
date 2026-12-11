@@ -5,6 +5,7 @@ pub mod api;
 pub mod config;
 pub mod data;
 pub mod detail;
+pub mod history;
 pub mod interop;
 pub mod library;
 pub mod organize;
@@ -40,6 +41,7 @@ pub fn App() -> Element {
         document::Stylesheet { href: asset!("/assets/organize.css") }
         document::Stylesheet { href: asset!("/assets/review.css") }
         document::Stylesheet { href: asset!("/assets/settings.css") }
+        document::Stylesheet { href: asset!("/assets/layout.css") }
         match boot() {
             None => rsx! { main { class: "boot", role: "status", "Connecting to Omoide…" } },
             Some(Err(error)) => rsx! {
@@ -58,6 +60,7 @@ pub fn App() -> Element {
 fn ReadyApp(config: RuntimeConfig) -> Element {
     let config = use_context_provider(|| config);
     use_context_provider(|| api::ApiClient::new(config.presentation_mode));
+    use_context_provider(people::FaceReviewStore::default);
     let mode = use_context_provider(|| Signal::new(ThemeMode::load()));
     use_effect(move || mode().apply());
     rsx! { ui::ToastProvider { tasks::TaskEventsProvider { library::LibraryProvider { search::SearchProvider { Router::<Route> {} } } } } }

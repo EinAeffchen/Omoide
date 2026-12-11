@@ -2,7 +2,7 @@ use crate::{
     api::{ApiClient, Method, RequestAbort},
     library::use_library_store,
     routes::Route,
-    ui::{Autocomplete, AutocompleteSelection, Button, ButtonVariant, Choice, TextField},
+    ui::{Autocomplete, AutocompleteSelection, Button, ButtonVariant, Choice},
 };
 use dioxus::prelude::*;
 use omoide_types::TagSimple;
@@ -57,31 +57,6 @@ pub fn FilterPicker(
         div{class:"library-toolbar",for choice in selected(){Button{key:"{choice.value}",variant:ButtonVariant::Quiet,onclick:{let value=choice.value.clone();move |_|selected.write().retain(|v|v.value!=value)},"Remove {choice.label}"}}}
         if let Some(Err(e))=data(){p{role:"alert","{e}"}}
     }}
-}
-#[component]
-pub fn PersonPicker(
-    mut target: Signal<Option<i64>>,
-    #[props(default)] exclude: Option<i64>,
-) -> Element {
-    let api = use_context::<ApiClient>();
-    let mut query = use_signal(String::new);
-    let data = use_resource(move || {
-        let query = query();
-        async move {
-            if query.trim().len() < 2 {
-                return Ok(vec![]);
-            }
-            let abort = RequestAbort::new();
-            #[cfg(target_arch = "wasm32")]
-            gloo_timers::future::TimeoutFuture::new(300).await;
-            api.people_options(&query, abort.signal()).await
-        }
-    });
-    rsx! {TextField{id:"person-picker",label:"Search for person",value:query(),oninput:move |v|{target.set(None);query.set(v);},hint:"Type at least two characters"}
-        if data.pending(){p{role:"status","Searching people…"}}
-        if let Some(Err(e))=data(){p{role:"alert","{e}"}}
-        if let Some(Ok(people))=data(){div{class:"person-choices",for p in people.into_iter().filter(|p|Some(p.id)!=exclude){label{input{r#type:"radio",name:"person-choice",checked:target()==Some(p.id),onchange:move |_|target.set(Some(p.id))}{p.name.unwrap_or_else(||"Unnamed person".into())}}}}}
-    }
 }
 #[component]
 pub fn TagsEditor(

@@ -28,12 +28,7 @@ pub fn start(
                 let result = rt.block_on(async {
                     boot.write("boot: loading settings");
                     let settings = omoide_config::load_settings(&env).map_err(|e| e.to_string())?;
-                    if !settings.general.static_dir.join("index.html").is_file() {
-                        return Err(format!(
-                            "Web bundle missing: {}",
-                            settings.general.static_dir.display()
-                        ));
-                    }
+                    crate::boot::validate_bundle(&settings.general.static_dir)?;
                     #[cfg(feature = "load-dynamic")]
                     {
                         let library = std::env::var_os("ORT_DYLIB_PATH")
@@ -49,7 +44,14 @@ pub fn start(
                                     .and_then(|exe| exe.parent().map(|dir| dir.join(&name)))
                                     .filter(|path| path.is_file())
                                     .unwrap_or_else(|| {
-                                        settings.general.static_dir.parent().unwrap().join(name)
+                                        let resources =
+                                            settings.general.static_dir.parent().unwrap();
+                                        let framework = resources.join("../Frameworks").join(&name);
+                                        if framework.is_file() {
+                                            framework
+                                        } else {
+                                            resources.join(name)
+                                        }
                                     })
                             });
                         // Select the bundled DLL before any ML API can initialize ORT.

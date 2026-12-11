@@ -12,6 +12,7 @@
         const mode = localStorage.getItem("themeMode") === "light" ? "light" : "dark";
         document.documentElement.dataset.theme = mode;
         document.documentElement.classList.toggle("dark", mode === "dark");
+        if (localStorage.getItem("gridDensity") === "compact") document.documentElement.dataset.density = "compact";
       } catch (_) {}
     </script>
   </head>

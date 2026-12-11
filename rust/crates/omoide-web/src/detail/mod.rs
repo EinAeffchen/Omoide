@@ -10,7 +10,10 @@ use crate::{
     library::use_library_store,
     routes::{Route, RouteQuery},
     tasks::use_task_events,
-    ui::{Button, ButtonVariant, Choice, Dialog, Tabs, Tone, use_toasts},
+    ui::{
+        Button, ButtonVariant, Choice, Dialog, Icon, IconButton, IconKind, Menu, Tabs, Tone,
+        use_toasts,
+    },
 };
 use dioxus::prelude::*;
 use omoide_types::{MediaDetail, ProcessingTaskRead, TaskStatus};
@@ -236,40 +239,63 @@ fn DetailRoute(id: i64, params: RouteQuery, mut tab: Signal<String>) -> Element 
         });
     });
     let mut touch = use_signal(|| None::<(f64, f64)>);
+    let mut info =
+        use_signal(|| crate::library::preference("viewerInfoOpen").as_deref() != Some("false"));
     let mut hint = use_signal(|| !session_seen("swipeHintShown"));
     let title = current
         .as_ref()
         .map(|d| d.media.filename.clone())
         .unwrap_or_else(|| "Media".into());
     let task = task_state();
+    let show_info = info() && current.is_some();
     rsx! {document::Title{"{title} · Omoide"}
         Dialog{open:true,title:"Media detail",class:"media-detail-dialog",busy:busy(),onclose:move |_|close.call(()),onkeydown:move |event:KeyboardEvent|{if busy() || !action.read().is_empty() || editing_focus(){return;}let target=match event.key(){Key::ArrowLeft=>previous,Key::ArrowRight=>next,_=>None};if target.is_some(){event.prevent_default();go.call(target);}},
-            div{class:"media-detail",
-                if binary{nav{class:"detail-history",aria_label:"History",Button{variant:ButtonVariant::Quiet,disabled:!nav.can_go_back(),onclick:move |_|nav.go_back(),"Back"}Button{variant:ButtonVariant::Quiet,disabled:!nav.can_go_forward(),onclick:move |_|nav.go_forward(),"Forward"}}}
-                if let Some(Err(e))=fetch(){p{role:"alert","{e}"}Button{onclick:move |_|fetch.restart(),"Retry media"}}
-                if current.is_none() && fetch.pending(){p{role:"status","Loading media…"}}
-                if action().is_empty(){if let Some(e)=error(){p{role:"alert","{e}"}}}
-                if let Some(message)=notice(){p{role:"status","{message}"}}
-                if let Some(Err(e))=task_poll(){p{role:"alert","Could not refresh conversion status: {e}"}Button{onclick:move |_|task_poll.restart(),"Retry conversion status"}}
-                if let Some(detail)=current{
-                    header{class:"detail-header",h1{"{detail.media.filename}"}
-                        if let Some(raw)=detail.media.derived_from_id{Link{to:Route::MediaDetail{id:raw.to_string(),params:RouteQuery::default()},"View RAW original"}}
-                        div{class:"detail-actions",if !config.presentation_mode{
-                            Button{variant:ButtonVariant::Secondary,disabled:busy(),onclick:move |_|mutation.call("favorite".into()),if detail.media.is_favorite{"Remove favorite"}else{"Mark as favorite"}}
-                            Button{variant:ButtonVariant::Secondary,disabled:busy(),onclick:move |_|mutation.call("xmp".into()),"Export XMP sidecar"}
-                            if detail.tinge_available{Button{disabled:busy(),onclick:move |_|mutation.call("open-tinge".into()),"Open in Tinge"}}
-                            if binary{Button{disabled:busy(),onclick:move |_|mutation.call("open-file".into()),"Open file"}Button{disabled:busy(),onclick:move |_|mutation.call("open-folder".into()),"Open folder"}}
-                            if detail.media.duration.is_some(){Button{variant:ButtonVariant::Secondary,disabled:busy(),onclick:move |_|{mode.set(String::new());acknowledged.set(false);error.set(None);action.set("convert".into());},"Convert"}}
-                            Button{variant:ButtonVariant::Quiet,disabled:busy(),onclick:move |_|{error.set(None);action.set("deleteRecord".into());},"Remove from library"}
-                            Button{variant:ButtonVariant::Danger,disabled:busy(),onclick:move |_|{error.set(None);action.set("deleteFile".into());},"Delete file"}
-                        }}
+            // One toolbar (U5): back to the results, previous/next with the
+            // position, favorite and everything else under More.
+            div{class:if show_info{"media-viewer info-open"}else{"media-viewer"},
+                div{class:"viewer-toolbar",role:"toolbar",aria_label:"Media viewer",
+                    IconButton{label:"Back to results",icon:IconKind::ArrowLeft,onclick:move |_|close.call(())}
+                    div{class:"viewer-stepper",
+                        IconButton{label:"Previous media",icon:IconKind::ChevronLeft,disabled:previous.is_none() || fetch.pending(),onclick:move |_|go.call(previous)}
+                        if let Some(i)=index{span{class:"viewer-position",aria_label:"Item {i+1} of {navigation.ids.len()}","{i+1} / {navigation.ids.len()}"}}
+                        IconButton{label:"Next media",icon:IconKind::ChevronRight,disabled:next.is_none() || fetch.pending(),onclick:move |_|go.call(next)}
                     }
-                    if let Some(task)=task{p{role:"status","Conversion: {task.status:?} · {task.processed}%"}}
-                    nav{class:"detail-navigation",aria_label:"Media navigation",Button{variant:ButtonVariant::Secondary,disabled:previous.is_none() || fetch.pending(),onclick:move |_|go.call(previous),"Previous media"}Button{variant:ButtonVariant::Quiet,onclick:move |_|close.call(()),"Return to library"}Button{variant:ButtonVariant::Secondary,disabled:next.is_none() || fetch.pending(),onclick:move |_|go.call(next),"Next media"}}
-                    div{class:"detail-viewer",ontouchstart:move |e|{if let Some(t)=e.touches().first(){let p=t.client_coordinates();touch.set(Some((p.x,p.y)));}},ontouchend:move |e|{if let (Some((x,y)),Some(t))=(touch(),e.touches_changed().first()){let p=t.client_coordinates();if (p.x-x).abs()>50.0 && (p.x-x).abs()>(p.y-y).abs()*1.5{go.call(if p.x<x{next}else{previous});}}touch.set(None);},viewer::MediaDisplay{media:detail.media.clone(),converted:detail.converted_available}}
-                    if hint() && (previous.is_some() || next.is_some()){div{class:"swipe-hint",p{"Swipe left or right to browse media."}Button{variant:ButtonVariant::Quiet,onclick:move |_|{hint.set(false);session_mark("swipeHintShown");},"Got it"}}}
-                    ContentTabs{detail,tab}
+                    strong{class:"viewer-title",title:title.clone(),"{title}"}
+                    if let Some(detail)=current.clone(){
+                        if !config.presentation_mode{
+                            button{r#type:"button",class:if detail.media.is_favorite{"ui-icon-button viewer-favorite is-favorite"}else{"ui-icon-button viewer-favorite"},aria_pressed:detail.media.is_favorite.to_string(),aria_label:if detail.media.is_favorite{"Remove from favorites"}else{"Add to favorites"},title:if detail.media.is_favorite{"Remove from favorites"}else{"Add to favorites"},disabled:busy(),onclick:move |_|mutation.call("favorite".into()),Icon{kind:IconKind::Heart}}
+                        }
+                        IconButton{label:if info(){"Hide details"}else{"Show details"},icon:IconKind::Info,onclick:move |_|{let v=!info();info.set(v);crate::library::save_preference("viewerInfoOpen",if v{"true"}else{"false"});}}
+                        if !config.presentation_mode{
+                            Menu{label:"More",options:more_actions(&detail,binary),onselect:move |key:String|{
+                                match key.as_str(){"convert"=>{mode.set(String::new());acknowledged.set(false);error.set(None);action.set("convert".into());}
+                                    "deleteRecord" | "deleteFile"=>{error.set(None);action.set(key);}
+                                    _=>mutation.call(key)}
+                            }}
+                        }
+                    }
                 }
+                div{class:"viewer-stage",ontouchstart:move |e|{if let Some(t)=e.touches().first(){let p=t.client_coordinates();touch.set(Some((p.x,p.y)));}},ontouchend:move |e|{if let (Some((x,y)),Some(t))=(touch(),e.touches_changed().first()){let p=t.client_coordinates();if (p.x-x).abs()>50.0 && (p.x-x).abs()>(p.y-y).abs()*1.5{go.call(if p.x<x{next}else{previous});}}touch.set(None);},
+                    if let Some(Err(e))=fetch(){div{class:"viewer-message",p{role:"alert","{e}"}Button{onclick:move |_|fetch.restart(),"Retry media"}}}
+                    if current.is_none() && fetch.pending(){p{class:"viewer-message",role:"status","Loading media…"}}
+                    if let Some(detail)=current.clone(){viewer::MediaDisplay{media:detail.media.clone(),converted:detail.converted_available}}
+                    // Messages stay visible with the details panel closed (U5).
+                    div{class:"viewer-notices",
+                        if action().is_empty(){if let Some(e)=error(){p{role:"alert","{e}"}}}
+                        if let Some(message)=notice(){p{role:"status","{message}"}}
+                        if let Some(Err(e))=task_poll(){p{role:"alert","Could not refresh conversion status: {e}"}Button{onclick:move |_|task_poll.restart(),"Retry conversion status"}}
+                        if let Some(task)=task.clone(){p{role:"status","Conversion: {task.status:?} · {task.processed}%"}}
+                    }
+                    if hint() && (previous.is_some() || next.is_some()){div{class:"swipe-hint",p{"Swipe left or right to browse media."}Button{variant:ButtonVariant::Quiet,onclick:move |_|{hint.set(false);session_mark("swipeHintShown");},"Got it"}}}
+                }
+                if show_info{aside{class:"viewer-info",aria_label:"Details",
+                    if let Some(detail)=current{
+                        header{class:"detail-header",h1{"{detail.media.filename}"}
+                            if let Some(raw)=detail.media.derived_from_id{Link{to:Route::MediaDetail{id:raw.to_string(),params:RouteQuery::default()},"View RAW original"}}
+                        }
+                        ContentTabs{detail,tab}
+                    }
+                }}
             }
         }
         Dialog{open:!action().is_empty(),busy:busy(),title:match action().as_str(){"convert"=>"Convert to a playable MP4?","deleteFile"=>"Delete file from disk?",_=>"Remove from library?"},onclose:move |_|action.set(String::new()),
@@ -352,4 +378,21 @@ fn session_mark(key: &str) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = key;
+}
+/// Less frequent viewer actions, in the order of the former button row.
+fn more_actions(detail: &MediaDetail, binary: bool) -> Vec<Choice> {
+    let mut actions = vec![Choice::new("xmp", "Export XMP sidecar")];
+    if detail.tinge_available {
+        actions.push(Choice::new("open-tinge", "Open in Tinge"));
+    }
+    if binary {
+        actions.push(Choice::new("open-file", "Open file"));
+        actions.push(Choice::new("open-folder", "Open folder"));
+    }
+    if detail.media.duration.is_some() {
+        actions.push(Choice::new("convert", "Convert…"));
+    }
+    actions.push(Choice::new("deleteRecord", "Remove from library…"));
+    actions.push(Choice::new("deleteFile", "Delete file…"));
+    actions
 }

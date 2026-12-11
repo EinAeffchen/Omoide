@@ -44,6 +44,7 @@ pub fn HomePage(params: RouteQuery) -> Element {
 #[component]
 fn RecentMedia(params: RouteQuery) -> Element {
     let api = use_context::<ApiClient>();
+    let config = use_context::<RuntimeConfig>();
     let nav = use_navigator();
     let mut folder_reload = use_signal(|| 0_u32);
     let view = params.get("view") == Some("folders");
@@ -58,6 +59,7 @@ fn RecentMedia(params: RouteQuery) -> Element {
         folder: view.then(|| params.get("folder").unwrap_or("").to_owned()),
         camera_make: params.get("cam_make").map(str::to_owned),
         camera_model: params.get("cam_model").map(str::to_owned),
+        ..Default::default()
     };
     let mut folders = use_resource(use_reactive((&params,), move |(params,)| {
         let _ = folder_reload();
@@ -115,6 +117,8 @@ fn RecentMedia(params: RouteQuery) -> Element {
                 let camera=value.parse::<usize>().ok().and_then(|i|i.checked_sub(1)).and_then(|i|camera_items.get(i));
                 nav.push(Route::Home{params:camera_params.updated(&[("cam_make",camera.and_then(|c|c.make.clone())),("cam_model",camera.and_then(|c|c.model.clone()))])});
             }}
+            if !config.presentation_mode{super::SelectionControls{}}
+            super::DensityToggle{}
         }
         if let Some(Err(error))=cameras(){p{role:"alert","Could not load cameras: {error}"}Button{onclick:move |_|cameras.restart(),"Retry cameras"}}
         if view{

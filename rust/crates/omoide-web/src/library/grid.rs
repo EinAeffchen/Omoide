@@ -7,7 +7,10 @@ use crate::{
     config::RuntimeConfig,
     routes::{Route, RouteQuery},
     tasks::use_task_events,
-    ui::{Button, ButtonVariant, Choice, InfiniteList, Select, Skeleton, Tone, use_toasts},
+    ui::{
+        Button, ButtonVariant, Choice, Icon, IconKind, InfiniteList, Select, Skeleton, Tone,
+        use_toasts,
+    },
 };
 use dioxus::prelude::*;
 use omoide_types::MediaPreview;
@@ -26,36 +29,142 @@ pub fn original(path: &str) -> String {
     crate::interop::thumbnail_url(path).replacen("/thumbnails/", "/originals/", 1)
 }
 
+const LIBRARY_SORTS: [(&str, &str); 13] = [
+    ("newest", "Newest first"),
+    ("oldest", "Oldest first"),
+    ("latest", "Recently added"),
+    ("imported_asc", "First added"),
+    ("name_asc", "Filename (A-Z)"),
+    ("name_desc", "Filename (Z-A)"),
+    ("resolution_desc", "Highest resolution"),
+    ("resolution_asc", "Lowest resolution"),
+    ("size_desc", "Largest files"),
+    ("size_asc", "Smallest files"),
+    ("views_desc", "Most viewed"),
+    ("duration_desc", "Longest first"),
+    ("duration_asc", "Shortest first"),
+];
+const FILTER_KEYS: [&str; 7] = [
+    "min_pixels",
+    "max_pixels",
+    "min_duration",
+    "max_duration",
+    "orientation",
+    "favorite",
+    "filename",
+];
+
 #[component]
 pub fn MediaListPage(collection: String, params: RouteQuery) -> Element {
+    let config = use_context::<RuntimeConfig>();
+    let mut expanded = use_signal(|| false);
     let title = match collection.as_str() {
         "images" => "Images",
         "videos" => "Videos",
         _ => "Favorites",
     };
+    let sorts = LIBRARY_SORTS
+        .into_iter()
+        .filter(|(key, _)| collection != "images" || !key.starts_with("duration"))
+        .collect::<Vec<_>>();
+    let valid = |s: &str| sorts.iter().any(|(key, _)| *key == s);
     let sort = params
         .get("sort")
-        .filter(|s| ["newest", "latest"].contains(s))
+        .filter(|s| valid(s))
         .map(str::to_owned)
+        .or_else(|| preference("mediaSortOrder").filter(|s| valid(s)))
         .unwrap_or_else(|| {
-            preference("mediaSortOrder")
-                .filter(|s| ["newest", "latest"].contains(&s.as_str()))
-                .unwrap_or_else(|| "newest".into())
+            if collection == "videos" {
+                "latest".into()
+            } else {
+                "newest".into()
+            }
         });
+    let filters = params
+        .0
+        .iter()
+        .filter(|(key, value)| FILTER_KEYS.contains(&key.as_str()) && !value.is_empty())
+        .cloned()
+        .collect::<Vec<_>>();
+    let count = filters.len();
     let spec = LibraryQuery {
         collection: collection.clone(),
         sort: sort.clone(),
+        filters,
         ..Default::default()
     };
     let nav = use_navigator();
-    rsx! {document::Title{"{title} · Omoide"}section{class:"page library-page",h1{"{title}"}
+    let update = use_callback(move |params: RouteQuery| {
+        nav.push(match collection.as_str() {
+            "images" => Route::Images { params },
+            "videos" => Route::Videos { params },
+            _ => Route::Favorites { params },
+        });
+    });
+    rsx! {document::Title{"{title} - Omoide"}section{class:"page library-page",h1{"{title}"}
         div{class:"library-toolbar",
-            Select{id:"library-sort",label:"Sort by",value:sort,options:vec![Choice::new("newest","Newest first"),Choice::new("latest","Recently added")],onchange:move |value:String|{
-                save_preference("mediaSortOrder",&value);let params=params.updated(&[("sort",Some(value))]);
-                nav.push(match collection.as_str(){"images"=>Route::Images{params},"videos"=>Route::Videos{params},_=>Route::Favorites{params}});
-            }}
+            Select{id:"library-sort",label:"Sort by",value:sort,options:sorts.into_iter().map(|(k,v)|Choice::new(k,v)).collect(),onchange:{let params=params.clone();move |value:String|{
+                save_preference("mediaSortOrder",&value);update.call(params.updated(&[("sort",Some(value))]));
+            }}}
+            button{r#type:"button",class:"ui-button secondary",aria_expanded:expanded().to_string(),aria_controls:"library-filters",onclick:move |_|expanded.toggle(),"Filters ({count})" span{class:if expanded(){"filter-chevron expanded"}else{"filter-chevron"},crate::ui::Icon{kind:crate::ui::IconKind::ChevronRight}}}
+            if !config.presentation_mode{super::SelectionControls{}}
+            super::DensityToggle{}
+        }
+        div{id:"library-filters",hidden:!expanded(),
+            MediaFilters{key:"{params}",params:params.clone(),video:title!="Images",favorites:title=="Favorites",onapply:move |p|update.call(p)}
         }
         for (key,spec) in [(spec.key(),spec)]{CursorMediaGrid{key:"{key}",spec}}
+    }}
+}
+
+#[component]
+fn MediaFilters(
+    params: RouteQuery,
+    video: bool,
+    favorites: bool,
+    onapply: EventHandler<RouteQuery>,
+) -> Element {
+    let mut min_pixels = use_signal(|| {
+        params
+            .get("min_pixels")
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|v| (v / 1_000_000.0).to_string())
+            .unwrap_or_default()
+    });
+    let mut max_pixels = use_signal(|| {
+        params
+            .get("max_pixels")
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|v| (v / 1_000_000.0).to_string())
+            .unwrap_or_default()
+    });
+    let mut min_duration = use_signal(|| params.get("min_duration").unwrap_or_default().to_owned());
+    let mut max_duration = use_signal(|| params.get("max_duration").unwrap_or_default().to_owned());
+    let mut orientation = use_signal(|| params.get("orientation").unwrap_or_default().to_owned());
+    let mut favorite = use_signal(|| params.get("favorite").unwrap_or_default().to_owned());
+    let mut filename = use_signal(|| params.get("filename").unwrap_or_default().to_owned());
+    let clear_params = params.clone();
+    rsx! {form{class:"library-filter-panel",onsubmit:move |e|{
+        e.prevent_default();
+        let pixels = |v:String|v.parse::<f64>().ok().map(|n|(n*1_000_000.0).to_string());
+        let optional = |v:String|(!v.is_empty()).then_some(v);
+        onapply.call(params.updated(&[
+            ("min_pixels",pixels(min_pixels())),("max_pixels",pixels(max_pixels())),
+            ("min_duration",if video{optional(min_duration())}else{None}),("max_duration",if video{optional(max_duration())}else{None}),
+            ("orientation",optional(orientation())),("favorite",optional(favorite())),("filename",optional(filename())),
+        ]));
+    },
+        label{class:"ui-field","Minimum resolution (MP)" input{r#type:"number",min:"0",step:"any",value:min_pixels(),oninput:move |e|min_pixels.set(e.value())}}
+        label{class:"ui-field","Maximum resolution (MP)" input{r#type:"number",min:"0",step:"any",value:max_pixels(),oninput:move |e|max_pixels.set(e.value())}}
+        Select{id:"library-orientation",label:"Orientation",value:orientation(),options:vec![Choice::new("","Any orientation"),Choice::new("landscape","Landscape"),Choice::new("portrait","Portrait"),Choice::new("square","Square")],onchange:move |v|orientation.set(v)}
+        if video{
+            label{class:"ui-field","Minimum length (seconds)" input{r#type:"number",min:"0",step:"any",value:min_duration(),oninput:move |e|min_duration.set(e.value())}}
+            label{class:"ui-field","Maximum length (seconds)" input{r#type:"number",min:"0",step:"any",value:max_duration(),oninput:move |e|max_duration.set(e.value())}}
+        }
+        if !favorites{Select{id:"library-favorite-filter",label:"Favorites",value:favorite(),options:vec![Choice::new("","All media"),Choice::new("true","Favorites only"),Choice::new("false","Non-favorites only")],onchange:move |v|favorite.set(v)}}
+        crate::ui::TextField{id:"library-filename",label:"Filename contains",value:filename(),placeholder:"Name or extension, e.g. .jpg",oninput:move |v|filename.set(v)}
+        div{class:"library-filter-actions",Button{kind:"submit","Apply filters"}Button{variant:ButtonVariant::Quiet,onclick:move |_|onapply.call(clear_params.updated(&FILTER_KEYS.map(|key|(key,None)))),"Clear filters"}}
+        p{class:"library-filter-hint","Resolution is width x height in megapixels (MP); 1920 x 1080 is about 2.07 MP. Media with unknown dimensions is excluded when a resolution or orientation filter is active."}
     }}
 }
 
@@ -142,9 +251,10 @@ pub fn CursorMediaGrid(spec: LibraryQuery, #[props(default)] refresh_token: u64)
         "No media found"
     };
     rsx! {
-        div{class:"library-refresh",
-            Button{variant:ButtonVariant::Secondary,disabled:data.loading,onclick:move |_|{store.invalidate(&prefix);seen.set(version);fetch.call(true);},if version!=seen(){"New items — Refresh"}else{"Refresh library"}}
-        }
+        // Lists refresh on demand only when a finished task changed them (U3).
+        if version!=seen(){div{class:"library-refresh",role:"status",
+            Button{variant:ButtonVariant::Primary,disabled:data.loading,onclick:move |_|{store.invalidate(&prefix);seen.set(version);fetch.call(true);},"New items — Refresh"}
+        }}
         if !data.initialized && data.loading{div{class:"media-grid",aria_label:"Loading media",for index in 0..10{div{key:"{index}",Skeleton{height:"200px"}}}}}
         if data.items.is_empty() && data.initialized && !data.loading && data.error.is_none(){div{class:"empty-state",h2{"{empty}"}p{if empty=="No favorites yet"{"Mark images or videos as favorites to see them here."}else{"Try adjusting your filters or adding new media."}}}}
         InfiniteList{item_count:data.items.len(),has_more:data.has_more(),loading:data.loading,error:data.error.clone(),cursor_key:Some(format!("{}:{}",data.generation,data.cursor.as_deref().unwrap_or("first"))),onloadmore:move |_|fetch.call(false),
@@ -285,8 +395,8 @@ pub fn MediaCard(
         if !selecting && !config.presentation_mode{
             button{r#type:"button",class:"media-favorite",aria_label:if favorite{"Remove from favorites"}else{"Add to favorites"},aria_pressed:favorite.to_string(),disabled:busy(),onclick:move |_|{
                 if *busy.peek(){return;}busy.set(true);let mut store=favorite_store.clone();spawn(async move{match api.favorite(id,!favorite).await{Ok(media)=>store.set_favorite(id,media.is_favorite),Err(error)=>toast.push(Tone::Error,error.message)}busy.set(false);});
-            },if favorite{"♥"}else{"♡"}}
-        }else if !selecting && favorite{span{class:"media-favorite",aria_label:"Favorite","♥"}}
+            },Icon{kind:IconKind::Heart}}
+        }else if !selecting && favorite{span{class:"media-favorite is-favorite",role:"img",aria_label:"Favorite",Icon{kind:IconKind::Heart}}}
         p{class:"media-caption",title:media.filename.clone(),"{media.filename}"}
     }}
 }

@@ -21,13 +21,17 @@ pub fn PlacesPage() -> Element {
     let mut launch = use_signal(|| false);
     let mut notice = use_signal(String::new);
     rsx! {document::Title{"Places · Omoide"}section{class:"page",h1{"Places"}
-        if !config.presentation_mode{Button{variant:ButtonVariant::Secondary,onclick:move |_|launch.set(true),"Geocode new media"}}
+        div{class:"library-toolbar",
+            Link{class:"ui-button secondary",to:Route::Map{params:Default::default()},"Show on map"}
+            if !config.presentation_mode{Link{class:"ui-button secondary",to:Route::MapEditor{params:Default::default()},"Add locations"}}
+            if !config.presentation_mode{Button{variant:ButtonVariant::Quiet,onclick:move |_|launch.set(true),"Look up place names"}}
+        }
         if !notice().is_empty(){p{role:"status","{notice}"}}
         ReadStatus{loading:data.pending(),error:data().and_then(Result::err).map(|e|e.message),onretry:move |_|data.restart()}
         if let Some(Ok(countries))=data(){if countries.is_empty(){p{"No places yet. Geocode new media to turn GPS data into browsable cities and countries, offline."}}
             for country in countries{section{key:"{country.country}",h2{"{country.country} · {country.count} items"}div{class:"collection-grid",for city in country.cities{CollectionCard{key:"{city.city}",title:if city.city.is_empty(){"Unknown city".into()}else{city.city.clone()},caption:format!("{} items",city.count),cover:city.cover_thumbnail,to:Route::PlaceMedia{params:RouteQuery(vec![("city".into(),city.city),("country".into(),country.country.clone())])}}}}}}
         }
-        ActionDialog{open:launch(),title:"Geocode new media",path:"/api/tasks/geocode_places",method:Method::Post,onclose:move |_|launch.set(false),ondone:move |_|{notice.set("Geocoding started. This page refreshes when done.".into());events.refresh();},p{"Turn GPS data into city and country names using the offline location database?"}}
+        ActionDialog{open:launch(),title:"Look up place names",path:"/api/tasks/geocode_places",method:Method::Post,onclose:move |_|launch.set(false),ondone:move |_|{notice.set("Geocoding started. This page refreshes when done.".into());events.refresh();},p{"Turn GPS data into city and country names using the offline location database?"}}
     }}
 }
 #[component]

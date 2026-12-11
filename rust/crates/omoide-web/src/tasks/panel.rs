@@ -162,12 +162,12 @@ pub fn TaskControls() -> Element {
         .map(|(_, entries)| entries)
         .unwrap_or_default();
     rsx! {
-        button {r#type:"button",class:"task-status-button",aria_label:"Tasks & Processing",aria_haspopup:"dialog",aria_expanded:open().to_string(),onclick:move |_|open.set(true),
+        button {r#type:"button",class:if count>0{"task-status-button running"}else{"task-status-button"},aria_label:"Activity",title:"Activity: tasks and processing",aria_haspopup:"dialog",aria_expanded:open().to_string(),onclick:move |_|open.set(true),
             Icon{kind:IconKind::Tasks}
-            span{class:"task-button-label","Tasks & Processing"}
+            span{class:"task-button-label","Activity"}
             if count>0 {span{class:"task-count",aria_label:"Active tasks: {count}","{count}"}}
         }
-        Drawer{open:open(),right:true,title:"Task Manager",onclose:move |_|open.set(false),
+        Drawer{open:open(),right:true,title:"Activity",onclose:move |_|open.set(false),
             div{class:"tasks-panel",
                 if let Some(value)=notice(){TaskNotice{value,onclose:move |_|notice.set(None),onview:view}}
                 if !snapshot.initialized() && snapshot.error.is_none(){p{role:"status","Loading task status…"}}

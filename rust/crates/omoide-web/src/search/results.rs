@@ -25,11 +25,6 @@ pub fn SearchResultsPage(params: RouteQuery) -> Element {
             .filter(|v| v == "date" || v == "relevance")
             .unwrap_or_else(|| "relevance".into())
     });
-    let mut size = use_signal(|| {
-        preference("peopleThumbSize")
-            .filter(|v| ["small", "medium", "large"].contains(&v.as_str()))
-            .unwrap_or_else(|| "medium".into())
-    });
     let query = params.get("query").unwrap_or("").to_owned();
     let image = if category == SearchCategory::Media {
         params.get("image").map(str::to_owned)
@@ -55,14 +50,14 @@ pub fn SearchResultsPage(params: RouteQuery) -> Element {
         if category==SearchCategory::Person && !config.enable_people{p{role:"status","People search is disabled."}}
         else if query.trim().is_empty() && spec.image.is_none(){p{"Enter a search above to find media, people, tags or scenes."}}
         else{
-            if category==SearchCategory::Media && spec.image.is_none(){div{class:"library-toolbar",Select{id:"search-order",label:"Order results",value:order(),options:vec![Choice::new("relevance","Relevance"),Choice::new("date","Newest first")],onchange:move |v:String|{save_preference("searchOrderBy",&v);order.set(v);}}}}
-            if category==SearchCategory::Person{div{class:"library-toolbar",Select{id:"person-thumb-size",label:"Thumbnail size",value:size(),options:vec![Choice::new("small","Small thumbnails"),Choice::new("medium","Medium thumbnails"),Choice::new("large","Large thumbnails")],onchange:move |v:String|{save_preference("peopleThumbSize",&v);size.set(v);}}}}
-            for key in [spec.key()]{SearchListing{key:"{key}",spec:spec.clone(),size:size()}}
+            if category==SearchCategory::Media{div{class:"library-toolbar",if spec.image.is_none(){Select{id:"search-order",label:"Order results",value:order(),options:vec![Choice::new("relevance","Relevance"),Choice::new("date","Newest first")],onchange:move |v:String|{save_preference("searchOrderBy",&v);order.set(v);}}}if !config.presentation_mode{crate::library::SelectionControls{}}crate::library::DensityToggle{}}}
+            if category==SearchCategory::Person{div{class:"library-toolbar",crate::library::DensityToggle{}}}
+            for key in [spec.key()]{SearchListing{key:"{key}",spec:spec.clone()}}
         }
     }}
 }
 #[component]
-fn SearchListing(spec: SearchSpec, size: String) -> Element {
+fn SearchListing(spec: SearchSpec) -> Element {
     let api = use_context::<ApiClient>();
     let config = use_context::<RuntimeConfig>();
     let store = use_search_store();
@@ -243,7 +238,7 @@ fn SearchListing(spec: SearchSpec, size: String) -> Element {
             if config.enable_people && !is_image && !data.persons.is_empty(){section{aria_label:"Matched people",h2{"People"}div{class:"search-people-strip",for person in data.persons.clone(){PersonResultCard{key:"{person.id}",person}}}}}
             if visible.is_empty() && data.initialized && !data.loading && data.error.is_none(){p{role:"status","No results found."}}
             InfiniteList{item_count:data.items.len(),has_more:data.has_more(),loading:data.loading,error:data.error.clone(),cursor_key:Some(format!("{}:{}",data.generation,data.cursor.as_deref().unwrap_or("first"))),onloadmore:move |_|fetch.call(false),
-                div{class:if category==SearchCategory::Person{format!("search-people-grid size-{size}")}else{"search-grid".into()},role:"region",aria_label:"Search results",
+                div{class:if category==SearchCategory::Person{"search-people-grid"}else{"search-grid"},role:"region",aria_label:"Search results",
                     for item in visible{match item{
                         SearchItem::Media(media)=>rsx!{MediaCard{key:"media-{media.id}",media,list_key:key.clone(),navigation_ids:ids.clone()}},
                         SearchItem::Person(person)=>rsx!{PersonResultCard{key:"person-{person.id}",person}},

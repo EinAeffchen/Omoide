@@ -73,7 +73,7 @@ try {
   await page.locator('[data-scene-id]').first().getByRole('link').click();await page.getByRole('dialog',{name:'Media detail',exact:true}).waitFor();await page.locator('video.detail-video-element').waitFor();assert(new URL(page.url()).searchParams.has('t'));await settle();
  });
  await check('task panel is idle after actual ML work completed',async()=>{
-  await page.goto(base+'/images');await page.getByRole('heading',{name:'Images',exact:true}).waitFor();await page.getByRole('button',{name:'Tasks & Processing',exact:true}).click();await page.getByText('No active tasks.',{exact:true}).waitFor();assert(await page.getByRole('button',{name:'Process Unindexed Media',exact:true}).isEnabled());await settle();
+  await page.goto(base+'/images');await page.getByRole('heading',{name:'Images',exact:true}).waitFor();await page.getByRole('button',{name:'Activity',exact:true}).click();await page.getByText('No active tasks.',{exact:true}).waitFor();assert(await page.getByRole('button',{name:'Process Unindexed Media',exact:true}).isEnabled());await settle();
  });
  await check('mobile light library, settings and statistics',async()=>{
   await page.setViewportSize({width:390,height:844});await page.evaluate(()=>localStorage.setItem('themeMode','light'));

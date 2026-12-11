@@ -48,11 +48,33 @@ pub enum IconKind {
     Search,
     Image,
     Tasks,
+    Heart,
+    ChevronLeft,
+    ChevronRight,
+    ArrowLeft,
+    Info,
+    ImageOff,
+    Retry,
+    Undo,
+    Sidebar,
+    SelectBox,
 }
 
 #[component]
 pub fn Icon(kind: IconKind) -> Element {
     let path = match kind {
+        IconKind::Heart => "M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z",
+        IconKind::ChevronLeft => "m15 5-7 7 7 7",
+        IconKind::ChevronRight => "m9 5 7 7-7 7",
+        IconKind::ArrowLeft => "M19 12H5m6-6-6 6 6 6",
+        IconKind::Info => "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-10v6m0-9.5v.5",
+        IconKind::ImageOff => "M4 5h16v14H4zM4 15l5-5 7 9M3 3l18 18",
+        IconKind::Retry => {
+            "M4 12a8 8 0 0 1 14-5.3L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.3L4 15m0 5v-5h5"
+        }
+        IconKind::Undo => "M9 14 4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3",
+        IconKind::Sidebar => "M4 5h16v14H4zM9 5v14",
+        IconKind::SelectBox => "M4 4h16v16H4zm4 8 3 3 5-6",
         IconKind::Menu => "M4 6h16M4 12h16M4 18h16",
         IconKind::Close => "m6 6 12 12M6 18 18 6",
         IconKind::Sun => {

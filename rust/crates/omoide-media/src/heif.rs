@@ -112,6 +112,7 @@ fn library_path() -> PathBuf {
         let candidates = [
             dir.join(name),
             dir.join("../Resources").join(name),
+            dir.join("../Frameworks").join(name),
             dir.join("../lib").join(exe.file_name().unwrap()).join(name),
         ];
         if let Some(path) = candidates.into_iter().find(|p| p.is_file()) {

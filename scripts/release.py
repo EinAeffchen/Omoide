@@ -5,12 +5,13 @@
     uv run python scripts/release.py 0.8.0
     uv run python scripts/release.py notes 0.7.6  # print a version's notes (CI)
 
-"auto" releases the version already in app/VERSION if it has no tag yet,
+"auto" releases the Rust workspace version if it has no tag yet,
 otherwise the next patch version. Add --dry-run to only show what would
 happen, --yes to skip the confirmation prompts.
 
-The version lives in app/VERSION, pyproject.toml and uv.lock; this script
-updates all three. Release notes come from the "Unreleased" section of
+The Rust workspace is the version source. Until cutover, app/VERSION,
+pyproject.toml, uv.lock and the local Cargo.lock entries stay in sync.
+Release notes come from the "Unreleased" section of
 CHANGELOG.md, which becomes the new version's section. Pushing the tag
 (`make push`) lets CI build the release and attach these notes.
 """
@@ -21,6 +22,7 @@ import argparse
 import re
 import subprocess
 import sys
+import tomllib
 from datetime import date
 from pathlib import Path
 
@@ -29,9 +31,11 @@ VERSION_FILE = ROOT / "app" / "VERSION"
 PYPROJECT = ROOT / "pyproject.toml"
 UV_LOCK = ROOT / "uv.lock"
 CHANGELOG = ROOT / "CHANGELOG.md"
-RELEASE_FILES = [VERSION_FILE, PYPROJECT, UV_LOCK, CHANGELOG]
+RUST_MANIFEST = ROOT / "rust" / "Cargo.toml"
+CARGO_LOCK = ROOT / "rust" / "Cargo.lock"
+RELEASE_FILES = [VERSION_FILE, PYPROJECT, UV_LOCK, RUST_MANIFEST, CARGO_LOCK, CHANGELOG]
 
-VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-.][0-9A-Za-z.]+)?$")
+VERSION_RE = re.compile(r"^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$")
 UNRELEASED_HEADING = "## [Unreleased]"
 CHANGELOG_TEMPLATE = """# Changelog
 
@@ -66,7 +70,36 @@ def tag_exists(version: str) -> bool:
 
 
 def current_version() -> str:
-    return VERSION_FILE.read_text(encoding="utf-8").strip()
+    return tomllib.loads(RUST_MANIFEST.read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+
+
+def workspace_packages() -> set[str]:
+    workspace = tomllib.loads(RUST_MANIFEST.read_text(encoding="utf-8"))["workspace"]
+    return {
+        tomllib.loads((RUST_MANIFEST.parent / member / "Cargo.toml").read_text(encoding="utf-8"))["package"]["name"]
+        for member in workspace["members"]
+    }
+
+
+def check_versions() -> str:
+    version = current_version()
+    if not VERSION_RE.fullmatch(version):
+        raise ValueError(f"Invalid release version in Rust workspace: {version}")
+    versions = {
+        "app/VERSION": VERSION_FILE.read_text(encoding="utf-8").strip(),
+        "pyproject.toml": tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["project"]["version"],
+    }
+    project = next(p for p in tomllib.loads(UV_LOCK.read_text(encoding="utf-8"))["package"] if p["name"] == "omoide")
+    versions["uv.lock"] = project["version"]
+    local = workspace_packages()
+    locked = {p["name"]: p["version"] for p in tomllib.loads(CARGO_LOCK.read_text(encoding="utf-8"))["package"] if p["name"] in local and "source" not in p}
+    if set(locked) != local:
+        raise ValueError("Cargo.lock is missing local workspace packages")
+    versions.update({f"Cargo.lock:{name}": value for name, value in locked.items()})
+    mismatched = {name: value for name, value in versions.items() if value != version}
+    if mismatched:
+        raise ValueError(f"Versions disagree with Rust workspace {version}: {mismatched}")
+    return version
 
 
 def next_version(current: str, target: str) -> str:
@@ -149,19 +182,34 @@ def roll_changelog(version: str, notes: str) -> None:
 # --- Version files ------------------------------------------------------------
 
 
-def _replace_once(path: Path, pattern: str, replacement: str) -> None:
-    text = path.read_text(encoding="utf-8")
-    updated, count = re.subn(pattern, replacement, text, count=1, flags=re.M)
-    if count != 1:
-        sys.exit(f"Could not find the version in {path.relative_to(ROOT)}")
-    path.write_text(updated, encoding="utf-8")
-
-
 def write_version(version: str) -> None:
-    VERSION_FILE.write_text(version, encoding="utf-8")
-    _replace_once(PYPROJECT, r'^(version\s*=\s*)"[^"]*"', rf'\g<1>"{version}"')
-    # The project's own entry; editing it avoids `uv lock` re-resolving deps.
-    _replace_once(UV_LOCK, r'^(name = "omoide"\nversion = )"[^"]*"', rf'\g<1>"{version}"')
+    if not VERSION_RE.fullmatch(version):
+        raise ValueError(f"Invalid Rust/Python release version: {version}")
+    check_versions()
+    updates = {VERSION_FILE: version + "\n"}
+    patterns = {
+        PYPROJECT: r'^(version\s*=\s*)"[^"]*"',
+        UV_LOCK: r'^(name = "omoide"\nversion = )"[^"]*"',
+        RUST_MANIFEST: r'(\[workspace\.package\][\s\S]*?^version\s*=\s*)"[^"]*"',
+    }
+    # Validate every replacement before writing any file. Neither dependency
+    # resolver runs: only the project's own lockfile entries change.
+    for path, pattern in patterns.items():
+        text = path.read_text(encoding="utf-8")
+        updates[path], count = re.subn(pattern, lambda m: f'{m[1]}"{version}"', text, count=1, flags=re.M)
+        if count != 1:
+            raise ValueError(f"Could not find version in {path}")
+    local = workspace_packages()
+    blocks = re.split(r'(?m)(?=^\[\[package\]\])', CARGO_LOCK.read_text(encoding="utf-8"))
+    for i, block in enumerate(blocks):
+        if not block.startswith("[[package]]"):
+            continue
+        package = tomllib.loads(block)["package"][0]
+        if package["name"] in local and "source" not in package:
+            blocks[i] = re.sub(r'^version = "[^"]*"', f'version = "{version}"', block, count=1, flags=re.M)
+    updates[CARGO_LOCK] = "".join(blocks)
+    for path, text in updates.items():
+        path.write_bytes(text.encode("utf-8"))
 
 
 # --- Main ---------------------------------------------------------------------
@@ -186,9 +234,9 @@ def commits_since_last_tag() -> list[str]:
 
 
 def release(target: str, dry_run: bool, assume_yes: bool) -> None:
-    current = current_version()
-    # A previous run tagged the release but `make push` failed (e.g. Docker
-    # was not running): publishing is what is left, not a new version.
+    current = check_versions()
+    # A previous run tagged the release but `make push` failed: pushing that
+    # existing tag is what is left, not preparing another version.
     if target == "auto" and tag_exists(current):
         pushed = git("ls-remote", "--tags", "origin", f"refs/tags/v{current}")
         if not pushed:
@@ -239,7 +287,7 @@ def release(target: str, dry_run: bool, assume_yes: bool) -> None:
     git("commit", "-m", f"Release v{version}")
     # verbatim: git would otherwise drop the "### Added" lines as comments.
     git("tag", "-a", "--cleanup=verbatim", f"v{version}", "-m", f"Release v{version}\n\n{notes}")
-    print(f"Committed and tagged v{version}. `make push` builds and publishes it.")
+    print(f"Committed and tagged v{version}. `make push` starts the GitHub release builds.")
 
 
 def main() -> None:
@@ -258,6 +306,9 @@ def main() -> None:
         version = args.version.removeprefix("v")
         notes = section_notes(version)
         print(notes or f"Release v{version}")
+        return
+    if args.target == "version":
+        print(check_versions())
         return
     release(args.target, args.dry_run, args.yes)
 

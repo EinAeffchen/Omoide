@@ -3,7 +3,13 @@ use crate::api::{ApiClient, Query, RequestAbort};
 use dioxus::prelude::*;
 
 use serde::{Serialize, de::DeserializeOwned};
-use std::collections::HashSet;
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
+
+pub type PageCache<T> = Rc<RefCell<HashMap<String, PageState<T>>>>;
 
 #[derive(Clone, PartialEq)]
 pub struct PageState<T> {
@@ -76,13 +82,38 @@ pub fn use_paged<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static>(
     query: Query,
     revision: u64,
 ) -> Pager<T> {
+    use_paged_cached(path, query, revision, None)
+}
+
+pub fn use_paged_cached<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static>(
+    path: String,
+    query: Query,
+    revision: u64,
+    cache: Option<PageCache<T>>,
+) -> Pager<T> {
     let api = use_context::<ApiClient>();
-    let mut state = use_signal(PageState::<T>::default);
+    let initial_key = format!("{}:{revision}:0", query.append_to(&path));
+    let initial = cache
+        .as_ref()
+        .and_then(|c| c.borrow().get(&initial_key).cloned())
+        .unwrap_or_default();
+    let restored = initial.initialized;
+    let mut first = use_signal(|| true);
+    let mut state = use_signal(|| initial);
+    use_drop(move || {
+        if let Some(cache) = cache {
+            let mut saved = state.peek().clone();
+            saved.loading = false;
+            cache.borrow_mut().insert(saved.key.clone(), saved);
+        }
+    });
     let next = use_signal(|| 0_u64);
     let refresh = use_signal(|| 0_u64);
     use_resource(use_reactive(
         (&path, &query, &revision),
         move |(path, query, revision)| {
+            let skip = *first.peek() && restored;
+            first.set(false);
             let _ = next();
             let key = format!("{}:{revision}:{}", query.append_to(&path), refresh());
             if state.peek().key != key {
@@ -98,6 +129,10 @@ pub fn use_paged<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static>(
                 s.error = None;
             }
             async move {
+                if skip {
+                    state.write().loading = false;
+                    return;
+                }
                 if path.is_empty() {
                     let mut s = state.write();
                     s.loading = false;
@@ -173,6 +208,8 @@ pub fn PagedMedia(
     #[props(default)] revision: u64,
     #[props(default)] person_id: Option<i64>,
     #[props(default)] filterable: bool,
+    #[props(default = VNode::empty())] toolbar: Element,
+    #[props(default = VNode::empty())] filters: Element,
 ) -> Element {
     use crate::{
         api::Method,
@@ -195,9 +232,15 @@ pub fn PagedMedia(
     let ids = std::rc::Rc::new(visible.iter().map(|m| m.id).collect::<Vec<_>>());
     let config = use_context::<crate::config::RuntimeConfig>();
     let mut remove = use_signal(|| None::<i64>);
-    rsx! {if filterable{crate::ui::Select{id:"collection-media-filter",label:"Media type",value:filter(),options:vec![crate::ui::Choice::new("all","All media"),crate::ui::Choice::new("image","Images"),crate::ui::Choice::new("video","Videos")],onchange:move |v|filter.set(v)}}
+    rsx! {div{class:"library-toolbar",
+        {toolbar}
+        if filterable{crate::ui::Select{id:"collection-media-filter",label:"Media type",value:filter(),options:vec![crate::ui::Choice::new("all","All media"),crate::ui::Choice::new("image","Images"),crate::ui::Choice::new("video","Videos")],onchange:move |v|filter.set(v)}}
+        if !config.presentation_mode{crate::library::SelectionControls{}}
+        crate::library::DensityToggle{}
+        Button{variant:ButtonVariant::Quiet,disabled:state.loading,onclick:move |_|pager.reload(),"Refresh media"}
+    }
+    {filters}
     if visible.is_empty() && state.initialized && state.error.is_none(){p{"No media found."}}
-            Button{variant:ButtonVariant::Quiet,disabled:state.loading,onclick:move |_|pager.reload(),"Refresh media"}
             InfiniteList{item_count:state.items.len(),has_more:pager.has_more(),loading:state.loading,error:state.error,cursor_key:pager.cursor_key(),onloadmore:move |_|pager.more(),
                 div{class:"media-grid",aria_label:"Media gallery",for media in visible{div{key:"{media.id}",MediaCard{media:media.clone(),navigation_ids:ids.clone(),list_key:path.clone()}if person_id.is_some() && !config.presentation_mode{Button{variant:ButtonVariant::Quiet,onclick:move |_|remove.set(Some(media.id)),"Unmatch from person"}}}}}
             }
