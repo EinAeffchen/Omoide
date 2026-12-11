@@ -318,12 +318,16 @@ mod tests {
     fn first_run_after_one_interval_and_repeats() {
         let (runs, job) = counting(Duration::ZERO);
         let sched = AutoScanScheduler::new(job);
+        let before = Instant::now();
         assert_eq!(
             sched.set_interval(Some(Duration::from_millis(80))),
             Change::Added
         );
-        std::thread::sleep(Duration::from_millis(40));
-        assert_eq!(runs.load(Ordering::SeqCst), 0, "not at once");
+        assert!(
+            sched.shared.lock().timer.as_ref().unwrap().next_run
+                >= before + Duration::from_millis(80),
+            "first deadline is one interval away"
+        );
         assert!(wait_for(
             || runs.load(Ordering::SeqCst) >= 3,
             Duration::from_secs(5)
@@ -336,23 +340,27 @@ mod tests {
         let sched = AutoScanScheduler::new(job);
         assert_eq!(sched.set_interval(None), Change::Unchanged);
         assert_eq!(
-            sched.set_interval(Some(Duration::from_millis(60))),
+            sched.set_interval(Some(Duration::from_secs(3600))),
             Change::Added
         );
         assert_eq!(sched.set_interval(None), Change::Removed);
         assert!(!sched.is_scheduled());
-        std::thread::sleep(Duration::from_millis(150));
         assert_eq!(runs.load(Ordering::SeqCst), 0);
 
         // rescheduling restarts the countdown
-        sched.set_interval(Some(Duration::from_millis(100)));
-        std::thread::sleep(Duration::from_millis(60));
+        sched.set_interval(Some(Duration::from_secs(3600)));
+        let previous = sched.shared.lock().timer.as_ref().unwrap().next_run;
+        let before = Instant::now();
         assert_eq!(
-            sched.set_interval(Some(Duration::from_millis(100))),
+            sched.set_interval(Some(Duration::from_secs(7200))),
             Change::Rescheduled
         );
-        std::thread::sleep(Duration::from_millis(60));
+        let next = sched.shared.lock().timer.as_ref().unwrap().next_run;
+        assert!(next >= before + Duration::from_secs(7200));
+        assert!(next > previous);
         assert_eq!(runs.load(Ordering::SeqCst), 0, "countdown restarted");
+        sched.shared.lock().timer.as_mut().unwrap().next_run = Instant::now();
+        sched.shared.wake.notify_all();
         assert!(wait_for(
             || runs.load(Ordering::SeqCst) >= 1,
             Duration::from_secs(5)
@@ -361,11 +369,42 @@ mod tests {
 
     #[test]
     fn overlapping_runs_are_skipped() {
-        // a run takes 2.5 intervals: the two runs due meanwhile are skipped
-        let (runs, job) = counting(Duration::from_millis(250));
+        // Keep the first job blocked while two more runs become due. Sleeping
+        // for a fixed job duration races with the next legitimate run on busy
+        // hosts, even when the scheduler correctly prevents overlapping work.
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counter = runs.clone();
+        let (release, receiver) = std::sync::mpsc::channel::<()>();
+        let receiver = Mutex::new(receiver);
+        let job: Job = Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let _ = receiver.lock().unwrap().recv();
+        });
         let sched = AutoScanScheduler::new(job);
         sched.set_interval(Some(Duration::from_millis(100)));
-        assert!(wait_for(|| sched.is_running(), Duration::from_secs(5)));
+        assert!(wait_for(
+            || runs.load(Ordering::SeqCst) == 1,
+            Duration::from_secs(5)
+        ));
+        for _ in 0..2 {
+            {
+                let mut st = sched.shared.lock();
+                let timer = st.timer.as_mut().unwrap();
+                timer.interval = Duration::from_secs(3600);
+                timer.next_run = Instant::now() - Duration::from_secs(1);
+            }
+            sched.shared.wake.notify_all();
+            assert!(wait_for(
+                || sched.shared.lock().timer.as_ref().unwrap().next_run > Instant::now(),
+                Duration::from_secs(5)
+            ));
+            assert!(sched.is_running());
+            assert_eq!(runs.load(Ordering::SeqCst), 1);
+        }
+        // Remove the timer before releasing the job, so a later valid run
+        // cannot change the count between observing completion and asserting.
+        sched.set_interval(None);
+        release.send(()).unwrap();
         assert!(wait_for(|| !sched.is_running(), Duration::from_secs(5)));
         assert_eq!(runs.load(Ordering::SeqCst), 1);
     }
@@ -373,7 +412,7 @@ mod tests {
     #[test]
     fn late_runs_coalesce_or_miss() {
         let (runs, job) = counting(Duration::ZERO);
-        let sched = AutoScanScheduler::with_grace(job, Duration::from_millis(60));
+        let sched = AutoScanScheduler::with_grace(job, Duration::from_secs(3600));
         let shared = sched.shared.clone();
         sched.set_interval(Some(Duration::from_secs(3600)));
         // hold the lock while the run time passes: the timer wakes up
@@ -381,19 +420,24 @@ mod tests {
         {
             let mut st = shared.lock();
             let timer = st.timer.as_mut().unwrap();
-            timer.interval = Duration::from_millis(400);
-            timer.next_run = Instant::now() - Duration::from_millis(900);
+            timer.interval = Duration::from_secs(7200);
+            timer.next_run = Instant::now() - Duration::from_secs(2 * 7200 + 3601);
         }
         shared.wake.notify_all();
-        // due runs at -900, -500, -100 ms: one, 100 ms late, beyond the grace
-        std::thread::sleep(Duration::from_millis(150));
+        // Three due runs coalesce to one, 3601 seconds late, beyond the grace.
+        assert!(wait_for(
+            || shared.lock().timer.as_ref().unwrap().next_run > Instant::now(),
+            Duration::from_secs(5)
+        ));
         assert_eq!(runs.load(Ordering::SeqCst), 0, "missed");
-        // the next one (+300 ms) runs on time
+        // Several due runs within the grace coalesce into a single execution.
+        shared.lock().timer.as_mut().unwrap().next_run =
+            Instant::now() - Duration::from_secs(2 * 7200 + 1800);
+        shared.wake.notify_all();
         assert!(wait_for(
             || runs.load(Ordering::SeqCst) == 1,
             Duration::from_secs(5)
         ));
-        std::thread::sleep(Duration::from_millis(100));
         assert_eq!(runs.load(Ordering::SeqCst), 1);
     }
 

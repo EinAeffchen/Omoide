@@ -1299,6 +1299,9 @@ _Newest first. One entry per implementation step (see §0.2)._
 
 | 2026-12-11 | P6-4 | **Hosted follow-up:** CPU amd64/arm64 images and Linux packaged WebKitGTK/X11 startup/shutdown pass on v0.7.8. Correcting the macOS string assertion revealed a real duplicate-profile bug (3 entries rather than 2). Profile add/switch/remove now resolve both stored and requested paths; new Unix integration coverage checks alias deduplication, active-profile rejection and unlisting without deleting files. Preserve Cargo caches after failed jobs to avoid recompiling all dependencies for each correction | Windows config tests 6/6; Unix alias regression and corrected hosted packaging pending | Original v0.7.8 tag retained; validate fixes before a follow-up tag |
 
+
+| 2026-12-11 | P6-4 | **First run completed:** v0.7.8 metadata, web, Windows NSIS/WebView2 startup/shutdown, Linux deb/WebKitGTK/X11 startup/shutdown, CPU and GPU amd64/arm64 builds all pass; Rust release asset publication correctly skipped after the macOS profile failure. On corrected `f3a3a7c`, macOS profile/alias and all server tests pass and the desktop job reaches packaging. Broader backend tests expose a Windows CRLF schema-reference parser failure and a macOS scheduler timing race (F315/F316) | Normalize only reference-file line endings, add LF/CRLF regression, replace scheduler timing windows with controlled deadlines and a blocked worker | Local migration tests 6/6 (LF/CRLF regression included), scheduler tests 60/60 across ten repetitions, fmt and affected-crate clippy pass. Corrected full hosted backend suite and macOS packaging still pending |
+
 ---
 
 ## 16. Findings log
@@ -1636,6 +1639,10 @@ _Rust handling: **replicate** (same behavior, per §0.4), **fixed** (bug not car
 
 | F313 | 2026-12-11 | bug (Python and Rust) | Profile add/switch compared normalized request paths to raw bootstrap strings; a symlink alias such as macOS `/var` caused duplicate entries, and removal could leave an alias listed | Corrected macOS backend job 149776260915 (`profiles.len`: 3 vs 2), Python `api/config.py` | fixed: resolve both sides when matching profile entries; Unix integration test for alias add/switch/remove and preserving files. Profile mutations are excluded from recorded API fixtures | |
 | F314 | 2026-12-11 | CI cleanup | Failed native test jobs discarded compiled Cargo dependencies, making each hosted correction repeat a cold build | Hosted first/follow-up runs; rust-cache defaults to cache-on-failure=false | fixed: enable documented cache-on-failure input for backend, WASM and desktop jobs | |
+
+
+| F315 | 2026-12-11 | test portability | GitHub Windows checkout uses CRLF; schema reference helper split on LF-only blank lines and panicked before comparing migrations | Backend Windows job 149784613743, `migrations.rs:51` | fixed: normalize reference text to LF, preserving exact SQL comparison; explicit LF/CRLF test | |
+| F316 | 2026-12-11 | flaky test | Scheduler overlap test waited for a 250ms job to finish and then asserted a single run; a delayed observer can see a second valid run. Other scheduler tests also used short sleep windows around deadlines | Backend macOS job 149784613669, `scheduler.rs:370` | fixed: block/release the worker through a channel, explicitly advance due deadlines, and stop scheduling before asserting completion. First-run/reschedule/misfire checks use deadline state rather than narrow sleeps; production scheduler unchanged | |
 
 ### 16.1 Fixed in the rebuild
 _Python bugs the Rust port deliberately does not carry over (§0.4). Newest at the bottom. "Check" says how parity still proves the rest of the behavior. These are user-visible differences to mention in the cutover release notes (P7)._

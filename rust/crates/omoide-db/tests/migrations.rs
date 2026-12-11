@@ -46,10 +46,25 @@ async fn schema_dump(pool: &SqlitePool) -> String {
 }
 
 fn reference_body(path: &Path) -> String {
-    let text = std::fs::read_to_string(path).unwrap();
+    let text = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
     // Header comment lines, then one blank line, then the entries.
     let body = text.split_once("\n\n").unwrap().1;
     body.trim_end().to_owned()
+}
+
+#[test]
+fn reference_schema_accepts_lf_and_crlf_checkouts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("schema.sql");
+    let schema =
+        "-- generated reference\n\n-- table: example\nCREATE TABLE example (id INTEGER);\n";
+    for text in [schema.to_owned(), schema.replace('\n', "\r\n")] {
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(
+            reference_body(&path),
+            "-- table: example\nCREATE TABLE example (id INTEGER);"
+        );
+    }
 }
 
 fn first_difference(a: &str, b: &str) -> String {
