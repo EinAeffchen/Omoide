@@ -7,6 +7,14 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Added
 
+### Changed
+
+### Fixed
+
+## [0.7.8] - 2026-12-11
+
+### Added
+
 - Rust photo/video library: filename, capture/import time, resolution, file size, views and video-length ordering; resolution, orientation, filename, favorite and video-length filters with shareable URLs.
 
 - GitHub release builds for Rust desktop packages on Windows x64, Linux x64 and macOS Apple Silicon, with native WebView startup checks, complete archives, installers and checksums.
