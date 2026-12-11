@@ -213,7 +213,10 @@ async fn reload_and_profiles() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(headers["content-type"], "application/json");
     let config_dir = root.join("config");
-    assert_eq!(f.state.settings().general.data_dir, config_dir);
+    assert_eq!(
+        f.state.settings().general.data_dir.canonicalize().unwrap(),
+        config_dir.canonicalize().unwrap()
+    );
 
     let missing = root.join("nope");
     let (status, _, r) = f
@@ -291,7 +294,12 @@ async fn reload_and_profiles() {
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let created = root.join("profiles").join("Trip");
-    assert_eq!(f.state.settings().general.data_dir, created);
+    // macOS resolves /var to /private/var when creating/switching profiles.
+    // Compare the actual directories rather than their symlink spellings.
+    assert_eq!(
+        f.state.settings().general.data_dir.canonicalize().unwrap(),
+        created.canonicalize().unwrap()
+    );
     assert!(created.join("config.yaml").exists());
     // the new profile has its own (empty) database
     assert_eq!(count(&f, "SELECT COUNT(*) FROM media").await, 0);
@@ -318,7 +326,10 @@ async fn reload_and_profiles() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(f.state.settings().general.data_dir, config_dir);
+    assert_eq!(
+        f.state.settings().general.data_dir.canonicalize().unwrap(),
+        config_dir.canonicalize().unwrap()
+    );
     let (status, _, _) = f
         .json(
             "POST",
