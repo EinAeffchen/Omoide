@@ -31,6 +31,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
+          cache-on-failure: true
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy
@@ -49,5 +50,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
+          cache-on-failure: true
       - name: Clippy (wasm32)
         run: cargo clippy -p omoide-web --target wasm32-unknown-unknown -- -D warnings

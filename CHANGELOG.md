@@ -11,6 +11,8 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Fixed
 
+- Profile registration, switching and removal recognize symlink aliases of the same directory, preventing duplicate profile entries on macOS and Linux.
+
 ## [0.7.8] - 2026-12-11
 
 ### Added

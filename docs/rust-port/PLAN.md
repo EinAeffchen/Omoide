@@ -1213,6 +1213,8 @@ _Improvements found while porting that would change behavior; the findings' "Lat
 | 2026-12-11 | Face assignment and detach apply immediately, with Undo, instead of a confirmation dialog; merges keep their confirmation and have no Undo | Reversible actions should be fast. A merge deletes a person server-side | U6 |
 | 2026-12-11 | The desktop binary shows back/forward in the header | The WebView has no browser chrome; web and Docker builds keep using the browser's buttons | U4 |
 
+| 2026-12-11 | Compare resolved profile directory identities when adding, switching and removing profiles, retaining existing stored names/paths | Hosted macOS testing exposed duplicate Default entries through `/var` vs `/private/var` (F313). Python has the same raw-string comparisons; profile mutations are explicitly excluded from API recordings, so no fixture patch applies. Add a Unix symlink regression | P6-4 |
+
 ---
 
 ## 15. Progress log
@@ -1293,6 +1295,9 @@ _Newest first. One entry per implementation step (see §0.2)._
 
 
 | 2026-12-11 | P6-4 | **First hosted release:** committed packaging/redesign (`4e1108c`, LF cleanup `c2f6c70`), ran `make release V=--yes`, synchronized all version files and pushed branch/tag **v0.7.8** (`6e2aff9`). GitHub release run [48721677886](https://github.com/EinAeffchen/Omoide/actions/runs/48721677886): metadata/web pass; native/container results pending. Existing Python workflow passes all three platforms. Rust backend Ubuntu and WASM pass; macOS profile test compares `/var` with its `/private/var` target (F312) | Corrected all three profile-directory assertions to compare canonical paths; application behavior unchanged | Observe remaining hosted results; next plan step waits for release validation |
+
+
+| 2026-12-11 | P6-4 | **Hosted follow-up:** CPU amd64/arm64 images and Linux packaged WebKitGTK/X11 startup/shutdown pass on v0.7.8. Correcting the macOS string assertion revealed a real duplicate-profile bug (3 entries rather than 2). Profile add/switch/remove now resolve both stored and requested paths; new Unix integration coverage checks alias deduplication, active-profile rejection and unlisting without deleting files. Preserve Cargo caches after failed jobs to avoid recompiling all dependencies for each correction | Windows config tests 6/6; Unix alias regression and corrected hosted packaging pending | Original v0.7.8 tag retained; validate fixes before a follow-up tag |
 
 ---
 
@@ -1628,6 +1633,10 @@ _Rust handling: **replicate** (same behavior, per §0.4), **fixed** (bug not car
 
 | F312 | 2026-12-11 | test portability | macOS canonicalizes `/var` to `/private/var` when profiles are created/switched; `reload_and_profiles` compared path strings and failed although both identify the same directory | Hosted macOS backend job 149769333449, `tests/config.rs:294` | fixed: compare canonical directories for reload/create/switch assertions; no application behavior change | Verify the corrected assertion on hosted macOS |
 
+
+| F313 | 2026-12-11 | bug (Python and Rust) | Profile add/switch compared normalized request paths to raw bootstrap strings; a symlink alias such as macOS `/var` caused duplicate entries, and removal could leave an alias listed | Corrected macOS backend job 149776260915 (`profiles.len`: 3 vs 2), Python `api/config.py` | fixed: resolve both sides when matching profile entries; Unix integration test for alias add/switch/remove and preserving files. Profile mutations are excluded from recorded API fixtures | |
+| F314 | 2026-12-11 | CI cleanup | Failed native test jobs discarded compiled Cargo dependencies, making each hosted correction repeat a cold build | Hosted first/follow-up runs; rust-cache defaults to cache-on-failure=false | fixed: enable documented cache-on-failure input for backend, WASM and desktop jobs | |
+
 ### 16.1 Fixed in the rebuild
 _Python bugs the Rust port deliberately does not carry over (§0.4). Newest at the bottom. "Check" says how parity still proves the rest of the behavior. These are user-visible differences to mention in the cutover release notes (P7)._
 
@@ -1709,3 +1718,5 @@ _Python bugs the Rust port deliberately does not carry over (§0.4). Newest at t
 | F289 | 2026-12-11 | Validate/synchronize Rust and Python release versions and local lock entries before release writes | Tags cannot silently ship mismatched application versions | Isolated version/tag/lockfile tests, no resolver or real repository writes | scripts/release.py, Makefile |
 | F290 | 2026-12-11 | Reject Python-only four-part release versions before writes | Release tooling cannot write an invalid Cargo workspace version | Isolated rejection test retains original version bytes | scripts/release.py |
 | F292 | 2026-12-11 | Resolve native resources relative to extracted Linux package executables | Extract-and-run AppImages can find their bundled frontend without a .mount_ path | Extracted Linux package layout unit test; hosted runtime still required | omoide-desktop::boot |
+
+| F313 | 2026-12-11 | Resolve both stored/requested profile paths for add, switch and remove | Symlink aliases do not create duplicate profiles or prevent unlisting | Existing config test plus Unix alias lifecycle regression; recorded API profile mutations are excluded | `omoide-server::routes::config` |

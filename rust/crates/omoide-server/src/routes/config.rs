@@ -453,6 +453,12 @@ fn entry_path(entry: &Yaml) -> Option<&str> {
     entry.as_mapping()?.get("path")?.as_str()
 }
 
+fn same_profile_path(a: &str, b: &str) -> bool {
+    let a = resolve_path_safe(Path::new(a));
+    let b = resolve_path_safe(Path::new(b));
+    is_within(&a, &b) && is_within(&b, &a)
+}
+
 fn profile_entry(name: &str, path: &str) -> Yaml {
     let mut m = Mapping::new();
     m.insert("name".into(), name.into());
@@ -464,7 +470,10 @@ fn profile_entry(name: &str, path: &str) -> Yaml {
 fn activate_profile(state: &AppState, name: &str, dest: &str) -> ApiResult<()> {
     let mut bs = read_bootstrap(&state.env);
     let mut profiles = profiles_of(&bs);
-    if !profiles.iter().any(|p| entry_path(p) == Some(dest)) {
+    if !profiles
+        .iter()
+        .any(|p| entry_path(p).is_some_and(|path| same_profile_path(path, dest)))
+    {
         profiles.push(profile_entry(name, dest));
     }
     bs.insert("profiles".into(), Yaml::Sequence(profiles));
@@ -584,7 +593,7 @@ pub async fn remove_profile(
     }
     let profiles: Vec<Yaml> = profiles_of(&bs)
         .into_iter()
-        .filter(|p| entry_path(p).unwrap_or("") != target)
+        .filter(|p| !entry_path(p).is_some_and(|path| same_profile_path(path, &target)))
         .collect();
     bs.insert("profiles".into(), Yaml::Sequence(profiles));
     write_bootstrap(&state.env, &bs).map_err(ApiError::internal)?;
@@ -612,7 +621,7 @@ pub async fn add_profile(
     let shown = path_str(&p);
     if !profiles
         .iter()
-        .any(|e| entry_path(e) == Some(shown.as_str()))
+        .any(|e| entry_path(e).is_some_and(|path| same_profile_path(path, &shown)))
     {
         let chosen = name
             .filter(|n| !n.is_empty())

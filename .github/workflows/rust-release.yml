@@ -82,6 +82,7 @@ jobs:
         with:
           workspaces: rust
           key: release-web
+          cache-on-failure: true
       - name: Install checksum-verified Dioxus 0.7.11 and Binaryen 133
         run: python scripts/rust_port/ci_release.py web-tools
       - name: Format and WASM lint
@@ -166,6 +167,7 @@ jobs:
         with:
           workspaces: rust
           key: desktop-${{ matrix.target }}
+          cache-on-failure: true
       - uses: actions/download-artifact@v4
         with:
           name: rust-web-bundle

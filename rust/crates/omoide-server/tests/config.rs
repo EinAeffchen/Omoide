@@ -342,6 +342,71 @@ async fn reload_and_profiles() {
     assert_eq!(r["profiles"].as_array().unwrap().len(), 2);
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn profile_aliases_are_not_duplicated_and_can_be_removed() {
+    use omoide_config::profiles::{read_bootstrap, write_bootstrap};
+
+    let f = fixture().await;
+    let (status, _, _) = f.json("POST", "/api/config/reload", Value::Null).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let config = f.state.settings().general.data_dir.clone();
+    let alias = root(&f).join("profile-alias");
+    std::os::unix::fs::symlink(&config, &alias).unwrap();
+    // Existing bootstrap files may retain a symlink spelling (macOS /var,
+    // for example) while profile routes resolve their request paths.
+    let mut bootstrap = read_bootstrap(&f.state.env);
+    bootstrap
+        .get_mut("profiles")
+        .unwrap()
+        .as_sequence_mut()
+        .unwrap()[0]
+        .as_mapping_mut()
+        .unwrap()
+        .insert("path".into(), alias.to_string_lossy().into_owned().into());
+    write_bootstrap(&f.state.env, &bootstrap).unwrap();
+    for route in ["add", "switch"] {
+        let (status, _, _) = f
+            .json(
+                "POST",
+                &format!("/api/config/profiles/{route}"),
+                json!({"path": config}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (_, _, body) = f.get("/api/config/profiles").await;
+        assert_eq!(body["profiles"].as_array().unwrap().len(), 1);
+    }
+    let (status, _, _) = f
+        .json(
+            "POST",
+            "/api/config/profiles/remove",
+            json!({"path": alias}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, _) = f
+        .json(
+            "POST",
+            "/api/config/profiles/create",
+            json!({"path": root(&f).join("second")}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, _) = f
+        .json(
+            "POST",
+            "/api/config/profiles/remove",
+            json!({"path": config}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, _, body) = f.get("/api/config/profiles").await;
+    assert_eq!(body["profiles"].as_array().unwrap().len(), 1);
+    assert!(config.join("config.yaml").is_file());
+    assert!(alias.is_dir());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn custom_tagging_without_tags_completes() {
     let f = fixture().await;
