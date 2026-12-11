@@ -923,7 +923,7 @@ dependencies = [
 
 [[package]]
 name = "contract"
-version = "0.7.8"
+version = "0.7.9"
 dependencies = [
  "reqwest 0.13.5",
  "serde",
@@ -4587,7 +4587,7 @@ dependencies = [
 
 [[package]]
 name = "omoide-config"
-version = "0.7.8"
+version = "0.7.9"
 dependencies = [
  "chrono",
  "indexmap",
@@ -4602,7 +4602,7 @@ dependencies = [
 
 [[package]]
 name = "omoide-db"
-version = "0.7.8"
+version = "0.7.9"
 dependencies = [
  "chrono",
  "indexmap",
@@ -4619,7 +4619,7 @@ dependencies = [
 
 [[package]]
 name = "omoide-desktop"
-version = "0.7.8"
+version = "0.7.9"
 dependencies = [
  "axum",
  "cargo-packager-resource-resolver",
@@ -4642,7 +4642,7 @@ dependencies = [
 
 [[package]]
 name = "omoide-media"
-version = "0.7.8"
+version = "0.7.9"
 dependencies = [
  "chrono",
  "image",
@@ -4665,7 +4665,7 @@ dependencies = [
 
 [[package]]
 name = "omoide-ml"
-version = "0.7.8"
+version = "0.7.9"
 dependencies = [
  "caseless",
  "image",
@@ -4689,7 +4689,7 @@ dependencies = [
 
 [[package]]
 name = "omoide-server"
-version = "0.7.8"
+version = "0.7.9"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -4720,7 +4720,7 @@ dependencies = [
 
 [[package]]
 name = "omoide-tasks"
-version = "0.7.8"
+version = "0.7.9"
 dependencies = [
  "chrono",
  "image",
@@ -4740,7 +4740,7 @@ dependencies = [
 
 [[package]]
 name = "omoide-types"
-version = "0.7.8"
+version = "0.7.9"
 dependencies = [
  "chrono",
  "indexmap",
@@ -4751,7 +4751,7 @@ dependencies = [
 
 [[package]]
 name = "omoide-web"
-version = "0.7.8"
+version = "0.7.9"
 dependencies = [
  "dioxus",
  "form_urlencoded",
@@ -4904,7 +4904,7 @@ dependencies = [
 
 [[package]]
 name = "parity"
-version = "0.7.8"
+version = "0.7.9"
 dependencies = [
  "chrono",
  "image",
