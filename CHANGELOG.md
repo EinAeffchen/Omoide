@@ -12,6 +12,7 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 ### Fixed
 
 - Profile registration, switching and removal recognize symlink aliases of the same directory, preventing duplicate profile entries on macOS and Linux.
+- Rust macOS release builds explicitly link Clang's runtime for the bundled CoreML execution provider.
 
 ## [0.7.8] - 2026-12-11
 
