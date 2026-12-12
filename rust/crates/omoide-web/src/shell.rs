@@ -49,9 +49,9 @@ pub fn Layout() -> Element {
             aside { id: "sidebar", class: "sidebar",
                 Link { to: Route::Home { params: RouteQuery::default() }, class: "brand", aria_label: "Omoide home",
                     img {
-                        src: if theme() == ThemeMode::Dark { asset!("/assets/omoide_header_dark.png") }
-                            else { asset!("/assets/omoide_header_light.png") },
-                        alt: "Omoide", width: "140"
+                        src: if theme() == ThemeMode::Dark { asset!("/assets/brand/logo-dark.png") }
+                            else { asset!("/assets/brand/logo-light.png") },
+                        alt: "Omoide", width: "196", height: "99"
                     }
                 }
                 Navigation {}
@@ -62,8 +62,8 @@ pub fn Layout() -> Element {
             }
             Drawer { open: drawer(), title: "Navigation", onclose: move |_| drawer.set(false),
                 Link { to: Route::Home { params: RouteQuery::default() }, class: "brand", aria_label: "Omoide home",
-                    img { src: if theme() == ThemeMode::Dark { asset!("/assets/omoide_header_dark.png") }
-                        else { asset!("/assets/omoide_header_light.png") }, alt: "Omoide", width: "140" }
+                    img { src: if theme() == ThemeMode::Dark { asset!("/assets/brand/logo-dark.png") }
+                        else { asset!("/assets/brand/logo-light.png") }, alt: "Omoide", width: "196", height: "99" }
                 }
                 Navigation {}
                 if collapsed() {

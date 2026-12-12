@@ -1,6 +1,6 @@
 .ui-drawer-right { margin-left: auto; margin-right: 0; border-radius: 16px 0 0 16px; border-left: 1px solid var(--color-divider); border-right: 0; }
 .task-status-button { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; gap: 8px; min-height: 44px; padding: 8px 12px; border: 1px solid var(--color-divider); border-radius: 10px; color: var(--color-text); background: var(--color-paper); cursor: pointer; }
-.task-count { display: grid; place-items: center; min-width: 22px; height: 22px; padding: 0 5px; border-radius: 20px; background: var(--color-primary); color: #0f172a; font-weight: 700; }
+.task-count { display: grid; place-items: center; min-width: 22px; height: 22px; padding: 0 5px; border-radius: 20px; background: var(--color-primary); color: var(--color-on-primary); font-weight: 700; }
 .tasks-panel { display: grid; gap: 20px; }
 .tasks-panel section { border-top: 1px solid var(--color-divider); padding-top: 12px; }
 .tasks-panel h3 { margin: 0 0 12px; font-size: .75rem; text-transform: uppercase; letter-spacing: .05em; color: var(--color-text-secondary); }

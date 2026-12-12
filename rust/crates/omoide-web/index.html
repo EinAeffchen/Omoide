@@ -3,17 +3,25 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#0f172a" />
+    <meta name="theme-color" content="#211e1b" />
+    <meta name="description" content="Omoide — a home for your photos, people and memories." />
+    <link rel="icon" href="/static/brand/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" href="/static/brand/favicon-32.png" sizes="32x32" />
+    <link rel="apple-touch-icon" href="/static/brand/apple-touch-icon.png" sizes="180x180" />
+    <link rel="manifest" href="/static/brand/site.webmanifest" />
+    <style>html { background: #211e1b; } html[data-theme="light"] { background: #f5f0e7; }</style>
     <title></title>
     <script>
       // Apply the existing UI preference before WASM loads. Storage can be
       // unavailable in private/sandboxed browsing; dark remains the default.
+      let mode = "dark";
       try {
-        const mode = localStorage.getItem("themeMode") === "light" ? "light" : "dark";
-        document.documentElement.dataset.theme = mode;
-        document.documentElement.classList.toggle("dark", mode === "dark");
+        mode = localStorage.getItem("themeMode") === "light" ? "light" : "dark";
         if (localStorage.getItem("gridDensity") === "compact") document.documentElement.dataset.density = "compact";
       } catch (_) {}
+      document.documentElement.dataset.theme = mode;
+      document.documentElement.classList.toggle("dark", mode === "dark");
+      document.querySelector('meta[name="theme-color"]').content = mode === "light" ? "#f5f0e7" : "#211e1b";
     </script>
   </head>
   <body>

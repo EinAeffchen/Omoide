@@ -152,9 +152,16 @@ try {
     await page.getByRole("switch", { name: "Simulate a request error" }).uncheck();
     await page.getByRole("button", { name: "Try again", exact: true }).click();
     for (let i = 0; i < 5 && !(await text("All 32 items loaded").isVisible()); i++) {
-      await page.getByRole("button", { name: "Load more", exact: true }).scrollIntoViewIfNeeded();
-      if (await text("All 32 items loaded").isVisible()) break;
-      await page.getByRole("button", { name: "Load more", exact: true }).click();
+      const count = await page.locator(".ui-sample-item").count();
+      // Visibility loading may replace the button while Playwright scrolls to
+      // click it. Dispatch the fallback click in one DOM turn and wait for
+      // progress from either the pending visibility request or this click.
+      await page.getByRole("button", { name: "Load more", exact: true }).evaluateAll(buttons => {
+        const button = buttons[0];
+        if (button && !button.disabled) button.click();
+      });
+      await page.waitForFunction(previous => document.querySelectorAll(".ui-sample-item").length > previous
+        || document.body.textContent.includes("All 32 items loaded"), count);
     }
     assert.equal(await text("All 32 items loaded").isVisible(), true);
     assert.equal(await page.locator(".ui-sample-item").count(), 32);

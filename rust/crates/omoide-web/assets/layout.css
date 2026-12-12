@@ -97,7 +97,7 @@
 .face-pick img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; }
 .face-check { position: absolute; top: 6px; left: 6px; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%;
   border: 2px solid #fff; background: #0006; color: #fff; }
-.face-tile.selected .face-check { background: var(--color-primary); border-color: var(--color-primary); color: #0f172a; }
+.face-tile.selected .face-check { background: var(--color-primary); border-color: var(--color-primary); color: var(--color-on-primary); }
 .face-check .ui-icon { width: 16px; height: 16px; stroke-width: 3; }
 .face-open { position: absolute; right: 6px; bottom: 6px; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%;
   background: #080e1ccc; color: #fff; opacity: 0; transition: opacity .15s; }

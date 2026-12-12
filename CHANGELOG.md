@@ -9,6 +9,9 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Changed
 
+- New calligraphy branding with ivory logos in dark mode, ink logos in light mode, warm paper and charcoal surfaces, terracotta controls and serif page headings.
+- Matching browser favicons, home-screen icons and desktop application icons.
+
 ### Fixed
 
 ## [0.7.10] - 2026-12-12

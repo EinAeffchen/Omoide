@@ -1,7 +1,6 @@
 .ui-button, .ui-icon-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; border: 1px solid transparent; border-radius: 12px; font: inherit; font-weight: 600; cursor: pointer; text-decoration: none; }
 .ui-button { padding: 8px 16px; }
-.ui-button.primary { color: #0f172a; background: var(--color-primary); }
-:root[data-theme="light"] .ui-button.primary { color: white; background: #2563eb; }
+.ui-button.primary { color: var(--color-on-primary); background: var(--color-primary); }
 .ui-button.secondary { background: var(--color-paper); color: var(--color-text); border-color: var(--color-divider); }
 .ui-button.quiet { background: transparent; color: var(--color-primary); }
 .ui-button.danger { background: #b91c1c; color: white; }
