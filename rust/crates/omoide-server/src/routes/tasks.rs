@@ -8,6 +8,7 @@ use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use omoide_config::VideoConversionMode;
+use omoide_db::repo::processor_runs;
 use omoide_db::repo::tasks::{self as task_repo, TaskRow, status};
 use omoide_db::repo::utc_now;
 use omoide_tasks::backfill::{run_backfill_face_quality, run_backfill_face_timestamps};
@@ -16,7 +17,7 @@ use omoide_tasks::conversion::run_convert_unplayable_videos;
 use omoide_tasks::duplicates::run_duplicate_detection;
 use omoide_tasks::maintenance::clean_missing_files;
 use omoide_tasks::media_processing::{
-    run_media_processing, run_processors_for_media, run_single_processor,
+    run_media_processing, run_processors_for_media, run_saved_processor,
 };
 use omoide_tasks::organize::{run_build_events, run_geocode_places};
 use omoide_tasks::person_clustering::run_person_clustering;
@@ -26,7 +27,7 @@ use serde_json::{Map, Value, json};
 
 use crate::body::Body;
 use crate::error::{ApiError, ApiResult};
-use crate::launch::{Job, create_and_run_task};
+use crate::launch::{Job, create_and_run_task, skip_in_contract, spawn_job};
 use crate::models::ProcessingTask;
 use crate::params::{Checks, QueryMap};
 use crate::state::AppState;
@@ -134,11 +135,134 @@ pub async fn start_single_processor(
     let mut checks = Checks::new();
     let force = checks.query_bool(&q, "force").unwrap_or(false);
     checks.finish()?;
+    if !omoide_tasks::registry::PROCESSOR_NAMES.contains(&processor_name.as_str()) {
+        return Err(ApiError::not_found("Processor not found"));
+    }
+    crate::presentation::ensure_writable(&state)?;
+    let pool = state.pool();
+    let mut c = pool.acquire().await?;
+    processor_runs::ensure(&mut c).await?;
+    drop(c);
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let active: Option<String> = sqlx::query_scalar("SELECT id FROM processingtask WHERE task_type = 'run_processor' AND status IN ('pending', 'running', 'pausing') LIMIT 1")
+        .fetch_optional(&mut *tx).await?;
+    if let Some(id) = active {
+        // Never silently reuse a run for a different processor or force mode.
+        if let Some(run) = processor_runs::get(&mut tx, &id).await?
+            && (run.processor_name != processor_name || run.force != force)
+        {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "Another processor run is active. Pause or cancel it first.",
+            ));
+        }
+        let row = task_repo::get(&mut tx, &id)
+            .await?
+            .ok_or_else(task_not_found)?;
+        return Ok(Json(row.into()));
+    }
+    let paused: Option<String> = sqlx::query_scalar("SELECT r.task_id FROM processor_run r JOIN processingtask t ON t.id = r.task_id WHERE r.processor_name = ? AND t.status = 'paused' LIMIT 1")
+        .bind(&processor_name).fetch_optional(&mut *tx).await?;
+    if paused.is_some() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "This processor has a paused run. Resume or cancel that run first.",
+        ));
+    }
+    let id = task_repo::create(&mut tx, "run_processor").await?;
+    processor_runs::create(&mut tx, &id, &processor_name, force).await?;
+    let row = task_repo::get(&mut tx, &id)
+        .await?
+        .ok_or_else(task_not_found)?;
+    tx.commit().await?;
+    if !skip_in_contract(&state, &headers) {
+        spawn_saved_processor(&state, id);
+    }
+    Ok(Json(row.into()))
+}
+
+fn spawn_saved_processor(state: &Arc<AppState>, id: String) {
     let registry = state.registry.clone();
-    let job: Job = Box::new(move |s, ctx, id| {
-        run_single_processor(s, ctx, &registry, id, &processor_name, force)
-    });
-    launch(&state, &headers, "run_processor", job).await
+    spawn_job(
+        state.clone(),
+        id,
+        Box::new(move |s, ctx, id| run_saved_processor(s, ctx, &registry, id)),
+    );
+}
+
+/// Pause at a file boundary. PAUSING acknowledges the request, PAUSED means
+/// the worker has released its resources and the run is safe to resume.
+pub async fn pause_task(
+    State(state): State<Arc<AppState>>,
+    UrlPath(id): UrlPath<String>,
+) -> ApiResult<Json<Value>> {
+    crate::presentation::ensure_writable(&state)?;
+    let pool = state.pool();
+    let mut c = pool.acquire().await?;
+    processor_runs::ensure(&mut c).await?;
+    drop(c);
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if task_repo::get(&mut tx, &id).await?.is_none() {
+        return Err(task_not_found());
+    }
+    if processor_runs::get(&mut tx, &id).await?.is_none() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Only saved individual processor runs can be paused.",
+        ));
+    }
+    let changed = sqlx::query("UPDATE processingtask SET status = CASE WHEN status = 'pending' THEN 'paused' ELSE 'pausing' END WHERE id = ? AND status IN ('pending', 'running')")
+        .bind(&id).execute(&mut *tx).await?.rows_affected();
+    let current = task_repo::status(&mut tx, &id).await?.unwrap_or_default();
+    if changed == 0 && current != status::PAUSING && current != status::PAUSED {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "This task cannot be paused.",
+        ));
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"status": current})))
+}
+
+pub async fn resume_task(
+    State(state): State<Arc<AppState>>,
+    UrlPath(id): UrlPath<String>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Value>> {
+    crate::presentation::ensure_writable(&state)?;
+    let pool = state.pool();
+    let mut c = pool.acquire().await?;
+    processor_runs::ensure(&mut c).await?;
+    drop(c);
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if task_repo::get(&mut tx, &id).await?.is_none() {
+        return Err(task_not_found());
+    }
+    if processor_runs::get(&mut tx, &id).await?.is_none()
+        || task_repo::status(&mut tx, &id).await?.as_deref() != Some(status::PAUSED)
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Only a paused processor run can be resumed.",
+        ));
+    }
+    let active: i64 = sqlx::query_scalar("SELECT count(*) FROM processingtask WHERE task_type = 'run_processor' AND status IN ('pending', 'running', 'pausing')")
+        .fetch_one(&mut *tx).await?;
+    if active > 0 {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "Another processor run is active. Pause or cancel it first.",
+        ));
+    }
+    sqlx::query("UPDATE processingtask SET status = 'pending', finished_at = NULL WHERE id = ?")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    if !skip_in_contract(&state, &headers) {
+        spawn_saved_processor(&state, id);
+    }
+    Ok(Json(json!({"status": "pending"})))
 }
 
 /// `POST /api/tasks/run_processors_for_media` (`RunProcessorsForMediaRequest`).
@@ -204,18 +328,30 @@ const TASK_COLUMNS: &str = "processingtask.id, processingtask.task_type, process
      processingtask.total, processingtask.processed, processingtask.created_at, \
      processingtask.started_at, processingtask.finished_at";
 
-/// `POST /api/tasks/{task_id}/cancel`: a pending or running task becomes
+/// `POST /api/tasks/{task_id}/cancel`: pending/running or saved paused work becomes
 /// `cancelled` (the job notices it at its next check). The answer is
 /// `{}`: Python returns the row after the commit expired it (F162).
 pub async fn cancel_task(
     State(state): State<Arc<AppState>>,
     UrlPath(task_id): UrlPath<String>,
 ) -> ApiResult<Json<Value>> {
-    let mut c = state.pool().acquire().await?;
+    crate::presentation::ensure_writable(&state)?;
+    let pool = state.pool();
+    let mut c = pool.acquire().await?;
+    processor_runs::ensure(&mut c).await?;
+    drop(c);
+    let mut c = pool.begin_with("BEGIN IMMEDIATE").await?;
     let Some(current) = task_repo::status(&mut c, &task_id).await? else {
         return Err(task_not_found());
     };
-    if current != status::PENDING && current != status::RUNNING {
+    if ![
+        status::PENDING,
+        status::RUNNING,
+        status::PAUSING,
+        status::PAUSED,
+    ]
+    .contains(&current.as_str())
+    {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             format!("Cannot cancel task in status {current}"),
@@ -227,6 +363,8 @@ pub async fn cancel_task(
         .bind(&task_id)
         .execute(&mut *c)
         .await?;
+    processor_runs::discard(&mut c, &task_id).await?;
+    c.commit().await?;
     Ok(Json(json!({})))
 }
 
@@ -265,17 +403,32 @@ fn task_read(row: TaskRow) -> Value {
     Value::Object(out)
 }
 
-/// `GET /api/tasks/active`: pending and running tasks with progress.
+async fn task_read_with_run(c: &mut sqlx::SqliteConnection, row: TaskRow) -> sqlx::Result<Value> {
+    let run = processor_runs::get(c, &row.id).await?;
+    let mut value = task_read(row);
+    if let Some(run) = run {
+        value["processor_name"] = json!(run.processor_name);
+        value["force"] = json!(run.force);
+    }
+    Ok(value)
+}
+
+/// `GET /api/tasks/active`: pending/running and saved paused/pausing tasks.
 pub async fn list_active_tasks(State(state): State<Arc<AppState>>) -> ApiResult<Json<Vec<Value>>> {
     let mut c = state.pool().acquire().await?;
+    processor_runs::ensure(&mut c).await?;
     let rows: Vec<TaskRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {TASK_COLUMNS} FROM processingtask WHERE processingtask.status IN (?, ?)"
+        "SELECT {TASK_COLUMNS} FROM processingtask WHERE processingtask.status IN (?, ?, 'pausing', 'paused')"
     )))
     .bind(status::PENDING)
     .bind(status::RUNNING)
     .fetch_all(&mut *c)
     .await?;
-    Ok(Json(rows.into_iter().map(task_read).collect()))
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(task_read_with_run(&mut c, row).await?);
+    }
+    Ok(Json(out))
 }
 
 /// `GET /api/tasks/completed`: the latest completed task of each type.
@@ -320,8 +473,9 @@ pub async fn get_task(
     UrlPath(task_id): UrlPath<String>,
 ) -> ApiResult<Json<Value>> {
     let mut c = state.pool().acquire().await?;
+    processor_runs::ensure(&mut c).await?;
     let row = task_repo::get(&mut c, &task_id)
         .await?
         .ok_or_else(task_not_found)?;
-    Ok(Json(task_read(row)))
+    Ok(Json(task_read_with_run(&mut c, row).await?))
 }

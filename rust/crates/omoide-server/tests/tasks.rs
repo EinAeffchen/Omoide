@@ -12,6 +12,154 @@ use omoide_config::VideoConversionMode;
 use omoide_tasks::state::{record_task_failure, set_task_progress_extras};
 use serde_json::{Value, json};
 
+#[tokio::test(flavor = "multi_thread")]
+async fn saved_processor_pause_resume_cancel_and_concurrent_requests() {
+    let f = fixture().await;
+    let (a, b) = tokio::join!(
+        launch(&f, "/api/tasks/run_processor/blur?force=true"),
+        launch(&f, "/api/tasks/run_processor/blur?force=true"),
+    );
+    assert_eq!(a.0, StatusCode::OK);
+    assert_eq!(b.0, StatusCode::OK);
+    assert_eq!(
+        a.1["id"], b.1["id"],
+        "pending requests must share one worker"
+    );
+    let id = a.1["id"].as_str().unwrap();
+    let (_, _, task) = f.get(&format!("/api/tasks/{id}")).await;
+    assert_eq!(task["processor_name"], "blur");
+    assert_eq!(task["force"], true);
+    assert_eq!(
+        launch(&f, "/api/tasks/run_processor/faces?force=true")
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        launch(&f, "/api/tasks/run_processor/blur?force=false")
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        launch(&f, "/api/tasks/run_processor/no_such_processor")
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        launch(&f, &format!("/api/tasks/{id}/pause")).await.1["status"],
+        "paused"
+    );
+    assert_eq!(
+        launch(&f, &format!("/api/tasks/{id}/pause")).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        launch(&f, "/api/tasks/run_processor/blur?force=true")
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    f.exec(&format!(
+        "INSERT INTO processor_run_item (task_id, media_id) VALUES ('{id}', 1), ('{id}', 2)"
+    ))
+    .await;
+    f.exec(&format!(
+        "UPDATE processor_run SET initialized = 1 WHERE task_id = '{id}'"
+    ))
+    .await;
+    f.exec(&format!(
+        "UPDATE processingtask SET total = 4, processed = 2 WHERE id = '{id}'"
+    ))
+    .await;
+    let resume_path = format!("/api/tasks/{id}/resume");
+    let (a, b) = tokio::join!(launch(&f, &resume_path), launch(&f, &resume_path));
+    assert!(
+        (a.0 == StatusCode::OK && b.0 == StatusCode::BAD_REQUEST)
+            || (b.0 == StatusCode::OK && a.0 == StatusCode::BAD_REQUEST)
+    );
+    let (_, _, task) = f.get(&format!("/api/tasks/{id}")).await;
+    assert_eq!(
+        (task["total"].as_i64(), task["processed"].as_i64()),
+        (Some(4), Some(2))
+    );
+    f.exec(&format!(
+        "UPDATE processingtask SET status = 'running' WHERE id = '{id}'"
+    ))
+    .await;
+    assert_eq!(
+        launch(&f, &format!("/api/tasks/{id}/pause")).await.1["status"],
+        "pausing"
+    );
+    assert_eq!(
+        launch(&f, &format!("/api/tasks/{id}/resume")).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    // A worker acknowledges PAUSED only after the current file and lock release.
+    f.exec(&format!(
+        "UPDATE processingtask SET status = 'paused' WHERE id = '{id}'"
+    ))
+    .await;
+    let (status, other) = launch(&f, "/api/tasks/run_processor/exif?force=true").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        launch(&f, &format!("/api/tasks/{id}/resume")).await.0,
+        StatusCode::CONFLICT
+    );
+    let (_, _, active) = f.get("/api/tasks/active").await;
+    assert!(
+        active
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == id && t["status"] == "paused")
+    );
+    assert_eq!(
+        launch(&f, &format!("/api/tasks/{id}/cancel")).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        launch(&f, &format!("/api/tasks/{id}/resume")).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let queued: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM processor_run_item WHERE task_id = ?")
+            .bind(id)
+            .fetch_one(&f.state.pool())
+            .await
+            .unwrap();
+    assert_eq!(queued, 0);
+    assert_eq!(
+        launch(
+            &f,
+            &format!("/api/tasks/{}/cancel", other["id"].as_str().unwrap())
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        launch(&f, "/api/tasks/does-not-exist/pause").await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (_, normal) = launch(&f, "/api/tasks/build_events").await;
+    let normal_id = normal["id"].as_str().unwrap();
+    assert_eq!(
+        launch(&f, &format!("/api/tasks/{normal_id}/pause")).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut settings = (*f.state.settings()).clone();
+    settings.general.presentation_mode = true;
+    f.state.set_settings(settings);
+    for action in ["pause", "resume", "cancel"] {
+        assert_eq!(
+            launch(&f, &format!("/api/tasks/{id}/{action}")).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+}
+
 async fn launch(f: &Fixture, path: &str) -> (StatusCode, Value) {
     let (status, _, r) = f.json("POST", path, Value::Null).await;
     (status, r)

@@ -7,6 +7,8 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Added
 
+- Pause and resume library-wide individual processor runs, including forced reprocessing. Progress survives restarts, and completed files are skipped when resuming.
+
 ### Changed
 
 - New calligraphy branding with ivory logos in dark mode, ink logos in light mode, warm paper and charcoal surfaces, terracotta controls and serif page headings.

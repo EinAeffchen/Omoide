@@ -56,15 +56,19 @@ try{
   });
   await check('processor force options, mutual exclusion, cancellation',async()=>{
     await panel().getByRole('button',{name:'Individual Processors',exact:true}).click();
-    await panel().getByRole('button',{name:'EXIF Data',exact:true}).click();await row('Run Processor').waitFor();
+    await panel().getByRole('button',{name:'EXIF Data',exact:true}).click();await row('EXIF Data').waitFor();
     assert(writes.some(r=>r.url.includes('/run_processor/exif?force=false')));
     assert.equal(await panel().getByRole('button',{name:'Face Detection',exact:true}).isDisabled(),true);
     assert.equal(await panel().getByRole('switch',{name:'Force reprocess all files',exact:true}).isDisabled(),true);
-    await row('Run Processor').getByRole('button',{name:'Cancel',exact:true}).click();await row('Run Processor').waitFor({state:'hidden'});
+    await row('EXIF Data').getByRole('button',{name:'Pause',exact:true}).click();
+    await row('EXIF Data').getByRole('button',{name:'Resume',exact:true}).waitFor();
+    assert.equal(await panel().getByRole('button',{name:'Face Detection',exact:true}).isEnabled(),true);
+    await row('EXIF Data').getByRole('button',{name:'Resume',exact:true}).click();
+    await row('EXIF Data').getByRole('button',{name:'Cancel',exact:true}).click();await row('EXIF Data').waitFor({state:'hidden'});
     await panel().getByRole('switch',{name:'Force reprocess all files',exact:true}).check();
-    await panel().getByRole('button',{name:'EXIF Data',exact:true}).click();await row('Run Processor').waitFor();
+    await panel().getByRole('button',{name:'EXIF Data',exact:true}).click();await row('EXIF Data (all files)').waitFor();
     assert(writes.some(r=>r.url.includes('/run_processor/exif?force=true')));
-    await row('Run Processor').getByRole('button',{name:'Cancel',exact:true}).click();await row('Run Processor').waitFor({state:'hidden'});
+    await row('EXIF Data (all files)').getByRole('button',{name:'Cancel',exact:true}).click();await row('EXIF Data (all files)').waitFor({state:'hidden'});
     await row('Find Duplicates').getByRole('button',{name:'Cancel',exact:true}).click();await row('Find Duplicates').waitFor({state:'hidden'});
   });
   await check('merge progress, step labels, filenames, safe failure details and nested focus',async()=>{

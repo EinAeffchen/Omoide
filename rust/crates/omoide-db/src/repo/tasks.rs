@@ -7,6 +7,8 @@ use sqlx::SqliteConnection;
 pub mod status {
     pub const PENDING: &str = "pending";
     pub const RUNNING: &str = "running";
+    pub const PAUSING: &str = "pausing";
+    pub const PAUSED: &str = "paused";
     pub const CANCELLED: &str = "cancelled";
     pub const COMPLETED: &str = "completed";
     pub const FAILED: &str = "failed";
@@ -151,9 +153,15 @@ pub async fn set_status(c: &mut SqliteConnection, id: &str, status: &str) -> sql
 
 /// `_cleanup_tasks_on_startup` / `_cleanup_tasks_on_shutdown`: running tasks
 /// become cancelled with `finished_at` = now in UTC (Python: the local wall
-/// clock; F136), pending ones are deleted.
+/// clock; F136), pending ones are deleted. Saved processor runs become paused
+/// instead, retaining their queue and progress for explicit resume.
 /// Returns `(cancelled, deleted)`.
 pub async fn cleanup_stale(c: &mut SqliteConnection) -> sqlx::Result<(u64, u64)> {
+    super::processor_runs::ensure(&mut *c).await?;
+    // Saved processor runs survive an orderly shutdown or interrupted process.
+    // They resume only on explicit user action, with their original queue.
+    sqlx::query("UPDATE processingtask SET status = 'paused', finished_at = NULL WHERE status IN ('pending', 'running', 'pausing') AND id IN (SELECT task_id FROM processor_run)")
+        .execute(&mut *c).await?;
     let cancelled =
         sqlx::query("UPDATE processingtask SET status = ?, finished_at = ? WHERE status = ?")
             .bind(status::CANCELLED)

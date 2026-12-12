@@ -40,20 +40,33 @@ fn new_task(s: &mut Session, task_type: &'static str) -> Result<String, TaskErro
     Ok(s.run(move |c| Box::pin(async move { tasks::create(c, task_type).await }))?)
 }
 
-/// `_run_task_guarded`'s failure handling: a pending or running task is
-/// marked failed and its progress cleared.
+/// `_run_task_guarded`'s failure handling: ordinary tasks fail; saved processor
+/// runs retain a paused continuation and expose the error in task failures.
 pub fn mark_crashed(s: &mut Session, task_id: &str, error: &TaskError) {
     tracing::error!("Background task {task_id} crashed with an unhandled exception: {error}");
     let id = task_id.to_string();
     let result = s.fresh(move |c| {
         Box::pin(async move {
-            tasks::finish_if(c, &id, &[status::PENDING, status::RUNNING], status::FAILED).await
+            omoide_db::repo::processor_runs::ensure(&mut *c).await?;
+            if omoide_db::repo::processor_runs::get(&mut *c, &id).await?.is_some() {
+                // Retain the queue on load/DB errors or panics, including while
+                // a pause is being acknowledged. Cancelled work stays cancelled.
+                sqlx::query("UPDATE processingtask SET status = 'paused', finished_at = NULL WHERE id = ? AND status IN ('pending', 'running', 'pausing')")
+                    .bind(&id).execute(c).await?;
+                return Ok(true);
+            }
+            tasks::finish_if(c, &id, &[status::PENDING, status::RUNNING], status::FAILED).await?;
+            Ok(false)
         })
     });
+    let saved_run = result.as_ref().is_ok_and(|saved| *saved);
     if let Err(e) = result {
         tracing::error!("Could not mark crashed task {task_id} as failed: {e}");
     }
     clear_task_progress(task_id);
+    if saved_run {
+        crate::state::record_task_failure(task_id, "Processor run", &error.to_string());
+    }
 }
 
 /// `run_cleanup_and_chain(task_id)`: the cleanup (when `auto_clean_on_scan`

@@ -24,6 +24,8 @@ enum Action {
     Job(Job),
     Processor(Processor, bool),
     Cancel(String),
+    Pause(String),
+    Resume(String),
 }
 
 #[component]
@@ -123,6 +125,14 @@ pub fn TaskControls() -> Element {
                     ),
                 ),
                 Action::Cancel(id) => (api.cancel_task(&id).await, "Task cancelled".into()),
+                Action::Pause(id) => (
+                    api.pause_task(&id).await,
+                    "Pause requested. The current file will finish first.".into(),
+                ),
+                Action::Resume(id) => (
+                    api.resume_task(&id).await,
+                    "Processor run resumed from saved progress".into(),
+                ),
             };
             notice.set(Some(match result {
                 Ok(()) => Notice {
@@ -146,7 +156,12 @@ pub fn TaskControls() -> Element {
     let count = snapshot
         .active
         .iter()
-        .filter(|t| matches!(t.status, TaskStatus::Pending | TaskStatus::Running))
+        .filter(|t| {
+            matches!(
+                t.status,
+                TaskStatus::Pending | TaskStatus::Running | TaskStatus::Pausing
+            )
+        })
         .count();
     let disabled = pending() || snapshot.error.is_some() || !snapshot.initialized();
     let entries = failures()
@@ -180,7 +195,7 @@ pub fn TaskControls() -> Element {
                     h3{"Active Tasks"}
                     if snapshot.active.is_empty() && snapshot.initialized(){p{class:"task-muted","No active tasks."}}
                     for task in snapshot.active.clone(){
-                        TaskRow{key:"{task.id}",progress:snapshot.progress(&task),task,busy:pending(),oncancel:move |id|act.call(Action::Cancel(id)),onfailures:view}
+                        TaskRow{key:"{task.id}",progress:snapshot.progress(&task),task,busy:disabled,resume_blocked:snapshot.processor_running(),oncancel:move |id|act.call(Action::Cancel(id)),onpause:move |id|act.call(Action::Pause(id)),onresume:move |id|act.call(Action::Resume(id)),onfailures:view}
                     }
                 }
                 section{aria_label:"Jobs",h3{"Jobs"}
@@ -192,9 +207,10 @@ pub fn TaskControls() -> Element {
                     button{r#type:"button",class:"task-disclosure",aria_expanded:expanded().to_string(),onclick:move |_|expanded.toggle(),"Individual Processors" span{aria_hidden:"true",if expanded(){"−"}else{"+"}}}
                     if expanded(){
                         p{class:"task-muted",if force(){"Will reprocess every file, including ones already run. Assigned faces are kept; only unassigned ones are redone."}else{"Runs on unprocessed items only. Use select mode to rerun on specific files."}}
+                        p{class:"task-muted","Pause and resume individual processor runs here, even after restarting Omoide. Completed files stay done; Cancel discards the remaining run. Resume uses your current processor settings."}
                         Switch{label:"Force reprocess all files",checked:force(),disabled:disabled || snapshot.processor_running(),onchange:move |value|force.set(value)}
                         for processor in Processor::ALL {
-                            button{r#type:"button",class:"task-action",disabled:disabled || snapshot.processor_running(),onclick:move |_|act.call(Action::Processor(processor,force())),"{processor.label()}"}
+                            button{r#type:"button",class:"task-action",disabled:disabled || snapshot.processor_running() || snapshot.active.iter().any(|t| t.status == TaskStatus::Paused && t.processor_name.as_deref() == Some(processor.key())),onclick:move |_|act.call(Action::Processor(processor,force())),"{processor.label()}"}
                         }
                     }
                 }
@@ -226,10 +242,30 @@ fn TaskRow(
     task: ProcessingTaskRead,
     progress: super::model::TaskProgress,
     busy: bool,
+    resume_blocked: bool,
     oncancel: EventHandler<String>,
+    onpause: EventHandler<String>,
+    onresume: EventHandler<String>,
     onfailures: EventHandler<String>,
 ) -> Element {
-    let title = task_label(&task.task_type).to_owned();
+    let title = task
+        .processor_name
+        .as_deref()
+        .map(|name| {
+            let label = Processor::ALL
+                .into_iter()
+                .find(|p| p.key() == name)
+                .map_or(name, |p| p.label());
+            format!(
+                "{label}{}",
+                if task.force == Some(true) {
+                    " (all files)"
+                } else {
+                    ""
+                }
+            )
+        })
+        .unwrap_or_else(|| task_label(&task.task_type).to_owned());
     let running = task.status == TaskStatus::Running;
     let percentage = if progress.indeterminate {
         "…".to_owned()
@@ -247,8 +283,12 @@ fn TaskRow(
         TaskStatus::Cancelled => "cancelled",
         TaskStatus::Completed => "completed",
         TaskStatus::Failed => "failed",
+        TaskStatus::Pausing => "pausing",
+        TaskStatus::Paused => "paused",
     };
     let cancel_id = task.id.clone();
+    let pause_id = task.id.clone();
+    let resume_id = task.id.clone();
     let failures_id = task.id.clone();
     let current = task
         .current_item
@@ -271,7 +311,11 @@ fn TaskRow(
             if !current.is_empty(){" — {current}"}
         }}
         if task.failure_count.unwrap_or(0)>0 {div{class:"task-failure-count",span{"{task.failure_count.unwrap_or(0)} failed"}Button{variant:ButtonVariant::Quiet,onclick:move |_|onfailures.call(failures_id.clone()),"View failures"}}}
-        if matches!(task.status,TaskStatus::Running|TaskStatus::Pending){Button{variant:ButtonVariant::Quiet,disabled:busy,onclick:move |_|oncancel.call(cancel_id.clone()),"Cancel"}}
+        if task.status == TaskStatus::Pausing {p{class:"task-muted",role:"status","Finishing the current file before pausing…"}}
+        if task.status == TaskStatus::Paused {p{class:"task-muted","Progress saved. Resume to continue the remaining files."}}
+        if task.processor_name.is_some() && matches!(task.status,TaskStatus::Running|TaskStatus::Pending){Button{variant:ButtonVariant::Secondary,disabled:busy,onclick:move |_|onpause.call(pause_id.clone()),"Pause"}}
+        if task.processor_name.is_some() && task.status == TaskStatus::Paused {Button{disabled:busy || resume_blocked,onclick:move |_|onresume.call(resume_id.clone()),"Resume"}}
+        if matches!(task.status,TaskStatus::Running|TaskStatus::Pending|TaskStatus::Pausing|TaskStatus::Paused){Button{variant:ButtonVariant::Quiet,disabled:busy,onclick:move |_|oncancel.call(cancel_id.clone()),"Cancel"}}
     }}
 }
 

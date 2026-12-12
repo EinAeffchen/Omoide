@@ -25,7 +25,7 @@ pub const CONTRACT_TASKS_HEADER: &str = "x-omoide-contract-tasks";
 /// A task body: `fn(task_id)` in Python.
 pub type Job = Box<dyn FnOnce(&mut Session, &Context, &str) -> Result<(), TaskError> + Send>;
 
-fn skip_in_contract(state: &AppState, headers: &HeaderMap) -> bool {
+pub(crate) fn skip_in_contract(state: &AppState, headers: &HeaderMap) -> bool {
     state.contract_mode()
         && headers
             .get(CONTRACT_TASKS_HEADER)

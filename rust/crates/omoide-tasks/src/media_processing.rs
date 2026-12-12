@@ -12,7 +12,7 @@ use crate::session::Session;
 use crate::state::{clear_task_progress, set_task_progress};
 use omoide_db::repo::media::{self, MediaRow};
 use omoide_db::repo::tasks::{self, status};
-use omoide_db::repo::{scenes as scene_repo, utc_now};
+use omoide_db::repo::{processor_runs, scenes as scene_repo, utc_now};
 use omoide_media::decode::DecodeError;
 use omoide_media::frames::{PhotoScene, load_photo_scene};
 use omoide_media::thumbnails::save_scene_thumbnail;
@@ -711,6 +711,167 @@ pub fn run_single_processor(
         status::COMPLETED
     };
     finish(s, task_id, st)?;
+    clear_task_progress(task_id);
+    Ok(())
+}
+
+/// A library-wide processor job with a durable queue. Claiming is atomic, so
+/// duplicate/stale dispatches cannot run the same saved task concurrently.
+pub fn run_saved_processor(
+    s: &mut Session,
+    ctx: &Context,
+    registry: &Registry,
+    task_id: &str,
+) -> Result<(), TaskError> {
+    let id = task_id.to_string();
+    let claimed = s.run(move |c| Box::pin(async move {
+        Ok(sqlx::query("UPDATE processingtask SET status = 'running', started_at = COALESCE(started_at, ?), finished_at = NULL WHERE id = ? AND status = 'pending'")
+            .bind(utc_now()).bind(id).execute(c).await?.rows_affected() == 1)
+    }))?;
+    if !claimed {
+        return Ok(());
+    }
+    let stopped = |s: &Session| {
+        let id = task_id.to_string();
+        s.fresh(move |c| Box::pin(async move { tasks::status(c, &id).await }))
+            .map_or(true, |v| v.as_deref() != Some(status::RUNNING))
+    };
+    set_task_progress(task_id, None, Some("preparing"));
+    let lock = heavy_writer("saved_processor", || stopped(s));
+    if lock.is_some() && !stopped(s) {
+        let id = task_id.to_string();
+        let run = s
+            .run(move |c| Box::pin(async move { processor_runs::get(c, &id).await }))?
+            .ok_or_else(|| TaskError::Failed("Saved processor run not found".into()))?;
+        let mut procs = registry.lock();
+        if procs.is_empty() {
+            *procs = crate::registry::load_processors();
+        }
+        let target = procs
+            .iter_mut()
+            .find(|p| p.name() == run.processor_name)
+            .ok_or_else(|| TaskError::Failed("Saved processor is not available".into()))?;
+        // Always unload on pause, cancellation or error, releasing inference resources.
+        let outcome = (|| -> Result<(), TaskError> {
+            target.load_model(ctx, s).map_err(|e| TaskError::Load {
+                name: target.name(),
+                message: e.to_string(),
+            })?;
+            target.set_active(true);
+            if stopped(s) {
+                return Ok(());
+            }
+            let id = task_id.to_string();
+            let pending = if run.force {
+                None
+            } else {
+                target.pending_condition()
+            };
+            s.tx(move |c| {
+                Box::pin(async move { processor_runs::initialize(c, &id, pending).await })
+            })?;
+            'batches: loop {
+                if stopped(s) {
+                    break;
+                }
+                let id = task_id.to_string();
+                let batch =
+                    s.run(move |c| Box::pin(async move { processor_runs::next(c, &id).await }))?;
+                if batch.is_empty() {
+                    break;
+                }
+                for media_id in batch {
+                    if stopped(s) {
+                        break 'batches;
+                    }
+                    let mut item = s.run(move |c| Box::pin(media::get(c, media_id)))?;
+                    if let Some(m) = &mut item {
+                        if !exists(&m.path) {
+                            if m.missing_since.is_none() {
+                                m.missing_since = Some(utc_now());
+                            }
+                        } else if m.missing_since.is_none() && m.processing_error.is_none() {
+                            if run.force
+                                && let Err(error) = target.reset_for_media(ctx, m, s)
+                            {
+                                crate::state::record_task_failure(
+                                    task_id,
+                                    &m.path,
+                                    &error.to_string(),
+                                );
+                            }
+                            s.save_media(m)?;
+                            set_task_progress(task_id, Some(&m.path), Some("extracting_scenes"));
+                            if let Some(scenes) = get_or_extract_scenes(ctx, m, s, None)? {
+                                if !scenes.is_empty() || target.handles_empty_scenes() {
+                                    set_task_progress(
+                                        task_id,
+                                        Some(&m.path),
+                                        Some(&run.processor_name),
+                                    );
+                                    match target.process(ctx, m, s, &scenes) {
+                                        Ok(true) => {}
+                                        Ok(false) => crate::state::record_task_failure(
+                                            task_id,
+                                            &m.path,
+                                            "Processor could not process this file",
+                                        ),
+                                        Err(error) => crate::state::record_task_failure(
+                                            task_id,
+                                            &m.path,
+                                            &error.to_string(),
+                                        ),
+                                    }
+                                } else if exists(&m.path) {
+                                    mark_all_processed(m);
+                                }
+                            } else {
+                                item = None;
+                            }
+                        }
+                    }
+                    let id = task_id.to_string();
+                    // The completion checkpoint and final media flags commit together.
+                    s.tx(move |c| {
+                        Box::pin(async move {
+                            if let Some(m) = item {
+                                media::save_processing_state(&mut *c, &m).await?;
+                            }
+                            processor_runs::complete_item(c, &id, media_id).await
+                        })
+                    })?;
+                    set_task_progress(task_id, None, Some("idle"));
+                }
+            }
+            Ok(())
+        })();
+        target.unload();
+        outcome?;
+    }
+    // Keep PAUSING until all resources and the writer lock have been released.
+    drop(lock);
+    let id = task_id.to_string();
+    s.tx(move |c| {
+        Box::pin(async move {
+            match tasks::status(&mut *c, &id).await?.as_deref() {
+                Some(status::PAUSING) => tasks::set_status(c, &id, status::PAUSED).await?,
+                Some(status::RUNNING) => {
+                    let initialized = processor_runs::get(&mut *c, &id)
+                        .await?
+                        .is_some_and(|r| r.initialized);
+                    if initialized && processor_runs::next(&mut *c, &id).await?.is_empty() {
+                        tasks::finish(c, &id, status::COMPLETED).await?;
+                    } else {
+                        // A transient status read failure stops work conservatively;
+                        // it must never turn an unfinished queue into completion.
+                        tasks::set_status(c, &id, status::PAUSED).await?;
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        })
+    })?;
     clear_task_progress(task_id);
     Ok(())
 }

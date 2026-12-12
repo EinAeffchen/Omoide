@@ -18,6 +18,11 @@ use omoide_tasks::registry::Registry;
 use omoide_tasks::session::Session;
 use sqlx::Row;
 
+use omoide_db::repo::processor_runs;
+use omoide_tasks::media_processing::run_saved_processor;
+use omoide_tasks::processor::{MediaProcessor, ProcessorError, Scenes};
+use std::sync::Mutex;
+
 /// filename, extracted_scenes, laplacian_score, processing_error, missing, EXIF rows
 type MediaState = (String, bool, Option<f64>, Option<String>, bool, i64);
 
@@ -203,4 +208,219 @@ fn cancelled_before_the_first_batch() {
     assert!(lib.media().iter().all(|m| !m.1), "nothing processed");
 
     assert!(Path::new(&lib.ctx.settings.general.thumb_dir()).is_dir());
+}
+
+struct CheckpointProcessor {
+    seen: Arc<Mutex<Vec<i64>>>,
+    pause_at: usize,
+    task_id: String,
+    active: bool,
+}
+
+impl MediaProcessor for CheckpointProcessor {
+    fn name(&self) -> &'static str {
+        "blur"
+    }
+    fn order(&self) -> i32 {
+        5
+    }
+    fn active(&self) -> bool {
+        self.active
+    }
+    fn set_active(&mut self, value: bool) {
+        self.active = value;
+    }
+    fn load_model(&mut self, _: &Context, _: &mut Session) -> Result<(), ProcessorError> {
+        Ok(())
+    }
+    fn pending_condition(&self) -> Option<&'static str> {
+        Some("media.laplacian_score IS NULL")
+    }
+    fn reset_for_media(
+        &mut self,
+        _: &Context,
+        m: &mut omoide_db::repo::media::MediaRow,
+        _: &mut Session,
+    ) -> Result<(), ProcessorError> {
+        m.laplacian_score = None;
+        Ok(())
+    }
+    fn process(
+        &mut self,
+        _: &Context,
+        m: &mut omoide_db::repo::media::MediaRow,
+        s: &mut Session,
+        _: &Scenes,
+    ) -> Result<bool, ProcessorError> {
+        assert!(
+            m.laplacian_score.is_none(),
+            "force must reset each queued item"
+        );
+        let count = {
+            let mut seen = self.seen.lock().unwrap();
+            seen.push(m.id);
+            seen.len()
+        };
+        m.laplacian_score = Some(m.id as f64);
+        if count == self.pause_at {
+            let id = self.task_id.clone();
+            s.run(move |c| {
+                Box::pin(async move { tasks::set_status(c, &id, status::PAUSING).await })
+            })?;
+        }
+        Ok(true)
+    }
+}
+
+fn saved_task(lib: &Lib) -> String {
+    lib.rt.block_on(async {
+        let mut c = lib.pool.acquire().await.unwrap();
+        processor_runs::ensure(&mut c).await.unwrap();
+        let id = tasks::create(&mut c, "run_processor").await.unwrap();
+        processor_runs::create(&mut c, &id, "blur", true)
+            .await
+            .unwrap();
+        id
+    })
+}
+
+fn saved_registry(id: &str, seen: Arc<Mutex<Vec<i64>>>, pause_at: usize) -> Registry {
+    let registry = Registry::new();
+    registry.lock().push(Box::new(CheckpointProcessor {
+        seen,
+        pause_at,
+        task_id: id.into(),
+        active: false,
+    }));
+    registry
+}
+
+fn run_saved(lib: &Lib, registry: &Registry, id: &str) {
+    let mut s = Session::open(lib.rt.handle().clone(), lib.pool.clone()).unwrap();
+    run_saved_processor(&mut s, &lib.ctx, registry, id).unwrap();
+}
+
+#[test]
+fn forced_run_resumes_after_restart_without_repeating_completed_or_adding_new_media() {
+    let lib = library();
+    lib.rt
+        .block_on(sqlx::query("DELETE FROM media").execute(&lib.pool))
+        .unwrap();
+    for id in 1..=205 {
+        let path = lib.dir.path().join(format!("photo-{id}.png"));
+        image::DynamicImage::new_rgb8(8, 8).save(&path).unwrap();
+        lib.rt.block_on(sqlx::query("INSERT INTO media (id, path, filename, size, views, inserted_at, created_at, faces_extracted, embeddings_created, ran_auto_tagging, extracted_scenes, is_favorite, missing_confirmed, laplacian_score) VALUES (?, ?, 'photo.png', 1, 0, '2026-01-01', '2026-01-01', 1, 1, 1, 1, 0, 0, 999)")
+            .bind(id).bind(path.to_string_lossy().into_owned()).execute(&lib.pool)).unwrap();
+    }
+    let id = saved_task(&lib);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let registry = saved_registry(&id, seen.clone(), 101);
+    run_saved(&lib, &registry, &id);
+    let row = lib.row(&id);
+    assert_eq!(
+        (row.status.as_str(), row.processed, row.total),
+        (status::PAUSED, 101, 205)
+    );
+    assert!(row.finished_at.is_none());
+    let original_start = row.started_at;
+    // Simulate shutdown/startup with outstanding pending/running work and a
+    // fresh processor registry. Recovery must retain counts and remaining IDs.
+    lib.set_status(&id, status::RUNNING);
+    lib.rt.block_on(async {
+        let mut c = lib.pool.acquire().await.unwrap();
+        tasks::cleanup_stale(&mut c).await.unwrap();
+        sqlx::query("DELETE FROM media WHERE id IN (1, 150)").execute(&mut *c).await.unwrap();
+        sqlx::query("INSERT INTO media (id, path, filename, size, views, inserted_at, created_at, faces_extracted, embeddings_created, ran_auto_tagging, extracted_scenes, is_favorite, missing_confirmed) VALUES (206, 'new.png', 'new.png', 1, 0, '2026-01-01', '2026-01-01', 0, 0, 0, 0, 0, 0)")
+            .execute(&mut *c).await.unwrap();
+    });
+    std::fs::remove_file(lib.dir.path().join("photo-151.png")).unwrap();
+    assert_eq!(lib.row(&id).status, status::PAUSED);
+    // Stale dispatch while paused is a no-op.
+    run_saved(&lib, &registry, &id);
+    assert_eq!(seen.lock().unwrap().len(), 101);
+    lib.set_status(&id, status::PENDING);
+    let fresh_registry = saved_registry(&id, seen.clone(), usize::MAX);
+    run_saved(&lib, &fresh_registry, &id);
+    let row = lib.row(&id);
+    assert_eq!(
+        (row.status.as_str(), row.processed, row.total),
+        (status::COMPLETED, 205, 205)
+    );
+    assert_eq!(row.started_at, original_start);
+    assert!(row.finished_at.is_some());
+    assert_eq!(
+        *seen.lock().unwrap(),
+        (1..=205)
+            .filter(|v| *v != 150 && *v != 151)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        lib.rt
+            .block_on(
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM processor_run_item")
+                    .fetch_one(&lib.pool)
+            )
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn saved_run_pauses_while_waiting_for_writer_and_can_resume() {
+    let lib = library();
+    let id = saved_task(&lib);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let registry = saved_registry(&id, seen.clone(), usize::MAX);
+    let guard = heavy_writer("pause-test", || false).unwrap();
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| run_saved(&lib, &registry, &id));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while lib.row(&id).status != status::RUNNING {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        lib.set_status(&id, status::PAUSING);
+        worker.join().unwrap();
+    });
+    drop(guard);
+    assert_eq!(lib.row(&id).status, status::PAUSED);
+    assert!(seen.lock().unwrap().is_empty());
+    // Cancelled/paused runs are not restarted by an already queued worker.
+    lib.set_status(&id, status::CANCELLED);
+    run_saved(&lib, &registry, &id);
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn saved_run_errors_preserve_the_queue_and_never_revive_cancelled_work() {
+    let lib = library();
+    let id = saved_task(&lib);
+    let mut s = Session::open(lib.rt.handle().clone(), lib.pool.clone()).unwrap();
+    let task_id = id.clone();
+    s.tx(move |c| Box::pin(async move { processor_runs::initialize(c, &task_id, None).await }))
+        .unwrap();
+    lib.set_status(&id, status::PAUSING);
+    omoide_tasks::pipeline::mark_crashed(
+        &mut s,
+        &id,
+        &omoide_tasks::media_processing::TaskError::Failed("test failure".into()),
+    );
+    assert_eq!(lib.row(&id).status, status::PAUSED);
+    assert_eq!(
+        lib.rt
+            .block_on(
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM processor_run_item")
+                    .fetch_one(&lib.pool)
+            )
+            .unwrap(),
+        4
+    );
+    assert_eq!(omoide_tasks::state::get_failure_count(&id), 1);
+    lib.set_status(&id, status::CANCELLED);
+    omoide_tasks::pipeline::mark_crashed(
+        &mut s,
+        &id,
+        &omoide_tasks::media_processing::TaskError::Failed("test failure".into()),
+    );
+    assert_eq!(lib.row(&id).status, status::CANCELLED);
 }

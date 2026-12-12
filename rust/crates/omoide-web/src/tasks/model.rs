@@ -67,7 +67,11 @@ impl TaskSnapshot {
     }
     pub fn running(&self, kind: &str) -> bool {
         self.active.iter().any(|t| {
-            t.task_type == kind && matches!(t.status, TaskStatus::Running | TaskStatus::Pending)
+            t.task_type == kind
+                && matches!(
+                    t.status,
+                    TaskStatus::Running | TaskStatus::Pending | TaskStatus::Pausing
+                )
         })
     }
     pub fn processor_running(&self) -> bool {
@@ -178,5 +182,25 @@ mod tests {
         assert_eq!(poll_delay(0), 2000);
         assert_eq!(poll_delay(2), 8000);
         assert_eq!(poll_delay(u32::MAX), 30000);
+    }
+
+    #[test]
+    fn paused_runs_retain_progress_without_blocking_other_processors() {
+        let mut snapshot = TaskSnapshot::default();
+        let mut t = task("saved", "run_processor");
+        t.status = TaskStatus::Paused;
+        t.processor_name = Some("auto_tagger".into());
+        t.force = Some(true);
+        snapshot.apply(vec![t.clone()], vec![], 0.0);
+        assert!(!snapshot.processor_running());
+        snapshot.apply(vec![t.clone()], vec![], 10000.0);
+        assert_eq!(snapshot.progress(&t).percent, 20.0);
+        assert!(!snapshot.progress(&t).indeterminate);
+        t.status = TaskStatus::Pausing;
+        snapshot.apply(vec![t], vec![], 12000.0);
+        assert!(
+            snapshot.processor_running(),
+            "a pausing worker must still be allowed to finish"
+        );
     }
 }

@@ -25,6 +25,12 @@ routes = ["GET /api/tasks/*"]
 ignore = ["/**/created_at", "/**/started_at", "/**/finished_at"]
 
 [[rule]]
+reason = "U12: saved processor runs add optional processor/force metadata; legacy task fields remain compared"
+routes = ["GET /api/tasks/*"]
+targets = ["rust"]
+ignore = ["/**/processor_name", "/**/force"]
+
+[[rule]]
 reason = "Albums created during the replay carry this run's creation time"
 routes = ["* /api/albums*", "POST /api/events/{event_id}/convert-to-album"]
 ignore = ["/**/created_at"]

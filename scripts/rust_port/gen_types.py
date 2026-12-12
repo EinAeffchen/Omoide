@@ -89,7 +89,11 @@ UNION_NAMES = {
 }
 
 # Keys present only sometimes (pydantic adds `ctx` for some error types).
-OMIT_WHEN_ABSENT = {("ValidationError", "ctx")}
+OMIT_WHEN_ABSENT = {
+    ("ValidationError", "ctx"),
+    ("ProcessingTaskRead", "processor_name"),
+    ("ProcessingTaskRead", "force"),
+}
 
 RUST_KEYWORDS = {"type", "match", "ref", "mod", "move", "self", "use", "where", "loop", "box", "final"}
 
@@ -362,6 +366,11 @@ def main() -> int:
     spec = json.loads(OPENAPI.read_text(encoding="utf-8"))
     gen = Gen(spec)
     dispatch = gen.dispatch()  # first: registers the request-body unions
+    # Additive Rust task lifecycle extension. Keep the frozen Python OpenAPI
+    # and its round-trip key sets unchanged; absent metadata stays omitted.
+    gen.schemas["Status"]["enum"].extend(["pausing", "paused"])
+    for name, kind in (("processor_name", "string"), ("force", "boolean")):
+        gen.schemas["ProcessingTaskRead"]["properties"][name] = {"type": kind}
     src = gen.generate()
     OUT.write_text(src, encoding="utf-8", newline="\n")
     DISPATCH.parent.mkdir(parents=True, exist_ok=True)

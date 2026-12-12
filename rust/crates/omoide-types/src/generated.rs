@@ -846,6 +846,10 @@ pub struct ProcessingTaskRead {
     pub merge_processed: Option<i64>,
     #[serde(default)]
     pub merge_pending: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processor_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1006,6 +1010,10 @@ pub enum TaskStatus {
     Completed,
     #[serde(rename = "failed")]
     Failed,
+    #[serde(rename = "pausing")]
+    Pausing,
+    #[serde(rename = "paused")]
+    Paused,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -184,4 +184,16 @@ impl ApiClient {
             .await
             .map(|_| ())
     }
+    pub async fn pause_task(&self, id: &str) -> Result<(), ApiError> {
+        self.request(Method::Post, &format!("/api/tasks/{}/pause", segment(id)))
+            .send::<serde_json::Value>()
+            .await
+            .map(|_| ())
+    }
+    pub async fn resume_task(&self, id: &str) -> Result<(), ApiError> {
+        self.request(Method::Post, &format!("/api/tasks/{}/resume", segment(id)))
+            .send::<serde_json::Value>()
+            .await
+            .map(|_| ())
+    }
 }

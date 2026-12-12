@@ -14,6 +14,7 @@ pub mod exif;
 pub mod faces;
 pub mod media;
 pub mod persons;
+pub mod processor_runs;
 pub mod scan;
 pub mod scenes;
 pub mod tagging;

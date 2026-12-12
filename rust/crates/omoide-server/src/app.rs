@@ -274,6 +274,8 @@ fn guarded_api(state: &Arc<AppState>) -> Router<Arc<AppState>> {
             r(post(tasks::start_backfill_face_quality)),
         )
         .route("/api/tasks/{task_id}/cancel", r(post(tasks::cancel_task)))
+        .route("/api/tasks/{task_id}/pause", r(post(tasks::pause_task)))
+        .route("/api/tasks/{task_id}/resume", r(post(tasks::resume_task)))
         .route("/api/tasks/active", r(get(tasks::list_active_tasks)))
         .route("/api/tasks/completed", r(get(tasks::list_completed_tasks)))
         .route(
