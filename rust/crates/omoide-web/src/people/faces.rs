@@ -270,61 +270,61 @@ pub fn FaceManager(
     };
     let chosen = choice();
     let editable = !config.presentation_mode;
-    rsx! {section{class:if editable{"face-review"}else{"face-review read-only"},aria_label:if suggested{"Suggested faces"}else{"Faces"},
+    rsx! {section{class:if editable{"face-review"}else{"face-review read-only"},aria_label:if suggested{crate::i18n::t("Suggested faces")}else{crate::i18n::t("Faces")},
         div{class:"library-toolbar",
-            if !suggested{Select{id:"face-sort",label:"Sort faces",value:sort(),options:vec![Choice::new("id_desc","Newest added"),Choice::new("date_desc","Newest photo"),Choice::new("date_asc","Oldest photo")],onchange:move |v:String|{save_preference("personFacesSortBy",&v);sort.set(v);selected.set(vec![]);}}}
-            else{label{class:"face-limit","Suggestion limit" input{r#type:"range",min:"10",max:"300",step:"10",value:limit(),onchange:move |e|{if let Ok(v)=e.value().parse::<i64>(){let v=v.clamp(10,300);limit.set(v);save_preference("personSuggestedFacesLimit",&v.to_string());}}}}}
-            crate::ui::Switch{label:"Group video faces",checked:group(),onchange:move |v:bool|group.set(v)}
+            if !suggested{Select{id:"face-sort",label:crate::i18n::t("Sort faces"),value:sort(),options:vec![Choice::new("id_desc",crate::i18n::t("Newest added")),Choice::new("date_desc",crate::i18n::t("Newest photo")),Choice::new("date_asc",crate::i18n::t("Oldest photo"))],onchange:move |v:String|{save_preference("personFacesSortBy",&v);sort.set(v);selected.set(vec![]);}}}
+            else{label{class:"face-limit",{crate::i18n::t("Suggestion limit")} input{r#type:"range",min:"10",max:"300",step:"10",value:limit(),onchange:move |e|{if let Ok(v)=e.value().parse::<i64>(){let v=v.clamp(10,300);limit.set(v);save_preference("personSuggestedFacesLimit",&v.to_string());}}}}}
+            crate::ui::Switch{label:crate::i18n::t("Group video faces"),checked:group(),onchange:move |v:bool|group.set(v)}
             crate::library::DensityToggle{}
-            if suggested{Button{variant:ButtonVariant::Quiet,onclick:move |_|refresh+=1,"Refresh suggestions"}}
+            if suggested{Button{variant:ButtonVariant::Quiet,onclick:move |_|refresh+=1,{crate::i18n::t("Refresh suggestions")}}}
         }
         if let Some(e)=error(){p{role:"alert","{e}"}}
         div{class:"face-review-body",
             div{class:"face-review-grid",
-                if suggested && suggestions.pending(){p{role:"status","Loading suggestions…"}}
+                if suggested && suggestions.pending(){p{role:"status",{crate::i18n::t("Loading suggestions…")}}}
                 if suggested && let Some(Err(e))=suggestions(){p{role:"alert","{e}"}}
-                if visible.is_empty() && !state.loading && !suggestions.pending(){div{class:"empty-state",h2{"No faces to review"}p{if person_id.is_some(){"This person has no faces in this view."}else{"Every detected face is assigned to a person."}}}}
+                if visible.is_empty() && !state.loading && !suggestions.pending(){div{class:"empty-state",h2{{crate::i18n::t("No faces to review")}}p{if person_id.is_some(){{crate::i18n::t("This person has no faces in this view.")}}else{{crate::i18n::t("Every detected face is assigned to a person.")}}}}}
                 for (media,items) in groups{section{key:"{media}",class:"face-group",
                     if group() && items.iter().any(|f|f.timestamp.is_some()){FaceSource{media}}
                     div{class:"face-grid",for face in items{FaceTile{key:"{face.id}",face:face.clone(),selected:selected.read().contains(&face.id),ontoggle:move |id|toggle(&mut selected,id),onprofile:person_id.map(|_|EventHandler::new(move |id|mutate_profile.call(id)))}}}
                 }}
                 if !suggested{InfiniteList{item_count:state.items.len(),has_more:pager.has_more(),loading:state.loading,error:state.error,cursor_key:pager.cursor_key(),onloadmore:move |_|pager.more(),div{}}}
             }
-            if editable{aside{class:if count>0{"assign-panel has-selection"}else{"assign-panel"},aria_label:"Assign selected faces",
+            if editable{aside{class:if count>0{"assign-panel has-selection"}else{"assign-panel"},aria_label:crate::i18n::t("Assign selected faces"),
                 div{class:"assign-panel-head",
-                    strong{if count==0{"No faces selected"}else if count==1{"1 face selected"}else{"{count} faces selected"}}
-                    if count>0{Button{variant:ButtonVariant::Quiet,onclick:move |_|selected.set(vec![]),"Clear"}}
-                    else if !all_ids.is_empty(){Button{variant:ButtonVariant::Quiet,onclick:move |_|selected.set(all_ids.clone()),"Select all"}}
+                    strong{if count==0{{crate::i18n::t("No faces selected")}}else if count==1{{crate::i18n::t("1 face selected")}}else{{crate::i18n::tr("{0} faces selected", &[("0", format!("{:}", count))])}}}
+                    if count>0{Button{variant:ButtonVariant::Quiet,onclick:move |_|selected.set(vec![]),{crate::i18n::t("Clear")}}}
+                    else if !all_ids.is_empty(){Button{variant:ButtonVariant::Quiet,onclick:move |_|selected.set(all_ids.clone()),{crate::i18n::t("Select all")}}}
                 }
-                if count==0{p{class:"assign-hint","Select faces in the grid, then choose who they show."}}
+                if count==0{p{class:"assign-hint",{crate::i18n::t("Select faces in the grid, then choose who they show.")}}}
                 if let Some(last)=undo(){div{class:"undo-bar",role:"status",
                     span{"{last.label}"}
-                    Button{variant:ButtonVariant::Secondary,disabled:busy(),onclick:undo_last,crate::ui::Icon{kind:crate::ui::IconKind::Undo}"Undo"}
+                    Button{variant:ButtonVariant::Secondary,disabled:busy(),onclick:undo_last,crate::ui::Icon{kind:crate::ui::IconKind::Undo}{crate::i18n::t("Undo")}}
                 }}
-                if suggested && person_id.is_some(){Button{disabled:count==0 || busy(),onclick:move |_|{let ids=selected();let n=ids.len();moved.call((ids,person_id,format!("Assigned {n} faces to this person.")));},"Assign to this person"}}
+                if suggested && person_id.is_some(){Button{disabled:count==0 || busy(),onclick:move |_|{let ids=selected();let n=ids.len();moved.call((ids,person_id,crate::i18n::tr("Assigned {0} faces to this person.", &[("0", format!("{:}", n))])));},{crate::i18n::t("Assign to this person")}}}
                 else{
                     PersonChooser{choice,exclude:person_id}
                     div{class:"assign-actions",
                     Button{disabled:count==0 || chosen.is_none() || busy(),loading:busy(),onclick:move |_|{
                         let Some(target)=choice() else {return};let ids=selected();let n=ids.len();remember_person(&target);
-                        moved.call((ids,Some(target.id),format!("Assigned {n} {} to {}.",if n==1{"face"}else{"faces"},target.name)));
-                    },if let Some(target)=chosen.as_ref(){"Assign to {target.name}"}else{"Choose a person"}}
-                    Button{variant:ButtonVariant::Secondary,disabled:count==0,onclick:move |_|{frozen.set(selected());name.set(String::new());action.set("create_person".into());},"New person…"}
+                        moved.call((ids,Some(target.id),crate::i18n::tr("Assigned {0} {1} to {2}.", &[("0", format!("{:}", n)), ("1", crate::i18n::text(if n==1{"face"}else{"faces"}).to_string()), ("2", target.name.to_string())])));
+                    },if let Some(target)=chosen.as_ref(){{crate::i18n::tr("Assign to {0}", &[("0", target.name.to_string())])}}else{{crate::i18n::t("Choose a person")}}}
+                    Button{variant:ButtonVariant::Secondary,disabled:count==0,onclick:move |_|{frozen.set(selected());name.set(String::new());action.set("create_person".into());},{crate::i18n::t("New person…")}}
                     }
                 }
                 div{class:"assign-panel-more",
-                    if person_id.is_some() && !suggested{Button{variant:ButtonVariant::Secondary,disabled:count!=1 || profile_busy(),onclick:move |_|{if let Some(id)=selected.read().first(){mutate_profile.call(*id);}},"Set as profile"}}
-                    if person_id.is_some() && !suggested{Button{variant:ButtonVariant::Secondary,disabled:count==0 || busy(),onclick:move |_|{let ids=selected();let n=ids.len();moved.call((ids,None,format!("Removed {n} {} from this person.",if n==1{"face"}else{"faces"})));},"Not this person"}}
-                    Button{variant:ButtonVariant::Danger,disabled:count==0,onclick:move |_|{frozen.set(selected());action.set("delete".into());},"Delete faces…"}
+                    if person_id.is_some() && !suggested{Button{variant:ButtonVariant::Secondary,disabled:count!=1 || profile_busy(),onclick:move |_|{if let Some(id)=selected.read().first(){mutate_profile.call(*id);}},{crate::i18n::t("Set as profile")}}}
+                    if person_id.is_some() && !suggested{Button{variant:ButtonVariant::Secondary,disabled:count==0 || busy(),onclick:move |_|{let ids=selected();let n=ids.len();moved.call((ids,None,crate::i18n::tr("Removed {0} {1} from this person.", &[("0", format!("{:}", n)), ("1", crate::i18n::text(if n==1{"face"}else{"faces"}).to_string())])));},{crate::i18n::t("Not this person")}}}
+                    Button{variant:ButtonVariant::Danger,disabled:count==0,onclick:move |_|{frozen.set(selected());action.set("delete".into());},{crate::i18n::t("Delete faces…")}}
                 }
             }}
         }
-        ActionDialog{open:!action().is_empty(),title:match action().as_str(){"create_person"=>"Create New Person",_=>"Delete Faces"},path,method,body,valid:action()!="create_person" || !name().trim().is_empty(),destructive:action()=="delete",onclose:move |_|action.set(String::new()),ondone:move |value:serde_json::Value|{
+        ActionDialog{open:!action().is_empty(),title:match action().as_str(){"create_person"=>crate::i18n::text("Create New Person"),_=>crate::i18n::text("Delete Faces")},path,method,body,valid:action()!="create_person" || !name().trim().is_empty(),destructive:action()=="delete",onclose:move |_|action.set(String::new()),ondone:move |value:serde_json::Value|{
                 let ids=frozen();hidden.write().extend(ids.iter().copied());selected.write().retain(|id|!ids.contains(id));undo.set(None);onchanged.call(());
                 if person_id.is_none() && action()=="create_person" && let Some(id)=value["id"].as_i64(){nav.push(Route::PersonDetail{id:id.to_string()});}},
-            p{"{frozen.read().len()} faces selected."}
-            if action()=="create_person"{TextField{id:"new-person-name",label:"Person name",value:name(),oninput:move |v|name.set(v)}}
-            if action()=="delete"{p{"Delete the selected faces? This cannot be undone."}}
+            p{{crate::i18n::tr("{0} faces selected.", &[("0", format!("{:}", frozen.read().len()))])}}
+            if action()=="create_person"{TextField{id:"new-person-name",label:crate::i18n::t("Person name"),value:name(),oninput:move |v|name.set(v)}}
+            if action()=="delete"{p{{crate::i18n::t("Delete the selected faces? This cannot be undone.")}}}
         }
     }}
 }
@@ -345,7 +345,7 @@ impl From<omoide_types::PersonRead> for PersonOption {
             name: p
                 .name
                 .filter(|n| !n.trim().is_empty())
-                .unwrap_or_else(|| format!("Unnamed #{}", p.id)),
+                .unwrap_or_else(|| crate::i18n::tr("Unnamed #{0}", &[("0", format!("{:}", p.id))])),
             thumb: p.profile_face.map(|f| f.thumbnail_path),
             count: p.appearance_count,
         }
@@ -405,7 +405,7 @@ pub fn PersonChooser(
     let mut sections: Vec<(&str, Vec<PersonOption>)> = vec![];
     if searching {
         sections.push((
-            "Matches",
+            crate::i18n::text("Matches"),
             found()
                 .and_then(Result::ok)
                 .unwrap_or_default()
@@ -427,14 +427,14 @@ pub fn PersonChooser(
             .filter(|p| Some(p.id) != exclude && !recent.iter().any(|r| r.id == p.id))
             .collect::<Vec<_>>();
         if !recent.is_empty() {
-            sections.push(("Recent", recent));
+            sections.push((crate::i18n::text("Recent"), recent));
         }
-        sections.push(("Most media", frequent));
+        sections.push((crate::i18n::text("Most media"), frequent));
     }
     let selected = choice().map(|c| c.id);
     rsx! {div{class:"person-chooser",
-        TextField{id:"assign-person-search",label:"Who is this?",value:query(),oninput:move |v|query.set(v),hint:"Type a name, or pick a portrait"}
-        if searching && found.pending(){p{role:"status","Searching people…"}}
+        TextField{id:"assign-person-search",label:crate::i18n::t("Who is this?"),value:query(),oninput:move |v|query.set(v),hint:crate::i18n::t("Type a name, or pick a portrait")}
+        if searching && found.pending(){p{role:"status",{crate::i18n::t("Searching people…")}}}
         if let Some(Err(e))=found(){p{role:"alert","{e}"}}
         for (title,people) in sections{
             if !people.is_empty(){h3{class:"person-chooser-title","{title}"}
@@ -448,7 +448,7 @@ pub fn PersonChooser(
                     }}
                 }
             }
-            else if searching && !found.pending(){p{class:"assign-hint","No people match “{query}”."}}
+            else if searching && !found.pending(){p{class:"assign-hint",{crate::i18n::tr("No people match “{0}”.", &[("0", format!("{:}", query))])}}}
         }
     }}
 }
@@ -488,7 +488,7 @@ fn FaceSource(media: i64) -> Element {
         let abort = RequestAbort::new();
         api.media(media, abort.signal()).await
     });
-    rsx! {h3{Link{to:Route::MediaDetail{id:media.to_string(),params:RouteQuery::default()},if let Some(Ok(detail))=detail(){"{detail.media.filename}"}else{"Source video"}}}}
+    rsx! {h3{Link{to:Route::MediaDetail{id:media.to_string(),params:RouteQuery::default()},if let Some(Ok(detail))=detail(){"{detail.media.filename}"}else{{crate::i18n::t("Source video")}}}}}
 }
 #[component]
 pub fn FaceTile(
@@ -523,20 +523,20 @@ pub fn FaceTile(
             nav.push(target.clone());
         }
     });
-    let img = rsx! {FaceImage{src:thumbnail_url(&face.thumbnail_path),alt:format!("Face {id}")}};
+    let img = rsx! {FaceImage{src:thumbnail_url(&face.thumbnail_path),alt:crate::i18n::tr("Face {0}", &[("0", format!("{:}", id))])}};
     // In review the whole tile selects; a corner link opens the source (U6).
     rsx! {article{class:if selected{"face-tile selected"}else{"face-tile"},"data-face-id":"{id}",
-        if config.presentation_mode{a{href,aria_label:format!("Open face {id} source media"),onclick:move |e|open.call(e),{img}}}
+        if config.presentation_mode{a{href,aria_label:crate::i18n::tr("Open face {0} source media", &[("0", format!("{:}", id))]),onclick:move |e|open.call(e),{img}}}
         else{
-            button{r#type:"button",class:"face-pick",role:"checkbox",aria_checked:selected.to_string(),aria_label:format!("Select face {id}"),onclick:move |_|ontoggle.call(id),{img}
+            button{r#type:"button",class:"face-pick",role:"checkbox",aria_checked:selected.to_string(),aria_label:crate::i18n::tr("Select face {0}", &[("0", format!("{:}", id))]),onclick:move |_|ontoggle.call(id),{img}
                 span{class:"face-check",aria_hidden:"true",if selected{crate::ui::Icon{kind:crate::ui::IconKind::Check}}}
             }
-            a{class:"face-open",href,aria_label:format!("Open face {id} source media"),title:"Open source photo",onclick:move |e|open.call(e),crate::ui::Icon{kind:crate::ui::IconKind::Image}}
-            if let Some(handler)=onprofile{button{r#type:"button",class:"face-profile",aria_label:format!("Set face {id} as profile"),title:"Set as profile picture",onclick:move |_|handler.call(id),"★"}}
+            a{class:"face-open",href,aria_label:crate::i18n::tr("Open face {0} source media", &[("0", format!("{:}", id))]),title:crate::i18n::t("Open source photo"),onclick:move |e|open.call(e),crate::ui::Icon{kind:crate::ui::IconKind::Image}}
+            if let Some(handler)=onprofile{button{r#type:"button",class:"face-profile",aria_label:crate::i18n::tr("Set face {0} as profile", &[("0", format!("{:}", id))]),title:crate::i18n::t("Set as profile picture"),onclick:move |_|handler.call(id),"★"}}
         }
         if let Some(t)=face.timestamp{span{class:"face-time","{crate::search::scene_time(t)}"}}
-        if let Some(score)=face.similarity{div{class:"face-similarity",title:format!("{score:.1}% similar"),
-            span{class:"similar-meter",role:"meter",aria_label:"Face similarity",aria_valuemin:"0",aria_valuemax:"100",aria_valuenow:score.clamp(0.0,100.0).to_string(),aria_valuetext:format!("{score:.1}% similar"),span{style:format!("width:{}%",score.clamp(0.0,100.0))}}
+        if let Some(score)=face.similarity{div{class:"face-similarity",title:crate::i18n::tr("{0}% similar", &[("0", format!("{:.1}", score))]),
+            span{class:"similar-meter",role:"meter",aria_label:crate::i18n::t("Face similarity"),aria_valuemin:"0",aria_valuemax:"100",aria_valuenow:score.clamp(0.0,100.0).to_string(),aria_valuetext:crate::i18n::tr("{0}% similar", &[("0", format!("{:.1}", score))]),span{style:format!("width:{}%",score.clamp(0.0,100.0))}}
         }}
     }}
 }

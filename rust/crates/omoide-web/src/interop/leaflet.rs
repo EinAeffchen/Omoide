@@ -87,7 +87,7 @@ pub fn LeafletMap(
         })
         .collect();
     let payload = serde_json::to_string(&Data { locations, options }).unwrap_or_default();
-    rsx! { Canvas { kind: Kind::Map, payload, label: "Media locations", onevent } }
+    rsx! { Canvas { kind: Kind::Map, payload, label: crate::i18n::t("Media locations"), onevent } }
 }
 
 #[cfg(test)]

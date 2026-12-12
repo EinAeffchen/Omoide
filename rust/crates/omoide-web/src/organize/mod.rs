@@ -27,5 +27,5 @@ fn ReadStatus(
     #[props(default)] error: Option<String>,
     onretry: EventHandler<()>,
 ) -> Element {
-    rsx! {if loading{p{role:"status","Loading…"}}if let Some(error)=error{div{role:"alert",p{"{error}"}Button{variant:ButtonVariant::Secondary,onclick:move |_|onretry.call(()),"Retry"}}}}
+    rsx! {if loading{p{role:"status",{crate::i18n::t("Loading…")}}}if let Some(error)=error{div{role:"alert",p{"{error}"}Button{variant:ButtonVariant::Secondary,onclick:move |_|onretry.call(()),{crate::i18n::t("Retry")}}}}}
 }

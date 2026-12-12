@@ -12,6 +12,25 @@ P5-12 optimizes the release/large grids; P5-13 completes every-page and actual
 CLIP smoke tests. Build and native integration work now follows in
 [`PLAN.md`](../../../docs/rust-port/PLAN.md).
 
+The interface supports English, German, Japanese and Spanish. Choose a language
+in the header; it changes immediately and is remembered in this browser or
+desktop webview. On first use, the first supported browser language is selected,
+with English as the fallback. This preference also works in read-only mode and
+does not change the library's server configuration.
+
+Translations are bundled offline in `locales/de.json`, `ja.json` and `es.json`.
+English source strings are catalog keys. Use `i18n::t`/`text` for interface text
+and `i18n::tr` for templates with numbered placeholders, such as
+`tr("People ({0})", &[("0", count.to_string())])`. Translate metadata when
+rendering, and keep API keys, stored values and user content unchanged. Diagnostic
+messages supplied by the server may remain in the server's language.
+
+Run `python scripts/check_translations.py` from the repository root to check
+catalog keys, placeholders and settings descriptions. After building the web
+bundle, run `npm run test:i18n` in `tests/browser` for the localization interaction
+checks. These use a disposable local server with read-only fixtures, without
+opening a library profile. Set `OMOIDE_WEB_PUBLIC` to test another built bundle.
+
 Use the pinned Rust toolchain and Dioxus CLI 0.7.11:
 
 ```sh
@@ -460,3 +479,23 @@ Individual processor runs now have persistent Pause/Resume controls in Activity,
 including forced library-wide reruns. See [PROCESSOR_RUNS.md](../../../docs/rust-port/PROCESSOR_RUNS.md)
 for lifecycle, API details and the self-contained `npm run test:resume` Chrome
 check with a real blur worker and server restart.
+
+Person timelines request 100 entries per page and pass the server's cursor
+through unchanged. New cursors identify the last date/type/ID, so the next page
+can continue within the same day. Yearly event occurrences participate in the
+same ordering and page limit, within the earliest/latest dated media or one-time
+event; February 29 is omitted in non-leap years. Date-only cursors remain valid
+as bookmarks strictly before that day. `npm run test:timeline` starts its own
+fresh synthetic profile/server and checks 130 same-day photos plus four events
+through the actual API and day gallery. It requires the debug server and web
+builds, installed Chrome, and Python (standard library only); output is retained
+under `out/web-smoke/timeline-*` and the test stops its server on exit.
+
+Relationship graphs start with direct connections and hide edge counts until
+requested in Display options. Expand connection depth, filter by shared photos,
+or highlight a person to follow their immediate connections. Highlighting centers
+that person at a readable zoom; display toggles preserve dragged positions and
+the viewport. Dense graphs reveal names on highlight, with all names available
+under People in this view. `npm run test:relationships` checks an isolated dense
+synthetic people profile on port 8147 (override `OMOIDE_WEB_TEST_URL`); screenshots
+and its report go to `out/web-smoke/u9/browser`.

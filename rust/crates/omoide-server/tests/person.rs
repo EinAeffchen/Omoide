@@ -338,13 +338,13 @@ async fn timeline_with_yearly_events() {
             .ends_with('Z')
     );
     assert_eq!(r["next_cursor"], Value::Null);
-    // the cursor is the last day of the page
+    // New cursors retain the exact row within a day.
     let (_, _, r) = f.get("/api/person/5/timeline?limit=1").await;
-    assert_eq!(r["next_cursor"], "2026-01-03");
+    assert_eq!(r["next_cursor"], "v1|2026-01-03|media|2");
     let (_, _, r) = f
         .get("/api/person/5/timeline?limit=1&cursor=20260103")
         .await;
-    assert_eq!(r["items"][0]["event"]["id"], trip);
+    assert_eq!(r["items"][0]["event"]["title"], "Birthday");
     let (status, _, r) = f.get("/api/person/5/timeline?cursor=yesterday").await;
     assert_eq!(
         (status, r["detail"].clone()),
@@ -372,6 +372,146 @@ async fn timeline_with_yearly_events() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _, _) = f.delete("/api/person/6/events/999").await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+async fn timeline_pages(f: &common::Fixture, limit: usize) -> Vec<Value> {
+    let mut items = Vec::new();
+    let mut cursor = None::<String>;
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..1000 {
+        let mut query = form_urlencoded::Serializer::new(String::new());
+        query.append_pair("limit", &limit.to_string());
+        if let Some(cursor) = &cursor {
+            query.append_pair("cursor", cursor);
+        }
+        let (status, _, page) = f
+            .get(&format!("/api/person/5/timeline?{}", query.finish()))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let entries = page["items"].as_array().unwrap();
+        assert!(entries.len() <= limit);
+        items.extend(entries.iter().cloned());
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+        if let Some(cursor) = &cursor {
+            assert!(!entries.is_empty());
+            assert!(seen.insert(cursor.clone()), "repeated timeline cursor");
+        } else {
+            return items;
+        }
+    }
+    panic!("timeline did not terminate");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn timeline_same_day_media_and_events_page_without_loss_or_duplicates() {
+    let f = fixture().await;
+    // More than two UI pages of media; repeated face + manual links must still
+    // produce one appearance. Event IDs deliberately overlap media IDs.
+    f.exec("UPDATE media SET created_at = '2026-01-03 10:00:00.000000' WHERE id = 2")
+        .await;
+    for id in 100..=304 {
+        f.exec(&format!(
+            "INSERT INTO media (id, path, filename, size, inserted_at, created_at, views, \
+             is_favorite, faces_extracted, embeddings_created, ran_auto_tagging, extracted_scenes, missing_confirmed) \
+             VALUES ({id}, 'synthetic/{id}.jpg', '{id}.jpg', 10, '2026-01-01 00:00:00.000000', \
+             '2026-01-03 12:00:00.000000', 0, 0, 1, 1, 1, 1, 0)"
+        )).await;
+        f.exec(&format!("INSERT INTO personmedialink(person_id, media_id, created_at) VALUES (5, {id}, '2026-01-01 00:00:00.000000')")).await;
+    }
+    f.exec("INSERT INTO personmedialink(person_id, media_id, created_at) VALUES (5, 2, '2026-01-01 00:00:00.000000')").await;
+    f.exec(
+        "INSERT INTO timelineevent(id,person_id,title,event_date,recurrence) VALUES \
+        (2,5,'One-time A','2026-01-03',NULL), (3,5,'One-time B','2026-01-03',NULL), \
+        (4,5,'Yearly A','2020-01-03','yearly'), (5,5,'Yearly B','2020-01-03','yearly'), \
+        (6,5,'Older','2026-01-01',NULL)",
+    )
+    .await;
+    let all = timeline_pages(&f, 1000).await;
+    assert_eq!(all.len(), 211); // 206 media + 5 events
+    assert_eq!(all[0]["items"]["id"], 304);
+    assert_eq!(all[205]["items"]["id"], 2);
+    assert_eq!(all[206]["event"]["id"], 5);
+    assert_eq!(all.last().unwrap()["event"]["title"], "Older");
+    for limit in [1, 2, 5, 100] {
+        assert_eq!(timeline_pages(&f, limit).await, all, "page size {limit}");
+    }
+    for cursor in ["2026-01-03", "20260103", "2026-W01-6"] {
+        let (_, _, page) = f
+            .get(&format!("/api/person/5/timeline?cursor={cursor}"))
+            .await;
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        assert_eq!(page["items"][0]["event"]["title"], "Older");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn timeline_yearly_occurrences_fill_gaps_and_skip_invalid_leap_days() {
+    let f = fixture().await;
+    f.exec("UPDATE media SET created_at = '2028-03-01 00:00:00.000000' WHERE id = 2")
+        .await;
+    f.exec(
+        "INSERT INTO timelineevent(id,person_id,title,event_date,recurrence) VALUES \
+        (1,5,'Range start','2023-01-01',NULL), (2,5,'Birthday','2000-01-02','yearly'), \
+        (3,5,'Leap','2000-02-29','yearly')",
+    )
+    .await;
+    let all = timeline_pages(&f, 1000).await;
+    assert_eq!(all.len(), 10); // 2 anchors + 6 birthdays + 2 leap days
+    let leap_dates: Vec<_> = all
+        .iter()
+        .filter(|v| v["event"]["title"] == "Leap")
+        .map(|v| v["date"].clone())
+        .collect();
+    assert_eq!(leap_dates, [json!("2028-02-29"), json!("2024-02-29")]);
+    for item in &all {
+        if item["type"] == "event" {
+            assert_eq!(item["date"], item["event"]["event_date"]);
+        }
+    }
+    assert_eq!(timeline_pages(&f, 1).await, all);
+    assert_eq!(timeline_pages(&f, 3).await, all);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn timeline_keyset_survives_deleting_the_cursor_row_and_rejects_invalid_cursors() {
+    let f = fixture().await;
+    f.exec("INSERT INTO personmedialink(person_id,media_id,created_at) VALUES \
+        (5,1,'2026-01-01 00:00:00.000000'), (5,3,'2026-01-01 00:00:00.000000'), (5,4,'2026-01-01 00:00:00.000000')").await;
+    f.exec("UPDATE media SET created_at = '2026-01-01 10:00:00.000000'")
+        .await;
+    let (_, _, first) = f.get("/api/person/5/timeline?limit=2").await;
+    assert_eq!(first["next_cursor"], "v1|2026-01-01|media|3");
+    f.exec("DELETE FROM personmedialink WHERE media_id=3; DELETE FROM media WHERE id=3")
+        .await;
+    // A row inserted before the cursor must not shift the remaining rows.
+    f.exec("INSERT INTO timelineevent(id,person_id,title,event_date) VALUES (99,5,'Newer','2026-01-02')").await;
+    let (_, _, next) = f
+        .get("/api/person/5/timeline?limit=2&cursor=v1%7C2026-01-01%7Cmedia%7C3")
+        .await;
+    let remaining: Vec<_> = next["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["items"]["id"].clone())
+        .collect();
+    assert_eq!(remaining, [json!(2), json!(1)]);
+    assert_eq!(next["next_cursor"], Value::Null);
+    for cursor in [
+        "v1|2026-02-30|media|2",
+        "v1|20260101|media|2",
+        "v1|2026-01-01|other|2",
+        "v1|2026-01-01|media|x",
+        "v1|2026-01-01|media|2|extra",
+        "v2|2026-01-01|media|2",
+    ] {
+        let query = form_urlencoded::Serializer::new(String::new())
+            .append_pair("cursor", cursor)
+            .finish();
+        let (status, _, _) = f.get(&format!("/api/person/5/timeline?{query}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{cursor}");
+    }
+    let (_, _, empty) = f.get("/api/person/999/timeline?limit=1").await;
+    assert_eq!(empty, json!({"items":[],"next_cursor":null}));
 }
 
 #[tokio::test(flavor = "multi_thread")]

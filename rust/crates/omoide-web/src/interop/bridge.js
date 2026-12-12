@@ -172,14 +172,16 @@ function createGraph(handle) {
   const { Graph, NodeEvent, EdgeEvent } = window.G6;
   const graph = new Graph({ container:handle.surface, width:Math.max(1,handle.host.clientWidth), height:Math.max(1,handle.host.clientHeight),
     animation:false, padding:48, behaviors:["drag-element","drag-canvas","zoom-canvas"],
-    node:{ type:"circle", state:{ highlight:{ opacity:1,lineWidth:4 }, inactive:{ opacity:0.25 } } },
-    edge:{ type:"quadratic", state:{ highlight:{ opacity:1 },inactive:{ opacity:0.08 } } } });
+    zoomRange:[0.05,4],
+    node:{ type:"circle", state:{ highlight:{ opacity:1,lineWidth:4,labelOpacity:1 }, inactive:{ opacity:0.2,labelOpacity:0.12 } } },
+    edge:{ type:"line", state:{ highlight:{ opacity:0.9,labelOpacity:1 },inactive:{ opacity:0.04,labelOpacity:0 } } } });
   handle.graph = graph;
   const clear = () => {
     if (!handle.active) return;
+    if (handle.focusId) return highlight(handle.focusId,true);
     const states = {};
     for (const element of [...graph.getNodeData(),...graph.getEdgeData()]) states[element.id] = [];
-    void graph.setElementState(states,false).catch(error => fail(handle,error));
+    return graph.setElementState(states,false).catch(error => fail(handle,error));
   };
   const highlight = (id, node) => {
     const edges = graph.getEdgeData();
@@ -190,8 +192,10 @@ function createGraph(handle) {
     const states = {};
     for (const n of graph.getNodeData()) states[n.id] = [ids.has(n.id) ? "highlight" : "inactive"];
     for (const e of edges) states[e.id] = [edgeIds.has(e.id) ? "highlight" : "inactive"];
-    void graph.setElementState(states,false).catch(error => fail(handle,error));
+    return graph.setElementState(states,false).catch(error => fail(handle,error));
   };
+  handle.highlight = highlight;
+  handle.clearHighlight = clear;
   graph.on(NodeEvent.CLICK, event => {
     const id = Number(event.target?.id ?? event.data?.id);
     if (Number.isSafeInteger(id)) notify(handle,{ type:"person_click",id });
@@ -204,7 +208,7 @@ function createGraph(handle) {
     handle.chain = handle.chain.then(async () => {
       if (!handle.active) return;
       graph.setSize(Math.max(1,handle.host.clientWidth),Math.max(1,handle.host.clientHeight));
-      if (graph.getNodeData().length) await graph.fitView(undefined,false);
+      // Preserve the user's zoom and pan when surrounding controls resize.
     }).catch(error => fail(handle,error));
   });
   handle.observer.observe(handle.host);
@@ -213,7 +217,13 @@ function createGraph(handle) {
 async function updateGraph(handle, data) {
   if (!handle.active) return;
   const { graph, options } = data;
-  const text = options.dark ? "#E8ECF3" : "#202C3D";
+  const geometryKey = JSON.stringify([graph,options.spacing,options.weighted_layout]);
+  const styleKey = JSON.stringify([geometryKey,options.dark,options.show_edge_labels]);
+  const geometryChanged = geometryKey !== handle.geometryKey;
+  handle.focusId = options.focus_id == null ? null : String(options.focus_id);
+  if (styleKey !== handle.styleKey) {
+  const text = options.dark ? "#f5f0e7" : "#29251f";
+  const paper = options.dark ? "#211e1b" : "#f5f0e7";
   const radius = Math.max(90,Math.min(260,options.spacing)) * Math.max(1,Math.sqrt(graph.nodes.length));
   const others = graph.nodes.filter(n => n.id !== graph.root_id);
   const nodes = graph.nodes.map(node => {
@@ -222,8 +232,9 @@ async function updateGraph(handle, data) {
     const root = node.id === graph.root_id;
     const image = node.profile_thumbnail || undefined;
     return { id:String(node.id), data:{ name:node.name ?? `Person ${node.id}` }, style:{ x:root ? 0 : Math.cos(angle)*radius, y:root ? 0 : Math.sin(angle)*radius,
-      size:root ? 56 : 44, fill:root ? "#465F9D" : "#637B9F", stroke:root ? "#FFFFFF" : "#6C9EFF", lineWidth:root ? 3.6 : 1.8,
-      labelText:node.name ?? `Person ${node.id}`, labelFill:text,labelFontSize:12,labelPlacement:"bottom",labelOffsetY:6,labelWordWrap:true,labelMaxWidth:160,labelMaxLines:1,
+      size:root ? 56 : 44, fill:paper, stroke:root ? "#c06b49" : "#9a8c7c", lineWidth:root ? 3.6 : 1.8,
+      labelText:node.name ?? `Person ${node.id}`, labelFill:text,labelFontSize:14,labelPlacement:"bottom",labelOffsetY:8,labelWordWrap:true,labelMaxWidth:140,labelMaxLines:2,
+      labelBackground:true,labelBackgroundFill:paper,labelBackgroundRadius:4,labelPadding:[3,5],labelOpacity:graph.nodes.length <= 40 || root ? 1 : 0,
       icon:Boolean(image),iconSrc:image,iconWidth:root ? 50 : 38,iconHeight:root ? 50 : 38,iconRadius:root ? 25 : 19,cursor:"pointer" } };
   });
   const weights = graph.edges.map(e => e.weight);
@@ -231,15 +242,57 @@ async function updateGraph(handle, data) {
   const edges = graph.edges.map((edge,index) => {
     const normalized = min === max ? 1 : (edge.weight-min)/(max-min);
     return { id:`edge-${index}`,source:String(edge.source),target:String(edge.target),data:{weight:edge.weight},
-      style:{stroke:"#6C9EFF",lineWidth:0.9+Math.pow(normalized,0.55)*12+Math.log2(edge.weight+1)*1.1,opacity:0.25+normalized*0.7,
-        labelText:options.show_edge_labels ? `${edge.weight} co-appearance${edge.weight===1?"":"s"}` : "",labelFill:text,labelFontSize:11,lineAppendWidth:12 } };
+      style:{stroke:options.dark ? "#b7a18c" : "#86705d",lineWidth:1+Math.sqrt(normalized)*3,opacity:0.15+normalized*0.3,
+        labelText:options.show_edge_labels ? String(edge.weight) : "",labelFill:text,labelFontSize:12,
+        labelBackground:true,labelBackgroundFill:paper,labelPadding:[2,4],lineAppendWidth:12 } };
   });
-  handle.graph.setData(options.weighted_layout ? referenceRelationshipLayout(graph,nodes,edges,options) : {nodes,edges});
+  const edgeStyles = new Map(edges.map(edge => [edge.id,{...edge.style}]));
+  let rendered = {nodes,edges};
+  if (options.weighted_layout && geometryChanged) rendered = referenceRelationshipLayout(graph,nodes,edges,options);
+  if (!geometryChanged) {
+    // Display toggles preserve dragged node positions and the current viewport.
+    const previousNodes = new Map(handle.graph.getNodeData().map(node => [node.id,node]));
+    for (const node of rendered.nodes) {
+      const position = handle.graph.getElementPosition(node.id);
+      node.style.x = position[0]; node.style.y = position[1];
+      const previous = previousNodes.get(node.id);
+      if (previous) {
+        node.clusterColor = previous.clusterColor;
+        for (const key of ['size','iconWidth','iconHeight','iconRadius']) node.style[key] = previous.style[key];
+      }
+    }
+  }
+  // Retain community detection and weighted geometry with quieter styling.
+  for (const node of rendered.nodes) {
+    Object.assign(node.style,{fill:paper,shadowBlur:0,stroke:node.id === String(graph.root_id) ? "#c06b49" : node.clusterColor || "#9a8c7c",labelText:node.data.name,labelMaxLines:2});
+  }
+  for (const edge of rendered.edges) {
+    Object.assign(edge.style,edgeStyles.get(edge.id),{shadowBlur:0,lineDash:undefined});
+  }
+  handle.graph.setData(rendered);
   await handle.graph.render();
   if (!handle.active) return;
-  if (nodes.length) await handle.graph.fitView(undefined,false);
+  handle.geometryKey = geometryKey;
+  handle.styleKey = styleKey;
+  Object.assign(handle.host.dataset, {nodeCount:String(nodes.length),edgeCount:String(edges.length),labelMode:nodes.length > 40 ? "on-highlight" : "all"});
+  }
+  if ((geometryChanged || options.fit_revision !== handle.fitRevision) && graph.nodes.length) {
+    await handle.graph.fitView(undefined,false);
+    if (handle.graph.getZoom() > 1.2) await handle.graph.zoomTo(1.2,false);
+  }
+  if (handle.zoomRevision != null && options.zoom_revision !== handle.zoomRevision) {
+    await handle.graph.zoomBy(Math.pow(1.25, options.zoom_revision-handle.zoomRevision),false);
+  }
+  if (handle.focusId && handle.focusId !== handle.previousFocusId) {
+    await handle.graph.zoomTo(Math.max(0.85,handle.graph.getZoom()),false);
+    await handle.graph.focusElement(handle.focusId,false);
+  }
+  handle.previousFocusId = handle.focusId;
+  handle.fitRevision = options.fit_revision;
+  handle.zoomRevision = options.zoom_revision;
+  await handle.clearHighlight();
   if (!handle.active) return;
-  Object.assign(handle.host.dataset, {state:"ready",nodeCount:String(nodes.length),edgeCount:String(edges.length)});
+  Object.assign(handle.host.dataset, {state:"ready",zoom:String(handle.graph.getZoom()),focusId:handle.focusId || ""});
   notify(handle,{type:"ready"});
 }
 
@@ -806,5 +859,44 @@ function referenceRelationshipLayout(graph,nodes,edges,options){
   const totals=new Map();graph.edges.forEach(e=>{totals.set(e.source,(totals.get(e.source)||0)+e.weight);totals.set(e.target,(totals.get(e.target)||0)+e.weight);});
   nodes.forEach((node,i)=>{const original=graph.nodes[i],totalWeight=totals.get(original.id)||0;const size=32+Math.min(28,Math.sqrt(totalWeight||1)*4.2)+(original.depth===0?12:0);Object.assign(node,{depth:original.depth,totalWeight,isRoot:original.id===graph.root_id,size});Object.assign(node.style,{size,iconWidth:size-6,iconHeight:size-6,iconRadius:(size-6)/2,labelText:`${node.data.name}\n${totalWeight} shared`,labelMaxLines:2});});
   edges.forEach((edge,i)=>{const weight=graph.edges[i].weight,normalized=normalizeWeight(weight,summary),layoutWeight=normalized>=0.5?Math.min(1,normalized*1.15):normalized>=0.3?normalized:Math.pow(normalized,1.8)*0.1;Object.assign(edge,{weight,normalizedWeight:normalized,layoutWeight,visualWidth:edge.style.lineWidth,intensity:0.04+Math.pow(normalized,1.25)*0.96});});
-  const clustered=applyClustering({nodes,edges});return applyWeightedSpringLayout(clustered,options.spacing);
+  const clustered=applyClustering({nodes,edges});
+  return compactRelationshipLayout(applyWeightedSpringLayout(clustered,options.spacing),options.spacing);
+}
+
+// Weak spring edges can send nodes thousands of pixels away and fitView then
+// shrinks every portrait to a dot. Normalize the extent, then separate portrait
+// and label bounds without changing community membership or edge weights.
+function compactRelationshipLayout(data, spacing) {
+  const nodes = data.nodes;
+  if (nodes.length < 2) return data;
+  const xs = nodes.map(n=>n.style.x), ys = nodes.map(n=>n.style.y);
+  const minX = Math.min(...xs), minY = Math.min(...ys);
+  const span = Math.max(Math.max(...xs)-minX,Math.max(...ys)-minY,1);
+  const extent = Math.sqrt(nodes.length) * spacing * 0.55;
+  nodes.forEach(node=>{
+    node.style.x = (node.style.x-minX)*extent/span;
+    node.style.y = (node.style.y-minY)*extent/span;
+  });
+  const labels = nodes.length <= 40;
+  for (let pass=0;pass<80;pass++) {
+    let moved = false;
+    for (let i=0;i<nodes.length;i++) for (let j=i+1;j<nodes.length;j++) {
+      const a=nodes[i].style,b=nodes[j].style;
+      const dx=b.x-a.x,dy=b.y-a.y;
+      const width=labels ? 160 : (Number(a.size)+Number(b.size))/2+20;
+      const height=(Number(a.size)+Number(b.size))/2+(labels ? 60 : 20);
+      const overlapX=width-Math.abs(dx),overlapY=height-Math.abs(dy);
+      if (overlapX<=0 || overlapY<=0) continue;
+      moved=true;
+      if (overlapX<overlapY) {
+        const shift=(dx>=0?1:-1)*(overlapX+1)/2;
+        a.x-=shift;b.x+=shift;
+      } else {
+        const shift=(dy>=0?1:-1)*(overlapY+1)/2;
+        a.y-=shift;b.y+=shift;
+      }
+    }
+    if (!moved) break;
+  }
+  return data;
 }

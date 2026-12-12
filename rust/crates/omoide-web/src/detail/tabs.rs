@@ -17,9 +17,9 @@ pub fn RelatedContent() -> Element {
         let abort = RequestAbort::new();
         api.similar_media(ctx.id, abort.signal()).await
     });
-    rsx! {section{aria_label:"Similar content",
-        if results.pending(){p{role:"status","Loading similar content…"}}
-        match results(){Some(Ok(items))=>{let ids=items.iter().map(|m|m.id).collect::<Vec<_>>();rsx!{if items.is_empty(){p{"No similar content found."}}else{div{class:"media-grid related-grid",for item in items{MediaCard{key:"{item.id}",media:item,navigation_ids:ids.clone()}}}}}},Some(Err(e))=>rsx!{if e.status==Some(404){p{"No similar content found. Run image embeddings to enable similarity."}}else{p{role:"alert","{e}"}Button{onclick:move |_|results.restart(),"Retry similar content"}}},_=>rsx!{}}
+    rsx! {section{aria_label:crate::i18n::t("Similar content"),
+        if results.pending(){p{role:"status",{crate::i18n::t("Loading similar content…")}}}
+        match results(){Some(Ok(items))=>{let ids=items.iter().map(|m|m.id).collect::<Vec<_>>();rsx!{if items.is_empty(){p{{crate::i18n::t("No similar content found.")}}}else{div{class:"media-grid related-grid",for item in items{MediaCard{key:"{item.id}",media:item,navigation_ids:ids.clone()}}}}}},Some(Err(e))=>rsx!{if e.status==Some(404){p{{crate::i18n::t("No similar content found. Run image embeddings to enable similarity.")}}}else{p{role:"alert","{e}"}Button{onclick:move |_|results.restart(),{crate::i18n::t("Retry similar content")}}}},_=>rsx!{}}
     }}
 }
 #[component]
@@ -30,15 +30,15 @@ pub fn MediaExif() -> Element {
         let abort = RequestAbort::new();
         api.media_exif(ctx.id, abort.signal()).await
     });
-    rsx! {section{aria_label:"EXIF metadata",
-        if exif.pending(){p{role:"status","Loading EXIF data…"}}
+    rsx! {section{aria_label:crate::i18n::t("EXIF metadata"),
+        if exif.pending(){p{role:"status",{crate::i18n::t("Loading EXIF data…")}}}
         match exif(){Some(Ok(Some(value)))=>rsx!{
             dl{class:"exif-grid",for (label,text) in [
-                ("Camera",[value.make,value.model].into_iter().flatten().collect::<Vec<_>>().join(" ")),
-                ("Shot",value.timestamp.map(|t|t.to_string()).unwrap_or_default()),("Aperture",value.aperture.unwrap_or_default()),("Shutter speed",value.exposure_time.map(|t|format!("{t}s")).unwrap_or_default()),("ISO",value.iso.map(|v|v.to_string()).unwrap_or_default()),("Focal length",value.focal_length.map(|v|format!("{v}mm")).unwrap_or_default()),("City",value.city.unwrap_or_default()),("Country",value.country.unwrap_or_default())
+                (crate::i18n::text("Camera"),[value.make,value.model].into_iter().flatten().collect::<Vec<_>>().join(" ")),
+                (crate::i18n::text("Shot"),value.timestamp.map(|t|t.to_string()).unwrap_or_default()),(crate::i18n::text("Aperture"),value.aperture.unwrap_or_default()),(crate::i18n::text("Shutter speed"),value.exposure_time.map(|t|format!("{t}s")).unwrap_or_default()),("ISO",value.iso.map(|v|v.to_string()).unwrap_or_default()),(crate::i18n::text("Focal length"),value.focal_length.map(|v|format!("{v}mm")).unwrap_or_default()),(crate::i18n::text("City"),value.city.unwrap_or_default()),(crate::i18n::text("Country"),value.country.unwrap_or_default())
             ]{if !text.is_empty(){div{dt{"{label}"}dd{"{text}"}}}}}
-            if let (Some(lat),Some(lon))=(value.lat,value.lon){a{href:"/map?lat={lat}&lng={lon}","View on map ({lat}, {lon})"}}
-        },Some(Ok(None))=>rsx!{p{"No EXIF data available."}},Some(Err(e))=>rsx!{p{role:"alert","{e}"}Button{onclick:move |_|exif.restart(),"Retry EXIF data"}},_=>rsx!{}}
+            if let (Some(lat),Some(lon))=(value.lat,value.lon){a{href:"/map?lat={lat}&lng={lon}",{crate::i18n::tr("View on map ({0}, {1})", &[("0", format!("{:}", lat)), ("1", format!("{:}", lon))])}}}
+        },Some(Ok(None))=>rsx!{p{{crate::i18n::t("No EXIF data available.")}}},Some(Err(e))=>rsx!{p{role:"alert","{e}"}Button{onclick:move |_|exif.restart(),{crate::i18n::t("Retry EXIF data")}}},_=>rsx!{}}
     }}
 }
 #[component]
@@ -136,7 +136,7 @@ pub fn MediaTags(tags: Vec<TagSimple>) -> Element {
                     query.set(String::new());
                     created.set(None);
                     store.tag_version += 1;
-                    toast.push(Tone::Success, "Tag added.");
+                    toast.push(Tone::Success, crate::i18n::text("Tag added."));
                 }
                 Err(e) => error.set(Some(e.message)),
             }
@@ -162,14 +162,14 @@ pub fn MediaTags(tags: Vec<TagSimple>) -> Element {
             busy.set(false);
         });
     });
-    rsx! {section{aria_label:"Media tags",
-        if !config.presentation_mode{Autocomplete{id:"media-tag-search",label:"Add or create a tag",value:query(),options:choices,oninput:move |v|query.set(v),onselect:move |s|add.call(s),allow_create:!options.pending() && options.read().as_ref().is_some_and(Result::is_ok),loading:options.pending(),disabled:busy()}
-            p{class:"library-muted","Removed tags stay excluded from automatic tagging. Add a tag again to undo this."}
-            if let Some(Err(e))=options(){p{role:"alert","Tag search failed: {e}"}}
+    rsx! {section{aria_label:crate::i18n::t("Media tags"),
+        if !config.presentation_mode{Autocomplete{id:"media-tag-search",label:crate::i18n::t("Add or create a tag"),value:query(),options:choices,oninput:move |v|query.set(v),onselect:move |s|add.call(s),allow_create:!options.pending() && options.read().as_ref().is_some_and(Result::is_ok),loading:options.pending(),disabled:busy()}
+            p{class:"library-muted",{crate::i18n::t("Removed tags stay excluded from automatic tagging. Add a tag again to undo this.")}}
+            if let Some(Err(e))=options(){p{role:"alert",{crate::i18n::tr("Tag search failed: {0}", &[("0", format!("{:}", e))])}}}
         }
         if let Some(e)=error(){p{role:"alert","{e}"}}
-        if tags.is_empty(){p{"No tags assigned."}}
-        div{class:"detail-tag-list",for tag in tags{div{class:"detail-tag",key:"{tag.id}",Link{to:Route::TagDetail{id:tag.id.to_string()},"{tag.name}"}if !config.presentation_mode{button{r#type:"button",aria_label:"Remove tag {tag.name}",disabled:busy(),onclick:move |_|remove.call(tag.id),"×"}}}}}
+        if tags.is_empty(){p{{crate::i18n::t("No tags assigned.")}}}
+        div{class:"detail-tag-list",for tag in tags{div{class:"detail-tag",key:"{tag.id}",Link{to:Route::TagDetail{id:tag.id.to_string()},"{tag.name}"}if !config.presentation_mode{button{r#type:"button",aria_label:crate::i18n::tr("Remove tag {0}", &[("0", tag.name.to_string())]),disabled:busy(),onclick:move |_|remove.call(tag.id),"×"}}}}}
     }}
 }
 #[component]
@@ -182,9 +182,9 @@ pub fn MediaProcessors() -> Element {
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let mut started = use_signal(|| false);
-    rsx! {section{aria_label:"Media processors",p{"Rerun selected processors only for this file."}div{class:"processor-options",for p in Processor::ALL{label{input{r#type:"checkbox",checked:selected.read().iter().any(|s|s==p.key()),disabled:busy(),onchange:move |_|{let mut values=selected.write();if let Some(i)=values.iter().position(|v|v==p.key()){values.remove(i);}else{values.push(p.key().into());}}}"{p.label()}"}}}
+    rsx! {section{aria_label:crate::i18n::t("Media processors"),p{{crate::i18n::t("Rerun selected processors only for this file.")}}div{class:"processor-options",for p in Processor::ALL{label{input{r#type:"checkbox",checked:selected.read().iter().any(|s|s==p.key()),disabled:busy(),onchange:move |_|{let mut values=selected.write();if let Some(i)=values.iter().position(|v|v==p.key()){values.remove(i);}else{values.push(p.key().into());}}}"{p.label()}"}}}
         if let Some(e)=error(){p{role:"alert","{e}"}}
-        if started(){p{role:"status","Processor task started for this media."}}
-        Button{loading:busy(),disabled:selected.read().is_empty(),onclick:move |_|{if *busy.peek(){return;}busy.set(true);error.set(None);started.set(false);let names=selected();spawn(async move{match api.rerun_media(vec![ctx.id],names).await{Ok(_)=>{started.set(true);events.refresh();toast.push(Tone::Success,"Processor task started for this media.");},Err(e)=>error.set(Some(e.message))}busy.set(false);});},"Run Selected Processors"}
+        if started(){p{role:"status",{crate::i18n::t("Processor task started for this media.")}}}
+        Button{loading:busy(),disabled:selected.read().is_empty(),onclick:move |_|{if *busy.peek(){return;}busy.set(true);error.set(None);started.set(false);let names=selected();spawn(async move{match api.rerun_media(vec![ctx.id],names).await{Ok(_)=>{started.set(true);events.refresh();toast.push(Tone::Success,crate::i18n::t("Processor task started for this media."));},Err(e)=>error.set(Some(e.message))}busy.set(false);});},{crate::i18n::t("Run Selected Processors")}}
     }}
 }

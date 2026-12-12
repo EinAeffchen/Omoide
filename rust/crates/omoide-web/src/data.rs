@@ -162,7 +162,7 @@ pub fn use_paged_cached<T: Clone + PartialEq + Serialize + DeserializeOwned + 's
                         }
                         s.initialized = true;
                         s.error = stalled
-                            .then(|| "The server repeated a cursor. Refresh to continue.".into());
+                            .then(|| crate::i18n::text("The server repeated a cursor. Refresh to continue.").into());
                     }
                     Err(e) => s.error = Some(e.message),
                 }
@@ -234,16 +234,16 @@ pub fn PagedMedia(
     let mut remove = use_signal(|| None::<i64>);
     rsx! {div{class:"library-toolbar",
         {toolbar}
-        if filterable{crate::ui::Select{id:"collection-media-filter",label:"Media type",value:filter(),options:vec![crate::ui::Choice::new("all","All media"),crate::ui::Choice::new("image","Images"),crate::ui::Choice::new("video","Videos")],onchange:move |v|filter.set(v)}}
+        if filterable{crate::ui::Select{id:"collection-media-filter",label:crate::i18n::t("Media type"),value:filter(),options:vec![crate::ui::Choice::new("all",crate::i18n::t("All media")),crate::ui::Choice::new("image",crate::i18n::t("Images")),crate::ui::Choice::new("video",crate::i18n::t("Videos"))],onchange:move |v|filter.set(v)}}
         if !config.presentation_mode{crate::library::SelectionControls{}}
         crate::library::DensityToggle{}
-        Button{variant:ButtonVariant::Quiet,disabled:state.loading,onclick:move |_|pager.reload(),"Refresh media"}
+        Button{variant:ButtonVariant::Quiet,disabled:state.loading,onclick:move |_|pager.reload(),{crate::i18n::t("Refresh media")}}
     }
     {filters}
-    if visible.is_empty() && state.initialized && state.error.is_none(){p{"No media found."}}
+    if visible.is_empty() && state.initialized && state.error.is_none(){p{{crate::i18n::t("No media found.")}}}
             InfiniteList{item_count:state.items.len(),has_more:pager.has_more(),loading:state.loading,error:state.error,cursor_key:pager.cursor_key(),onloadmore:move |_|pager.more(),
-                div{class:"media-grid",aria_label:"Media gallery",for media in visible{div{key:"{media.id}",MediaCard{media:media.clone(),navigation_ids:ids.clone(),list_key:path.clone()}if person_id.is_some() && !config.presentation_mode{Button{variant:ButtonVariant::Quiet,onclick:move |_|remove.set(Some(media.id)),"Unmatch from person"}}}}}
+                div{class:"media-grid",aria_label:crate::i18n::t("Media gallery"),for media in visible{div{key:"{media.id}",MediaCard{media:media.clone(),navigation_ids:ids.clone(),list_key:path.clone()}if person_id.is_some() && !config.presentation_mode{Button{variant:ButtonVariant::Quiet,onclick:move |_|remove.set(Some(media.id)),{crate::i18n::t("Unmatch from person")}}}}}}
             }
-            crate::actions::ActionDialog{open:remove().is_some(),title:"Unmatch media from person?",path:format!("/api/person/{}/media/{}/detach",person_id.unwrap_or_default(),remove().unwrap_or_default()),method:Method::Post,body:None,onclose:move |_|remove.set(None),ondone:move |_|pager.reload(),p{"Remove this media appearance from the person? The media file is kept."}}
+            crate::actions::ActionDialog{open:remove().is_some(),title:crate::i18n::t("Unmatch media from person?"),path:format!("/api/person/{}/media/{}/detach",person_id.unwrap_or_default(),remove().unwrap_or_default()),method:Method::Post,body:None,onclose:move |_|remove.set(None),ondone:move |_|pager.reload(),p{{crate::i18n::t("Remove this media appearance from the person? The media file is kept.")}}}
         }
 }

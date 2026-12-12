@@ -89,7 +89,7 @@ impl ApiError {
                             .join("; ")
                     })
             })
-            .unwrap_or_else(|| format!("Request failed ({status})"));
+            .unwrap_or_else(|| crate::i18n::tr("Request failed ({0})", &[("0", format!("{:}", status))]));
         Self {
             status: Some(status),
             message,
@@ -299,13 +299,13 @@ impl ApiRequest {
         }
         serde_json::from_str(&text)
             .map(Some)
-            .map_err(|e| ApiError::local(format!("Invalid API response: {e}")))
+            .map_err(|e| ApiError::local(crate::i18n::tr("Invalid API response: {0}", &[("0", format!("{:}", e))])))
     }
 
     pub async fn read<T: DeserializeOwned>(self) -> Result<T, ApiError> {
         self.send()
             .await?
-            .ok_or_else(|| ApiError::local("The API returned an empty response."))
+            .ok_or_else(|| ApiError::local(crate::i18n::text("The API returned an empty response.")))
     }
 }
 

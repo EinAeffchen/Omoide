@@ -25,16 +25,16 @@ pub const ACTIONS: [(&str, &str); 3] = [
 fn copy(action: &str) -> (&'static str, &'static str) {
     match action {
         "DELETE_FILES" => (
-            "Delete files from disk",
-            "Permanently delete these files from disk and remove their library records. This cannot be undone.",
+            crate::i18n::text("Delete files from disk"),
+            crate::i18n::text("Permanently delete these files from disk and remove their library records. This cannot be undone."),
         ),
         "DELETE_RECORDS" => (
-            "Remove records",
-            "Remove the library records? Files stay on disk and may be re-imported by a future scan.",
+            crate::i18n::text("Remove records"),
+            crate::i18n::text("Remove the library records? Files stay on disk and may be re-imported by a future scan."),
         ),
         _ => (
-            "Blacklist items",
-            "Blacklist these paths and remove their records? Files stay on disk and will not be imported again.",
+            crate::i18n::text("Blacklist items"),
+            crate::i18n::text("Blacklist these paths and remove their records? Files stay on disk and will not be imported again."),
         ),
     }
 }
@@ -64,7 +64,7 @@ fn use_invalidate_media() -> Callback<()> {
 #[component]
 pub fn MaintenanceNav() -> Element {
     let current = use_route::<Route>();
-    rsx! {nav{class:"maintenance-nav",aria_label:"Maintenance categories",for (label,to) in [("Duplicates",Route::Duplicates{}),("Missing Files",Route::MissingFiles{}),("Blurry Images",Route::Blurry{}),("Untagged Media",Route::Untagged{}),("Short Videos",Route::ShortVideos{}),("Low Resolution",Route::LowResolution{}),("No EXIF Date",Route::NoExifDate{}),("Broken Media",Route::BrokenMedia{})]{Link{class:if to==current{"active"}else{""},to,"{label}"}}}}
+    rsx! {nav{class:"maintenance-nav",aria_label:crate::i18n::t("Maintenance categories"),for (label,to) in [(crate::i18n::text("Duplicates"),Route::Duplicates{}),(crate::i18n::text("Missing Files"),Route::MissingFiles{}),(crate::i18n::text("Blurry Images"),Route::Blurry{}),(crate::i18n::text("Untagged Media"),Route::Untagged{}),(crate::i18n::text("Short Videos"),Route::ShortVideos{}),(crate::i18n::text("Low Resolution"),Route::LowResolution{}),(crate::i18n::text("No EXIF Date"),Route::NoExifDate{}),(crate::i18n::text("Broken Media"),Route::BrokenMedia{})]{Link{class:if to==current{"active"}else{""},to,{crate::i18n::t(label)}}}}}
 }
 #[component]
 pub fn ResolveToolbar(
@@ -105,12 +105,12 @@ pub fn ResolveToolbar(
         action.set(kind);
     });
     let (title, message) = copy(&action());
-    rsx! {div{class:"review-toolbar",role:"toolbar",aria_label:"Review actions",p{"{total} matching · {visible.len()} shown · {bytes(shown_size)} · {selected.read().len()} selected"}
-        if !config.presentation_mode{div{class:"library-toolbar",Button{variant:ButtonVariant::Quiet,disabled:visible.is_empty(),onclick:move |_|selected.set(visible.clone()),"Select visible"}Button{variant:ButtonVariant::Quiet,disabled:selected.read().is_empty(),onclick:move |_|selected.set(vec![]),"Clear selection"}
-            for (key,label) in ACTIONS{Button{variant:if key=="DELETE_FILES"{ButtonVariant::Danger}else{ButtonVariant::Secondary},disabled:selected.read().is_empty(),onclick:move |_|request.call((key.into(),false)),"{label}"}}
-            details{class:"review-all",summary{"All {total} matching"}div{class:"library-toolbar",for (key,label) in ACTIONS{Button{variant:ButtonVariant::Danger,disabled:total==0,onclick:move |_|request.call((key.into(),true)),"{label} — all matching"}}}}
+    rsx! {div{class:"review-toolbar",role:"toolbar",aria_label:crate::i18n::t("Review actions"),p{{crate::i18n::tr("{0} matching · {1} shown · {2} · {3} selected", &[("0", format!("{:}", total)), ("1", format!("{:}", visible.len())), ("2", bytes(shown_size).to_string()), ("3", format!("{:}", selected.read().len()))])}}
+        if !config.presentation_mode{div{class:"library-toolbar",Button{variant:ButtonVariant::Quiet,disabled:visible.is_empty(),onclick:move |_|selected.set(visible.clone()),{crate::i18n::t("Select visible")}}Button{variant:ButtonVariant::Quiet,disabled:selected.read().is_empty(),onclick:move |_|selected.set(vec![]),{crate::i18n::t("Clear selection")}}
+            for (key,label) in ACTIONS{Button{variant:if key=="DELETE_FILES"{ButtonVariant::Danger}else{ButtonVariant::Secondary},disabled:selected.read().is_empty(),onclick:move |_|request.call((key.into(),false)),{crate::i18n::t(label)}}}
+            details{class:"review-all",summary{{crate::i18n::tr("All {0} matching", &[("0", format!("{:}", total))])}}div{class:"library-toolbar",for (key,label) in ACTIONS{Button{variant:ButtonVariant::Danger,disabled:total==0,onclick:move |_|request.call((key.into(),true)),{crate::i18n::tr("{0} — all matching", &[("0", crate::i18n::t(label))])}}}}}
         }}
-        ActionDialog{open:!action().is_empty(),title,method:Method::Post,path,body:Some(frozen()),destructive:true,onclose:move |_|action.set(String::new()),ondone:move |value:Value|{if value["removed"].as_i64().unwrap_or_default()>0{invalidate.call(());}selected.set(vec![]);onresolved.call(value);},p{"{count} items " if all(){"matching the frozen filters."}else{"selected."}}p{"{message}"}}
+        ActionDialog{open:!action().is_empty(),title,method:Method::Post,path,body:Some(frozen()),destructive:true,onclose:move |_|action.set(String::new()),ondone:move |value:Value|{if value["removed"].as_i64().unwrap_or_default()>0{invalidate.call(());}selected.set(vec![]);onresolved.call(value);},p{{crate::i18n::tr("{0} items ", &[("0", format!("{:}", count))])} if all(){{crate::i18n::t("matching the frozen filters.")}}else{{crate::i18n::t("selected.")}}}p{"{message}"}}
     }}
 }
 #[component]
@@ -128,8 +128,8 @@ pub fn ReviewTile(
     let route = use_route::<Route>();
     let id = media.id;
     rsx! {article{class:if selected{"review-tile selected"}else{"review-tile"},"data-review-id":"{id}",
-        a{href:format!("/medium/{id}"),aria_label:format!("Open {}",media.filename),onclick:move |e|{if !e.modifiers().ctrl() && !e.modifiers().meta(){e.prevent_default();library.navigation.set(MediaNavigation{key:"review".into(),ids:ids.clone(),return_to:route.to_string()});nav.push(Route::MediaDetail{id:id.to_string(),params:RouteQuery::default()});}},crate::ui::Thumbnail{media_id:Some(id),src:thumbnail_url(media.thumbnail_path.as_deref().unwrap_or(&format!("{}.jpg",id))),alt:media.filename.clone()}}
-        div{class:"review-caption",if !config.presentation_mode{label{input{r#type:if radio_group.is_some(){"radio"}else{"checkbox"},name:radio_group.clone(),checked:selected,aria_label:format!("{} {}",if radio_group.is_some(){"Keep"}else{"Select"},media.filename),onchange:move |_|ontoggle.call(id)}if radio_group.is_some(){"Keep this one"}else{"Select"}}}
+        a{href:format!("/medium/{id}"),aria_label:crate::i18n::tr("Open {0}", &[("0", media.filename.to_string())]),onclick:move |e|{if !e.modifiers().ctrl() && !e.modifiers().meta(){e.prevent_default();library.navigation.set(MediaNavigation{key:"review".into(),ids:ids.clone(),return_to:route.to_string()});nav.push(Route::MediaDetail{id:id.to_string(),params:RouteQuery::default()});}},crate::ui::Thumbnail{media_id:Some(id),src:thumbnail_url(media.thumbnail_path.as_deref().unwrap_or(&format!("{}.jpg",id))),alt:media.filename.clone()}}
+        div{class:"review-caption",if !config.presentation_mode{label{input{r#type:if radio_group.is_some(){"radio"}else{"checkbox"},name:radio_group.clone(),checked:selected,aria_label:format!("{} {}",if radio_group.is_some(){crate::i18n::t("Keep")}else{crate::i18n::t("Select")},media.filename),onchange:move |_|ontoggle.call(id)}if radio_group.is_some(){{crate::i18n::t("Keep this one")}}else{{crate::i18n::t("Select")}}}}
             p{title:media.path.clone(),"{media.filename}"}p{"{caption}"}p{class:"review-path","{media.path}"}
         }
     }}

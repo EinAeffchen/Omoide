@@ -43,7 +43,7 @@ fn take_notice() -> String {
 pub fn ConfigurationPage() -> Element {
     let config = use_context::<RuntimeConfig>();
     if config.presentation_mode {
-        return rsx! {section{class:"page",h1{"Read-only mode"}}};
+        return rsx! {section{class:"page",h1{{crate::i18n::t("Read-only mode")}}}};
     }
     rsx! {ConfigurationForm{}}
 }
@@ -102,7 +102,7 @@ fn ConfigurationForm() -> Element {
         }
         if switching && tasks_unknown {
             error.set(Some(
-                "Wait for active tasks to finish before switching profiles.".into(),
+                crate::i18n::text("Wait for active tasks to finish before switching profiles.").into(),
             ));
             return;
         }
@@ -114,11 +114,11 @@ fn ConfigurationForm() -> Element {
             .filter(|v| !current.contains(v))
             .collect::<Vec<_>>();
         if removed.iter().any(|v| !acknowledged.peek().contains(v)) {
-            error.set(Some("Removing a saved media directory requires acknowledgement. Use its Remove directory button and confirm the warning first.".into()));
+            error.set(Some(crate::i18n::text("Removing a saved media directory requires acknowledgement. Use its Remove directory button and confirm the warning first.").into()));
             return;
         }
         if let Err(e) = serde_json::from_value::<AppSettings>(snapshot.clone()) {
-            error.set(Some(format!("Check your settings: {e}")));
+            error.set(Some(crate::i18n::tr("Check your settings: {0}", &[("0", format!("{:}", e))])));
             return;
         }
         let target = selected_profile().filter(|_| switching);
@@ -143,25 +143,16 @@ fn ConfigurationForm() -> Element {
                         Ok(())
                     };
                     match switch {
-                        Err(e) => Err(format!(
-                            "Configuration saved. Profile switch failed: {}",
-                            e.message
-                        )),
+                        Err(e) => Err(crate::i18n::tr("Configuration saved. Profile switch failed: {0}", &[("0", e.message.to_string())])),
                         Ok(()) => {
                             match api.action(Method::Post, "/api/config/reload", None).await {
-                                Err(e) => Err(format!(
-                                    "Configuration saved. Reload failed: {}",
-                                    e.message
-                                )),
+                                Err(e) => Err(crate::i18n::tr("Configuration saved. Reload failed: {0}", &[("0", e.message.to_string())])),
                                 Ok(_) => api
                                     .get::<AppSettings>("/api/config/", Query::default(), None)
                                     .await
                                     .map(|_| ())
                                     .map_err(|e| {
-                                        format!(
-                                            "Configuration saved. Refresh failed: {}",
-                                            e.message
-                                        )
+                                        crate::i18n::tr("Configuration saved. Refresh failed: {0}", &[("0", e.message.to_string())])
                                     }),
                             }
                         }
@@ -170,54 +161,54 @@ fn ConfigurationForm() -> Element {
             };
             busy.set(false);
             match result {
-                Ok(()) => reload_interface("Configuration saved and reloaded successfully!"),
+                Ok(()) => reload_interface(crate::i18n::text("Configuration saved and reloaded successfully!")),
                 Err(e) => error.set(Some(e)),
             }
         });
     });
     let presentation = config["general"]["presentation_mode"].to_string();
     let sections = (!docker)
-        .then(|| Choice::new("profiles", "Profiles"))
+        .then(|| Choice::new("profiles", crate::i18n::text("Profiles")))
         .into_iter()
         .chain(
             [
-                ("general", "General"),
-                ("widgets", "Widgets"),
-                ("events", "Events"),
-                ("scan", "Scan"),
-                ("ai", "AI"),
-                ("tagging", "Tagging"),
-                ("face_recognition", "Face Recognition"),
-                ("duplicates", "Duplicates"),
-                ("video", "Video"),
-                ("processors", "Processors"),
+                ("general", crate::i18n::text("General")),
+                ("widgets", crate::i18n::text("Widgets")),
+                ("events", crate::i18n::text("Events")),
+                ("scan", crate::i18n::text("Scan")),
+                ("ai", crate::i18n::text("AI")),
+                ("tagging", crate::i18n::text("Tagging")),
+                ("face_recognition", crate::i18n::text("Face Recognition")),
+                ("duplicates", crate::i18n::text("Duplicates")),
+                ("video", crate::i18n::text("Video")),
+                ("processors", crate::i18n::text("Processors")),
             ]
             .into_iter()
             .map(|(id, label)| Choice::new(id, label)),
         )
         .collect();
-    rsx! {document::Title{"Configuration · Omoide"}section{class:"page configuration-page",h1{"Configuration"}
+    rsx! {document::Title{{crate::i18n::t("Configuration · Omoide")}}section{class:"page configuration-page",h1{{crate::i18n::t("Configuration")}}
         if !notice().is_empty(){p{role:"status","{notice}"}}
         if let Some(error)=error(){p{role:"alert","{error}"}}
-        if let Some(Err(e))=remote(){p{role:"alert","{e}"}Button{variant:ButtonVariant::Secondary,onclick:move |_|remote.restart(),"Retry configuration"}}
-        if remote.pending(){p{role:"status","Loading configuration…"}}
-        if let Some(Err(e))=release(){p{role:"alert","Update check: {e}"}Button{variant:ButtonVariant::Quiet,onclick:move |_|release.restart(),"Retry update check"}}
-        if let Some(Ok(release))=release(){match release{VersionUpdate::Disabled(info)=>rsx!{p{class:"setting-help","Version {info.current_version}. Update checking is disabled."}},VersionUpdate::Checked(info)=>rsx!{p{class:"setting-help","Version {info.current_version}"}if let Some(error)=info.error{p{role:"alert","Update check: {error}"}}if info.update_available{p{role:"status","A new version is available: {info.latest_version.as_deref().unwrap_or_default()}."}if let Some(url)=info.release_url.filter(|v|v.starts_with("https://")){a{href:url,target:"_blank",rel:"noopener noreferrer","View release"}}}}}}
+        if let Some(Err(e))=remote(){p{role:"alert","{e}"}Button{variant:ButtonVariant::Secondary,onclick:move |_|remote.restart(),{crate::i18n::t("Retry configuration")}}}
+        if remote.pending(){p{role:"status",{crate::i18n::t("Loading configuration…")}}}
+        if let Some(Err(e))=release(){p{role:"alert",{crate::i18n::tr("Update check: {0}", &[("0", format!("{:}", e))])}}Button{variant:ButtonVariant::Quiet,onclick:move |_|release.restart(),{crate::i18n::t("Retry update check")}}}
+        if let Some(Ok(release))=release(){match release{VersionUpdate::Disabled(info)=>rsx!{p{class:"setting-help",{crate::i18n::tr("Version {0}. Update checking is disabled.", &[("0", info.current_version.to_string())])}}},VersionUpdate::Checked(info)=>rsx!{p{class:"setting-help",{crate::i18n::tr("Version {0}", &[("0", info.current_version.to_string())])}}if let Some(error)=info.error{p{role:"alert",{crate::i18n::tr("Update check: {0}", &[("0", error.to_string())])}}}if info.update_available{p{role:"status",{crate::i18n::tr("A new version is available: {0}.", &[("0", info.latest_version.as_deref().unwrap_or_default().to_string())])}}if let Some(url)=info.release_url.filter(|v|v.starts_with("https://")){a{href:url,target:"_blank",rel:"noopener noreferrer",{crate::i18n::t("View release")}}}}}}}
         if !config.is_null(){
-            fieldset{class:"action-fields",disabled:busy(),Tabs{id:"configuration-tabs",label:"Configuration sections",selected:tab(),options:sections,onchange:move |value|tab.set(value)}
+            fieldset{class:"action-fields",disabled:busy(),Tabs{id:"configuration-tabs",label:crate::i18n::t("Configuration sections"),selected:tab(),options:sections,onchange:move |value|tab.set(value)}
                 div{class:"configuration-panel",role:"tabpanel",match tab().as_str(){
                     "profiles"=>rsx!{profiles::Profiles{selected:selected_profile,active:active_profile}},
                     "widgets"=>rsx!{sections::Widgets{draft}},
                     "face_recognition"=>rsx!{sections::FaceSettings{draft,errors,definitions:definitions.iter().filter(|f|f.section=="face_recognition").cloned().collect(),mode:face_mode,revision:revision()}},
                     "processors"=>rsx!{sections::Processors{draft,errors,definitions:definitions.iter().filter(|f|f.processor).cloned().collect()}},
-                    _=>rsx!{if tab()=="general"{p{"Read Only (Presentation Mode) is controlled by the server environment. Current: {presentation}."}if !docker{sections::MediaDirectories{draft,acknowledged}}}
+                    _=>rsx!{if tab()=="general"{p{{crate::i18n::tr("Read Only (Presentation Mode) is controlled by the server environment. Current: {0}.", &[("0", presentation.to_string())])}}if !docker{sections::MediaDirectories{draft,acknowledged}}}
                         div{class:"settings-fields",for field in definitions.iter().filter(|f|!f.processor && f.section==tab() && model::show_field(f,&config,&face_mode())){fields::SettingField{key:"{field.key}-{revision()}",field:field.clone(),draft,errors}}}
                         if tab()=="video"{sections::VideoOptions{draft}}
                         if tab()=="tagging" && config["tagging"]["backend"]=="hybrid"{sections::RamStatus{enabled:config["tagging"]["auto_tagging"]==true && config["tagging"]["ram_model_path"].as_str().is_none_or(|v|v.trim().is_empty())}}
                     },
                 }}
-                if !errors.read().is_empty(){p{role:"alert","Correct invalid fields before saving."}}
-                div{class:"settings-save",Button{loading:busy(),disabled:!errors.read().is_empty() || (switching && tasks_unknown),onclick:move |_|save.call(()),"Save configuration"}Button{variant:ButtonVariant::Quiet,disabled:busy(),onclick:move |_|{draft.set(saved());errors.write().clear();acknowledged.write().clear();error.set(None);revision+=1;},"Reset changes"}}
+                if !errors.read().is_empty(){p{role:"alert",{crate::i18n::t("Correct invalid fields before saving.")}}}
+                div{class:"settings-save",Button{loading:busy(),disabled:!errors.read().is_empty() || (switching && tasks_unknown),onclick:move |_|save.call(()),{crate::i18n::t("Save configuration")}}Button{variant:ButtonVariant::Quiet,disabled:busy(),onclick:move |_|{draft.set(saved());errors.write().clear();acknowledged.write().clear();error.set(None);revision+=1;},{crate::i18n::t("Reset changes")}}}
             }
         }
     }}

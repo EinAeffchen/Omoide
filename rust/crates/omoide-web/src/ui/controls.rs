@@ -191,7 +191,7 @@ pub fn Chip(
 ) -> Element {
     rsx! { span { class: "ui-chip {tone.class()}", "{label}"
         if let Some(remove) = onremove {
-            button { r#type: "button", aria_label: "Remove {label}", onclick: move |_| remove.call(()),
+            button { r#type: "button", aria_label: crate::i18n::tr("Remove {0}", &[("0", label.to_string())]), onclick: move |_| remove.call(()),
                 Icon { kind: IconKind::Close } }
         }
     } }

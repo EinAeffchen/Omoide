@@ -16,7 +16,7 @@ pub struct RuntimeConfig {
 impl RuntimeConfig {
     pub fn from_value(value: &Value) -> Result<Self, String> {
         if !value.is_object() {
-            return Err("The backend did not supply a runtime configuration object.".into());
+            return Err(crate::i18n::text("The backend did not supply a runtime configuration object.").into());
         }
         let string = |key: &str| value.get(key).and_then(Value::as_str);
         let flag = |key: &str| string(key).is_some_and(|s| s.eq_ignore_ascii_case("true"));
@@ -43,35 +43,32 @@ impl RuntimeConfig {
             .and_then(|(_, tail)| tail.split_once(";</script>"))
             .map(|(json, _)| json)
             .ok_or(
-                "The backend page has no runtime configuration. Check the backend's static_dir.",
+                crate::i18n::text("The backend page has no runtime configuration. Check the backend's static_dir."),
             )?;
         let value = serde_json::from_str(json)
-            .map_err(|e| format!("Invalid runtime configuration: {e}"))?;
+            .map_err(|e| crate::i18n::tr("Invalid runtime configuration: {0}", &[("0", format!("{:}", e))]))?;
         Self::from_value(&value)
     }
 
     #[cfg(target_arch = "wasm32")]
     pub async fn load() -> Result<Self, String> {
         use wasm_bindgen::JsValue;
-        let window = web_sys::window().ok_or("A browser window is required.")?;
+        let window = web_sys::window().ok_or(crate::i18n::text("A browser window is required."))?;
         let value = web_sys::js_sys::Reflect::get(&window, &JsValue::from_str("runtimeConfig"))
-            .map_err(|_| "Cannot read runtime configuration.")?;
+            .map_err(|_| crate::i18n::text("Cannot read runtime configuration."))?;
         if !value.is_undefined() && !value.is_null() {
             let json = web_sys::js_sys::JSON::stringify(&value)
-                .map_err(|_| "Cannot serialize runtime configuration.")?
+                .map_err(|_| crate::i18n::text("Cannot serialize runtime configuration."))?
                 .as_string()
-                .ok_or("Invalid runtime configuration.")?;
+                .ok_or(crate::i18n::text("Invalid runtime configuration."))?;
             return Self::from_value(&serde_json::from_str(&json).map_err(|e| e.to_string())?);
         }
         let response = gloo_net::http::Request::get("/__omoide_runtime/")
             .send()
             .await
-            .map_err(|e| format!("Cannot reach the backend: {e}"))?;
+            .map_err(|e| crate::i18n::tr("Cannot reach the backend: {0}", &[("0", format!("{:}", e))]))?;
         if !response.ok() {
-            return Err(format!(
-                "Cannot load backend configuration (HTTP {}).",
-                response.status()
-            ));
+            return Err(crate::i18n::tr("Cannot load backend configuration (HTTP {0}).", &[("0", format!("{:}", response.status()))]));
         }
         Self::from_html(&response.text().await.map_err(|e| e.to_string())?)
     }

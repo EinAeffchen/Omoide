@@ -44,10 +44,10 @@ pub fn Layout() -> Element {
         .is_some_and(|s| s.general.is_binary && !s.general.is_docker);
     let history = use_navigator();
     rsx! {
-        a { class: "skip-link", href: "#main-content", "Skip to content" }
+        a { class: "skip-link", href: "#main-content", {crate::i18n::t("Skip to content")} }
         div { class: if collapsed() { "app-shell nav-collapsed" } else { "app-shell" },
             aside { id: "sidebar", class: "sidebar",
-                Link { to: Route::Home { params: RouteQuery::default() }, class: "brand", aria_label: "Omoide home",
+                Link { to: Route::Home { params: RouteQuery::default() }, class: "brand", aria_label: crate::i18n::t("Omoide home"),
                     img {
                         src: if theme() == ThemeMode::Dark { asset!("/assets/brand/logo-dark.png") }
                             else { asset!("/assets/brand/logo-light.png") },
@@ -56,35 +56,36 @@ pub fn Layout() -> Element {
                 }
                 Navigation {}
                 footer { class: "sidebar-footer",
-                    span { "Omoide · {config.app_version}" }
-                    IconButton { label: "Hide navigation", icon: IconKind::Sidebar, onclick: move |_| set_collapsed(true) }
+                    span { {crate::i18n::tr("Omoide · {0}", &[("0", config.app_version.to_string())])} }
+                    IconButton { label: crate::i18n::t("Hide navigation"), icon: IconKind::Sidebar, onclick: move |_| set_collapsed(true) }
                 }
             }
-            Drawer { open: drawer(), title: "Navigation", onclose: move |_| drawer.set(false),
-                Link { to: Route::Home { params: RouteQuery::default() }, class: "brand", aria_label: "Omoide home",
+            Drawer { open: drawer(), title: crate::i18n::t("Navigation"), onclose: move |_| drawer.set(false),
+                Link { to: Route::Home { params: RouteQuery::default() }, class: "brand", aria_label: crate::i18n::t("Omoide home"),
                     img { src: if theme() == ThemeMode::Dark { asset!("/assets/brand/logo-dark.png") }
                         else { asset!("/assets/brand/logo-light.png") }, alt: "Omoide", width: "196", height: "99" }
                 }
                 Navigation {}
                 if collapsed() {
                     button { class: "ui-button secondary nav-pin", r#type: "button",
-                        onclick: move |_| { set_collapsed(false); drawer.set(false); }, "Keep navigation open" }
+                        onclick: move |_| { set_collapsed(false); drawer.set(false); }, {crate::i18n::t("Keep navigation open")} }
                 }
             }
             div { class: "main-column",
                 AppBar {
-                    button { class: "nav-open ui-icon-button", r#type: "button", aria_label: "Open navigation", title: "Open navigation",
+                    button { class: "nav-open ui-icon-button", r#type: "button", aria_label: crate::i18n::t("Open navigation"), title: crate::i18n::t("Open navigation"),
                         aria_haspopup: "dialog", aria_expanded: drawer().to_string(),
                         onclick: move |_| drawer.set(true), Icon { kind: IconKind::Menu } }
                     if binary {
-                        IconButton { label: "Go back", icon: IconKind::ChevronLeft, disabled: !history.can_go_back(), onclick: move |_| history.go_back() }
-                        IconButton { label: "Go forward", icon: IconKind::ChevronRight, disabled: !history.can_go_forward(), onclick: move |_| history.go_forward() }
+                        IconButton { label: crate::i18n::t("Go back"), icon: IconKind::ChevronLeft, disabled: !history.can_go_back(), onclick: move |_| history.go_back() }
+                        IconButton { label: crate::i18n::t("Go forward"), icon: IconKind::ChevronRight, disabled: !history.can_go_forward(), onclick: move |_| history.go_forward() }
                     }
                     crate::search::HeaderSearch {}
+                    crate::i18n::LanguageSelector {}
                     if !config.presentation_mode { crate::tasks::TaskControls {} }
-                    if config.presentation_mode { Chip { label: "Read-only" } }
+                    if config.presentation_mode { Chip { label: crate::i18n::t("Read-only") } }
                     IconButton {
-                        label: if theme() == ThemeMode::Dark { "Switch to light theme" } else { "Switch to dark theme" },
+                        label: if theme() == ThemeMode::Dark { crate::i18n::t("Switch to light theme") } else { crate::i18n::t("Switch to dark theme") },
                         icon: if theme() == ThemeMode::Dark { IconKind::Sun } else { IconKind::Moon },
                         onclick: move |_| { let next = theme().toggled(); theme.set(next); },
                     }
@@ -92,9 +93,9 @@ pub fn Layout() -> Element {
                 main { id: "main-content", tabindex: "-1",
                     if blocked {
                         section { class: "page empty-state",
-                            h1 { "Read-only mode" }
-                            p { "These tools are disabled while Omoide is in presentation mode." }
-                            Link { to: Route::Home { params: RouteQuery::default() }, "Back to home" }
+                            h1 { {crate::i18n::t("Read-only mode")} }
+                            p { {crate::i18n::t("These tools are disabled while Omoide is in presentation mode.")} }
+                            Link { to: Route::Home { params: RouteQuery::default() }, {crate::i18n::t("Back to home")} }
                         }
                     } else { Outlet::<Route> {} }
                     if !config.presentation_mode { crate::library::SelectionActionBar {} }
@@ -116,74 +117,74 @@ fn Navigation() -> Element {
     // work (faces, people-less photos, locations, cleanup) is one group.
     let sections: [(&str, Vec<NavItem>); 4] = [
         (
-            "Library",
+            crate::i18n::text("Library"),
             vec![
                 (
-                    "Images",
+                    crate::i18n::text("Images"),
                     Route::Images {
                         params: RouteQuery::default(),
                     },
                     false,
                 ),
                 (
-                    "Videos",
+                    crate::i18n::text("Videos"),
                     Route::Videos {
                         params: RouteQuery::default(),
                     },
                     false,
                 ),
                 (
-                    "Favorites",
+                    crate::i18n::text("Favorites"),
                     Route::Favorites {
                         params: RouteQuery::default(),
                     },
                     false,
                 ),
-                ("Albums", Route::Albums {}, false),
-                ("Events", Route::Events {}, false),
-                ("Highlights", Route::Highlights {}, false),
+                (crate::i18n::text("Albums"), Route::Albums {}, false),
+                (crate::i18n::text("Events"), Route::Events {}, false),
+                (crate::i18n::text("Highlights"), Route::Highlights {}, false),
             ],
         ),
         (
-            "Explore",
+            crate::i18n::text("Explore"),
             vec![
-                ("People", Route::People {}, true),
-                ("Places", Route::Places {}, false),
+                (crate::i18n::text("People"), Route::People {}, true),
+                (crate::i18n::text("Places"), Route::Places {}, false),
                 (
-                    "Map",
+                    crate::i18n::text("Map"),
                     Route::Map {
                         params: Default::default(),
                     },
                     false,
                 ),
-                ("Tags", Route::Tags {}, false),
+                (crate::i18n::text("Tags"), Route::Tags {}, false),
             ],
         ),
         (
-            "Review",
+            crate::i18n::text("Review"),
             vec![
-                ("Unassigned faces", Route::OrphanFaces {}, true),
-                ("Photos without people", Route::NoPersons {}, true),
+                (crate::i18n::text("Unassigned faces"), Route::OrphanFaces {}, true),
+                (crate::i18n::text("Photos without people"), Route::NoPersons {}, true),
                 (
-                    "Add locations",
+                    crate::i18n::text("Add locations"),
                     Route::MapEditor {
                         params: Default::default(),
                     },
                     false,
                 ),
-                ("Cleanup", Route::Duplicates {}, false),
+                (crate::i18n::text("Cleanup"), Route::Duplicates {}, false),
             ],
         ),
         (
-            "System",
+            crate::i18n::text("System"),
             vec![
-                ("Statistics", Route::Statistics {}, false),
-                ("Configuration", Route::Configuration {}, false),
+                (crate::i18n::text("Statistics"), Route::Statistics {}, false),
+                (crate::i18n::text("Configuration"), Route::Configuration {}, false),
             ],
         ),
     ];
     rsx! {
-        nav { aria_label: "Main navigation",
+        nav { aria_label: crate::i18n::t("Main navigation"),
             for (section, items) in sections {
                 section { class: "nav-section", key: "{section}",
                     h2 { "{section}" }
@@ -201,9 +202,9 @@ fn Navigation() -> Element {
             }
             if cfg!(debug_assertions) {
                 section { class: "nav-section",
-                    h2 { "Development" }
-                    Link { to: Route::UiDemo {}, class: if active == Some("/_ui") { "nav-link active" } else { "nav-link" }, "UI components" }
-                    Link { to: Route::InteropDemo {}, class: if active == Some("/_interop") { "nav-link active" } else { "nav-link" }, "Map and graph" }
+                    h2 { {crate::i18n::t("Development")} }
+                    Link { to: Route::UiDemo {}, class: if active == Some("/_ui") { "nav-link active" } else { "nav-link" }, {crate::i18n::t("UI components")} }
+                    Link { to: Route::InteropDemo {}, class: if active == Some("/_interop") { "nav-link active" } else { "nav-link" }, {crate::i18n::t("Map and graph")} }
                 }
             }
         }

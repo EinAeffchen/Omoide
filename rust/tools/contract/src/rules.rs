@@ -121,6 +121,45 @@ mod tests {
     }
 
     #[test]
+    fn timeline_correction_is_limited_to_two_legacy_rust_pages() {
+        let rules: Rules = toml::from_str(include_str!("../ignore.toml")).unwrap();
+        let correction = rules
+            .rules
+            .iter()
+            .find(|rule| rule.reason.starts_with("Q7/F156"))
+            .unwrap();
+        assert!(
+            correction.capture.is_empty(),
+            "a date cursor must not become a global substitution"
+        );
+        let matching = |target, id, method, route| {
+            rules
+                .for_call(target, id, method, route)
+                .iter()
+                .filter(|rule| rule.reason.starts_with("Q7/F156"))
+                .count()
+        };
+        for id in [56, 57] {
+            assert_eq!(
+                matching("rust", id, "GET", "/api/person/{person_id}/timeline"),
+                1
+            );
+            assert_eq!(
+                matching("python", id, "GET", "/api/person/{person_id}/timeline"),
+                0
+            );
+            assert_eq!(
+                matching("rust", id, "GET", "/api/person/{person_id}/events"),
+                0
+            );
+        }
+        assert_eq!(
+            matching("rust", 58, "GET", "/api/person/{person_id}/timeline"),
+            0
+        );
+    }
+
+    #[test]
     fn globs() {
         assert!(glob("*", "GET /api/x"));
         assert!(glob("POST /api/tasks/*", "POST /api/tasks/scan"));

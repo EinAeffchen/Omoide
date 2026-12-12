@@ -42,15 +42,15 @@ pub fn SearchResultsPage(params: RouteQuery) -> Element {
         image,
     };
     let title = if spec.image.is_some() {
-        "Similar Image Results".into()
+        crate::i18n::text("Similar Image Results").into()
     } else {
-        format!("Search Results for \"{query}\"")
+        crate::i18n::tr("Search Results for \"{0}\"", &[("0", query.to_string())])
     };
-    rsx! {document::Title{"{title} · Omoide"}section{class:"page search-results",h1{"{title}"}
-        if category==SearchCategory::Person && !config.enable_people{p{role:"status","People search is disabled."}}
-        else if query.trim().is_empty() && spec.image.is_none(){p{"Enter a search above to find media, people, tags or scenes."}}
+    rsx! {document::Title{{crate::i18n::tr("{0} · Omoide", &[("0", title.to_string())])}}section{class:"page search-results",h1{"{title}"}
+        if category==SearchCategory::Person && !config.enable_people{p{role:"status",{crate::i18n::t("People search is disabled.")}}}
+        else if query.trim().is_empty() && spec.image.is_none(){p{{crate::i18n::t("Enter a search above to find media, people, tags or scenes.")}}}
         else{
-            if category==SearchCategory::Media{div{class:"library-toolbar",if spec.image.is_none(){Select{id:"search-order",label:"Order results",value:order(),options:vec![Choice::new("relevance","Relevance"),Choice::new("date","Newest first")],onchange:move |v:String|{save_preference("searchOrderBy",&v);order.set(v);}}}if !config.presentation_mode{crate::library::SelectionControls{}}crate::library::DensityToggle{}}}
+            if category==SearchCategory::Media{div{class:"library-toolbar",if spec.image.is_none(){Select{id:"search-order",label:crate::i18n::t("Order results"),value:order(),options:vec![Choice::new("relevance",crate::i18n::t("Relevance")),Choice::new("date",crate::i18n::t("Newest first"))],onchange:move |v:String|{save_preference("searchOrderBy",&v);order.set(v);}}}if !config.presentation_mode{crate::library::SelectionControls{}}crate::library::DensityToggle{}}}
             if category==SearchCategory::Person{div{class:"library-toolbar",crate::library::DensityToggle{}}}
             for key in [spec.key()]{SearchListing{key:"{key}",spec:spec.clone()}}
         }
@@ -229,16 +229,16 @@ fn SearchListing(spec: SearchSpec) -> Element {
             .items
             .retain(|v| !matches!(v,SearchItem::Tag(t) if t.id==id));
     });
-    rsx! {if missing_image{p{role:"status","These image search results are no longer available. Choose the image again using Search by image."}}
+    rsx! {if missing_image{p{role:"status",{crate::i18n::t("These image search results are no longer available. Choose the image again using Search by image.")}}}
         else{
-            if category==SearchCategory::Media{div{class:"library-toolbar",Select{id:"search-media-filter",label:"Media type",value:media_filter(),options:vec![Choice::new("all","All"),Choice::new("image","Images"),Choice::new("video","Videos")],onchange:move |v|media_filter.set(v)}}}
-            if !is_image{Button{variant:ButtonVariant::Quiet,disabled:data.loading,onclick:move |_|fetch.call(true),"Refresh results"}}
-            if warmup()==Some(true) && warm{p{role:"status","Warming up AI models for search. The first search can take a minute."}}
-            if !data.initialized && data.loading{div{class:"search-grid",aria_label:"Loading search results",for i in 0..6{Skeleton{key:"{i}",height:"180px"}}}}
-            if config.enable_people && !is_image && !data.persons.is_empty(){section{aria_label:"Matched people",h2{"People"}div{class:"search-people-strip",for person in data.persons.clone(){PersonResultCard{key:"{person.id}",person}}}}}
-            if visible.is_empty() && data.initialized && !data.loading && data.error.is_none(){p{role:"status","No results found."}}
+            if category==SearchCategory::Media{div{class:"library-toolbar",Select{id:"search-media-filter",label:crate::i18n::t("Media type"),value:media_filter(),options:vec![Choice::new("all",crate::i18n::t("All")),Choice::new("image",crate::i18n::t("Images")),Choice::new("video",crate::i18n::t("Videos"))],onchange:move |v|media_filter.set(v)}}}
+            if !is_image{Button{variant:ButtonVariant::Quiet,disabled:data.loading,onclick:move |_|fetch.call(true),{crate::i18n::t("Refresh results")}}}
+            if warmup()==Some(true) && warm{p{role:"status",{crate::i18n::t("Warming up AI models for search. The first search can take a minute.")}}}
+            if !data.initialized && data.loading{div{class:"search-grid",aria_label:crate::i18n::t("Loading search results"),for i in 0..6{Skeleton{key:"{i}",height:"180px"}}}}
+            if config.enable_people && !is_image && !data.persons.is_empty(){section{aria_label:crate::i18n::t("Matched people"),h2{{crate::i18n::t("People")}}div{class:"search-people-strip",for person in data.persons.clone(){PersonResultCard{key:"{person.id}",person}}}}}
+            if visible.is_empty() && data.initialized && !data.loading && data.error.is_none(){p{role:"status",{crate::i18n::t("No results found.")}}}
             InfiniteList{item_count:data.items.len(),has_more:data.has_more(),loading:data.loading,error:data.error.clone(),cursor_key:Some(format!("{}:{}",data.generation,data.cursor.as_deref().unwrap_or("first"))),onloadmore:move |_|fetch.call(false),
-                div{class:if category==SearchCategory::Person{"search-people-grid"}else{"search-grid"},role:"region",aria_label:"Search results",
+                div{class:if category==SearchCategory::Person{"search-people-grid"}else{"search-grid"},role:"region",aria_label:crate::i18n::t("Search results"),
                     for item in visible{match item{
                         SearchItem::Media(media)=>rsx!{MediaCard{key:"media-{media.id}",media,list_key:key.clone(),navigation_ids:ids.clone()}},
                         SearchItem::Person(person)=>rsx!{PersonResultCard{key:"person-{person.id}",person}},

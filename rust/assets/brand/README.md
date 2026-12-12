@@ -15,5 +15,8 @@ root to export PNG sizes, the multi-resolution ICO, the touch icon and the
 source artwork. Pillow is a development dependency; runtime needs no Python.
 
 The desktop window and native packaging use `app-icon.png` and `favicon.ico`.
+The desktop build script also embeds the multi-resolution ICO in Windows MSVC
+executables using the Windows SDK resource compiler (override its path with
+`RC` when needed), so Explorer and shortcuts display the same branding.
 Browser assets are copied by Dioxus from `public/brand` to `/static/brand`.
 The icon has its own charcoal background so it works in either browser theme.

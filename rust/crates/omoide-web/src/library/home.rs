@@ -32,12 +32,12 @@ pub fn HomePage(params: RouteQuery) -> Element {
             preference("otd_enabled").as_deref(),
         )
     });
-    rsx! {document::Title{"Home · Omoide"}section{class:"page library-page home-page",h1{"Your library"}
+    rsx! {document::Title{{crate::i18n::t("Home · Omoide")}}section{class:"page library-page home-page",h1{{crate::i18n::t("Your library")}}
         if let Some(widgets)=widgets(){for widget in widgets.into_iter().filter(|w|w.enabled){
             if widget.id=="recent_media"{RecentMedia{key:"{widget.id}",params:params.clone()}}
             else if WIDGETS.contains(&widget.id.as_str()){HomeWidget{key:"{widget.id}",kind:widget.id}}
-        }}else{p{role:"status","Loading your library…"}}
-        Button{variant:ButtonVariant::Quiet,onclick:move |_|scroll_to(0.0),"Back to top"}
+        }}else{p{role:"status",{crate::i18n::t("Loading your library…")}}}
+        Button{variant:ButtonVariant::Quiet,onclick:move |_|scroll_to(0.0),{crate::i18n::t("Back to top")}}
     }}
 }
 
@@ -87,7 +87,7 @@ fn RecentMedia(params: RouteQuery) -> Element {
         })
         .map(|i| (i + 1).to_string())
         .unwrap_or_else(|| "0".into());
-    let camera_choices = std::iter::once(Choice::new("0", "All cameras"))
+    let camera_choices = std::iter::once(Choice::new("0", crate::i18n::text("All cameras")))
         .chain(camera_items.iter().enumerate().map(|(i, c)| {
             Choice::new(
                 (i + 1).to_string(),
@@ -107,38 +107,38 @@ fn RecentMedia(params: RouteQuery) -> Element {
     let listing = folders().and_then(Result::ok).flatten();
     let folder_params = params.clone();
     let up_params = params.clone();
-    rsx! {section{class:"recent-media",aria_label:"Recent Media",h2{"Recent Media"}
+    rsx! {section{class:"recent-media",aria_label:crate::i18n::t("Recent Media"),h2{{crate::i18n::t("Recent Media")}}
         div{class:"library-toolbar",
-            Select{id:"home-view",label:"View mode",value:if view{"folders"}else{"grid"},options:vec![Choice::new("grid","Grid"),Choice::new("folders","Folders")],onchange:move |value:String|{
+            Select{id:"home-view",label:crate::i18n::t("View mode"),value:if view{"folders"}else{"grid"},options:vec![Choice::new("grid",crate::i18n::t("Grid")),Choice::new("folders",crate::i18n::t("Folders"))],onchange:move |value:String|{
                 let params=mode_params.updated(&[("view",(value=="folders").then_some(value.clone())),("folder",if value=="grid"{None}else{mode_params.get("folder").map(str::to_owned)})]);nav.push(Route::Home{params});
             }}
-            Select{id:"home-sort",label:"Sort by",value:sort,options:vec![Choice::new("newest","Newest first"),Choice::new("latest","Recently added")],onchange:move |value:String|{nav.push(Route::Home{params:sort_params.updated(&[("sort",Some(value))])});}}
-            Select{id:"home-camera",label:"Camera",value:selected_camera,options:camera_choices,onchange:move |value:String|{
+            Select{id:"home-sort",label:crate::i18n::t("Sort by"),value:sort,options:vec![Choice::new("newest",crate::i18n::t("Newest first")),Choice::new("latest",crate::i18n::t("Recently added"))],onchange:move |value:String|{nav.push(Route::Home{params:sort_params.updated(&[("sort",Some(value))])});}}
+            Select{id:"home-camera",label:crate::i18n::t("Camera"),value:selected_camera,options:camera_choices,onchange:move |value:String|{
                 let camera=value.parse::<usize>().ok().and_then(|i|i.checked_sub(1)).and_then(|i|camera_items.get(i));
                 nav.push(Route::Home{params:camera_params.updated(&[("cam_make",camera.and_then(|c|c.make.clone())),("cam_model",camera.and_then(|c|c.model.clone()))])});
             }}
             if !config.presentation_mode{super::SelectionControls{}}
             super::DensityToggle{}
         }
-        if let Some(Err(error))=cameras(){p{role:"alert","Could not load cameras: {error}"}Button{onclick:move |_|cameras.restart(),"Retry cameras"}}
+        if let Some(Err(error))=cameras(){p{role:"alert",{crate::i18n::tr("Could not load cameras: {0}", &[("0", format!("{:}", error))])}}Button{onclick:move |_|cameras.restart(),{crate::i18n::t("Retry cameras")}}}
         if view{
-            nav{class:"folder-breadcrumbs",aria_label:"Folder breadcrumb",
-                Link{to:Route::Home{params:root_params.updated(&[("folder",None)])},"All media"}
+            nav{class:"folder-breadcrumbs",aria_label:crate::i18n::t("Folder breadcrumb"),
+                Link{to:Route::Home{params:root_params.updated(&[("folder",None)])},{crate::i18n::t("All media")}}
                 if let Some(data)=listing.clone(){for crumb in data.breadcrumbs{span{" / "}Link{to:Route::Home{params:folder_params.updated(&[("folder",crumb.path.clone())])},"{crumb.name}"}}}
             }
             if let Some(data)=listing.clone(){
-                div{class:"library-toolbar",Button{variant:ButtonVariant::Quiet,disabled:data.current_path.is_none(),onclick:move |_|{nav.push(Route::Home{params:up_params.updated(&[("folder",data.parent_path.clone())])});},"Up one level"}
-                    Button{variant:ButtonVariant::Quiet,onclick:move |_|{folder_reload+=1;},"Refresh folders"}}
+                div{class:"library-toolbar",Button{variant:ButtonVariant::Quiet,disabled:data.current_path.is_none(),onclick:move |_|{nav.push(Route::Home{params:up_params.updated(&[("folder",data.parent_path.clone())])});},{crate::i18n::t("Up one level")}}
+                    Button{variant:ButtonVariant::Quiet,onclick:move |_|{folder_reload+=1;},{crate::i18n::t("Refresh folders")}}}
                 div{class:"folder-grid",for folder in data.folders{
                     Link{class:"folder-card",to:Route::Home{params:params.updated(&[("folder",Some(folder.path.clone()))])},
                         div{class:"folder-preview",for preview in folder.previews{img{src:crate::interop::thumbnail_url(preview.thumbnail_path.as_deref().unwrap_or(&format!("{}.jpg",preview.id))),alt:preview.filename,loading:"lazy"}}}
-                        strong{"{folder.name}"}span{"{folder.media_count} items · {folder.subfolder_count} subfolders"}
+                        strong{"{folder.name}"}span{{crate::i18n::tr("{0} items · {1} subfolders", &[("0", format!("{:}", folder.media_count)), ("1", format!("{:}", folder.subfolder_count))])}}
                     }
                 }}
-                p{class:"library-muted","{data.direct_media_count} items directly in this folder"}
+                p{class:"library-muted",{crate::i18n::tr("{0} items directly in this folder", &[("0", format!("{:}", data.direct_media_count))])}}
             }
-            if folders.pending(){p{role:"status","Loading folders…"}}
-            if let Some(Err(error))=folders(){p{role:"alert","{error}"}Button{onclick:move |_|folders.restart(),"Retry folders"}}
+            if folders.pending(){p{role:"status",{crate::i18n::t("Loading folders…")}}}
+            if let Some(Err(error))=folders(){p{role:"alert","{error}"}Button{onclick:move |_|folders.restart(),{crate::i18n::t("Retry folders")}}}
         }
         for (key,spec) in [(spec.key(),spec)]{CursorMediaGrid{key:"{key}",spec}}
     }}
@@ -147,7 +147,7 @@ fn RecentMedia(params: RouteQuery) -> Element {
 #[derive(Clone, PartialEq)]
 enum WidgetData {
     Media {
-        title: String,
+        year: Option<i64>,
         items: Vec<MediaPreview>,
         target: Route,
     },
@@ -161,11 +161,11 @@ fn HomeWidget(kind: String) -> Element {
     let store = use_library_store();
     let mut collapsed = use_signal(|| preference("otd_collapsed").as_deref() == Some("true"));
     let label = match kind.as_str() {
-        "on_this_day" => "On this day",
-        "favorites_strip" => "Favorites",
-        "highlights_strip" => "Highlights",
-        "albums_preview" => "Albums",
-        _ => "Statistics",
+        "on_this_day" => crate::i18n::text("On this day"),
+        "favorites_strip" => crate::i18n::text("Favorites"),
+        "highlights_strip" => crate::i18n::text("Highlights"),
+        "albums_preview" => crate::i18n::text("Albums"),
+        _ => crate::i18n::text("Statistics"),
     };
     let query_kind = kind.clone();
     let mut data = use_resource(move || {
@@ -194,7 +194,7 @@ fn HomeWidget(kind: String) -> Element {
                         )
                         .await
                         .map(|p| WidgetData::Media {
-                            title: "Favorites".into(),
+                            year: None,
                             items: p.items,
                             target: Route::Favorites {
                                 params: RouteQuery::default(),
@@ -206,13 +206,13 @@ fn HomeWidget(kind: String) -> Element {
                             match year {
                                 Some(year) => api.highlights(year, signal).await.map(|items| {
                                     WidgetData::Media {
-                                        title: format!("Highlights of {year}"),
+                                        year: Some(year),
                                         items,
                                         target: Route::Highlights {},
                                     }
                                 }),
                                 None => Ok(WidgetData::Media {
-                                    title: "Highlights".into(),
+                                    year: None,
                                     items: vec![],
                                     target: Route::Highlights {},
                                 }),
@@ -234,19 +234,19 @@ fn HomeWidget(kind: String) -> Element {
         return rsx! {};
     }
     rsx! {section{class:"home-widget",aria_label:label,
-        if data.pending(){p{role:"status","Loading {label}…"}}
-        if let Some(Err(error))=value.clone(){h2{"{label}"}p{role:"alert","{error}"}Button{onclick:move |_|data.restart(),"Retry {label}"}}
+        if data.pending(){p{role:"status",{crate::i18n::tr("Loading {0}…", &[("0", label.to_string())])}}}
+        if let Some(Err(error))=value.clone(){h2{"{label}"}p{role:"alert","{error}"}Button{onclick:move |_|data.restart(),{crate::i18n::tr("Retry {0}", &[("0", label.to_string())])}}}
         if let Some(Ok(value))=value{match value{
-            WidgetData::Media{title,items,target}=>rsx!{div{class:"widget-heading",h2{"{title}"}Link{to:target,"View all"}}div{class:"media-strip",for media in items{MediaCard{key:"{media.id}",media}}}},
-            WidgetData::Albums(albums)=>rsx!{div{class:"widget-heading",h2{"Albums"}Link{to:Route::Albums{},"View all"}}div{class:"album-strip",for album in albums{Link{class:"album-preview",to:Route::AlbumDetail{id:album.id.to_string()},
+            WidgetData::Media{year,items,target}=>rsx!{div{class:"widget-heading",h2{if let Some(year)=year{{crate::i18n::tr("Highlights of {0}", &[("0", year.to_string())])}}else{"{label}"}}Link{to:target,{crate::i18n::t("View all")}}}div{class:"media-strip",for media in items{MediaCard{key:"{media.id}",media}}}},
+            WidgetData::Albums(albums)=>rsx!{div{class:"widget-heading",h2{{crate::i18n::t("Albums")}}Link{to:Route::Albums{},{crate::i18n::t("View all")}}}div{class:"album-strip",for album in albums{Link{class:"album-preview",to:Route::AlbumDetail{id:album.id.to_string()},
                 if let Some(thumb)=album.cover_thumbnail{img{src:crate::interop::thumbnail_url(&thumb),alt:album.name.clone(),loading:"lazy"}}else{div{class:"album-placeholder","▣"}}
-                strong{"{album.name}"}span{"{album.media_count} items"}
+                strong{"{album.name}"}span{{crate::i18n::tr("{0} items", &[("0", format!("{:}", album.media_count))])}}
             }}}},
-            WidgetData::Statistics(stats)=>rsx!{div{class:"widget-heading",h2{"Statistics"}Link{to:Route::Statistics{},"View all"}}div{class:"stat-tiles",for (label,value) in [
-                ("Photos",stats.totals.images.to_string()),("Videos",stats.totals.videos.to_string()),("Favorites",stats.totals.favorites.to_string()),("Storage",format_bytes(stats.totals.size_bytes)),("People",stats.totals.persons.to_string())
+            WidgetData::Statistics(stats)=>rsx!{div{class:"widget-heading",h2{{crate::i18n::t("Statistics")}}Link{to:Route::Statistics{},{crate::i18n::t("View all")}}}div{class:"stat-tiles",for (label,value) in [
+                (crate::i18n::text("Photos"),stats.totals.images.to_string()),(crate::i18n::text("Videos"),stats.totals.videos.to_string()),(crate::i18n::text("Favorites"),stats.totals.favorites.to_string()),(crate::i18n::text("Storage"),format_bytes(stats.totals.size_bytes)),(crate::i18n::text("People"),stats.totals.persons.to_string())
             ]{div{strong{"{value}"}span{"{label}"}}}}},
-            WidgetData::Memories(groups)=>rsx!{div{class:"widget-heading",h2{"On this day"}Button{variant:ButtonVariant::Quiet,onclick:move |_|{let next=!collapsed();collapsed.set(next);save_preference("otd_collapsed",if next{"true"}else{"false"});},if collapsed(){"Expand memories"}else{"Minimize memories"}}}
-                if !collapsed(){div{class:"memories-groups",for group in groups{section{h3{"{group.year} · {current_year()-group.year} years ago"}div{class:"media-strip",for media in group.items{MediaCard{key:"{media.id}",media}}}}}}}
+            WidgetData::Memories(groups)=>rsx!{div{class:"widget-heading",h2{{crate::i18n::t("On this day")}}Button{variant:ButtonVariant::Quiet,onclick:move |_|{let next=!collapsed();collapsed.set(next);save_preference("otd_collapsed",if next{"true"}else{"false"});},if collapsed(){{crate::i18n::t("Expand memories")}}else{{crate::i18n::t("Minimize memories")}}}}
+                if !collapsed(){div{class:"memories-groups",for group in groups{section{h3{{crate::i18n::tr("{0} · {1} years ago", &[("0", format!("{:}", group.year)), ("1", format!("{:}", current_year()-group.year))])}}div{class:"media-strip",for media in group.items{MediaCard{key:"{media.id}",media}}}}}}}
             },
         }}
     }}

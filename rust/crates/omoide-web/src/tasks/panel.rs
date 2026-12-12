@@ -88,11 +88,7 @@ pub fn TaskControls() -> Element {
                 notified_scan.set(Some(id.clone()));
                 if !entries.is_empty() {
                     notice.set(Some(Notice {
-                        message: format!(
-                            "Scan skipped {} file{}.",
-                            entries.len(),
-                            if entries.len() == 1 { "" } else { "s" }
-                        ),
+                        message: crate::i18n::tr("Scan skipped {0} files.", &[("0", entries.len().to_string())]),
                         tone: Tone::Error,
                         failure_task: Some(id),
                     }));
@@ -110,28 +106,20 @@ pub fn TaskControls() -> Element {
             let (result, message) = match action {
                 Action::Job(job) => (
                     api.start_job(job).await.map(|_| ()),
-                    format!("{} started", task_label(job.key())),
+                    crate::i18n::tr("{0} started", &[("0", task_label(job.key()).to_owned())]),
                 ),
                 Action::Processor(processor, forced) => (
                     api.run_processor(processor, forced).await.map(|_| ()),
-                    format!(
-                        "{} started{}",
-                        processor.label(),
-                        if forced {
-                            " (reprocessing all files)"
-                        } else {
-                            ""
-                        }
-                    ),
+                    crate::i18n::tr(if forced { "{0} started (reprocessing all files)" } else { "{0} started" }, &[("0", processor.label().to_owned())]),
                 ),
-                Action::Cancel(id) => (api.cancel_task(&id).await, "Task cancelled".into()),
+                Action::Cancel(id) => (api.cancel_task(&id).await, crate::i18n::text("Task cancelled").into()),
                 Action::Pause(id) => (
                     api.pause_task(&id).await,
-                    "Pause requested. The current file will finish first.".into(),
+                    crate::i18n::text("Pause requested. The current file will finish first.").into(),
                 ),
                 Action::Resume(id) => (
                     api.resume_task(&id).await,
-                    "Processor run resumed from saved progress".into(),
+                    crate::i18n::text("Processor run resumed from saved progress").into(),
                 ),
             };
             notice.set(Some(match result {
@@ -177,63 +165,63 @@ pub fn TaskControls() -> Element {
         .map(|(_, entries)| entries)
         .unwrap_or_default();
     rsx! {
-        button {r#type:"button",class:if count>0{"task-status-button running"}else{"task-status-button"},aria_label:"Activity",title:"Activity: tasks and processing",aria_haspopup:"dialog",aria_expanded:open().to_string(),onclick:move |_|open.set(true),
+        button {r#type:"button",class:if count>0{"task-status-button running"}else{"task-status-button"},aria_label:crate::i18n::t("Activity"),title:crate::i18n::t("Activity: tasks and processing"),aria_haspopup:"dialog",aria_expanded:open().to_string(),onclick:move |_|open.set(true),
             Icon{kind:IconKind::Tasks}
-            span{class:"task-button-label","Activity"}
-            if count>0 {span{class:"task-count",aria_label:"Active tasks: {count}","{count}"}}
+            span{class:"task-button-label",{crate::i18n::t("Activity")}}
+            if count>0 {span{class:"task-count",aria_label:crate::i18n::tr("Active tasks: {0}", &[("0", format!("{:}", count))]),"{count}"}}
         }
-        Drawer{open:open(),right:true,title:"Activity",onclose:move |_|open.set(false),
+        Drawer{open:open(),right:true,title:crate::i18n::t("Activity"),onclose:move |_|open.set(false),
             div{class:"tasks-panel",
                 if let Some(value)=notice(){TaskNotice{value,onclose:move |_|notice.set(None),onview:view}}
-                if !snapshot.initialized() && snapshot.error.is_none(){p{role:"status","Loading task status…"}}
+                if !snapshot.initialized() && snapshot.error.is_none(){p{role:"status",{crate::i18n::t("Loading task status…")}}}
                 if let Some(error)=snapshot.error.clone(){
-                    div{class:"task-warning",role:"alert",p{"Task status unavailable: {error}"}Button{onclick:move |_|events.refresh(),"Retry task status"}}
+                    div{class:"task-warning",role:"alert",p{{crate::i18n::tr("Task status unavailable: {0}", &[("0", error.to_string())])}}Button{onclick:move |_|events.refresh(),{crate::i18n::t("Retry task status")}}}
                 }
-                if let Some(Err(error))=scan_failures(){div{class:"task-warning",role:"alert",p{"Could not load scan failures: {error}"}Button{onclick:move |_|scan_failures.restart(),"Retry scan details"}}}
-                if !scan_entries.is_empty(){div{class:"task-warning",p{"Last scan skipped {scan_entries.len()} files."}Button{onclick:move |_|if let Some(id)=scan_id(){view.call(id)},"View scan failures"}}}
-                section{aria_label:"Active tasks",
-                    h3{"Active Tasks"}
-                    if snapshot.active.is_empty() && snapshot.initialized(){p{class:"task-muted","No active tasks."}}
+                if let Some(Err(error))=scan_failures(){div{class:"task-warning",role:"alert",p{{crate::i18n::tr("Could not load scan failures: {0}", &[("0", format!("{:}", error))])}}Button{onclick:move |_|scan_failures.restart(),{crate::i18n::t("Retry scan details")}}}}
+                if !scan_entries.is_empty(){div{class:"task-warning",p{{crate::i18n::tr("Last scan skipped {0} files.", &[("0", format!("{:}", scan_entries.len()))])}}Button{onclick:move |_|if let Some(id)=scan_id(){view.call(id)},{crate::i18n::t("View scan failures")}}}}
+                section{aria_label:crate::i18n::t("Active tasks"),
+                    h3{{crate::i18n::t("Active Tasks")}}
+                    if snapshot.active.is_empty() && snapshot.initialized(){p{class:"task-muted",{crate::i18n::t("No active tasks.")}}}
                     for task in snapshot.active.clone(){
                         TaskRow{key:"{task.id}",progress:snapshot.progress(&task),task,busy:disabled,resume_blocked:snapshot.processor_running(),oncancel:move |id|act.call(Action::Cancel(id)),onpause:move |id|act.call(Action::Pause(id)),onresume:move |id|act.call(Action::Resume(id)),onfailures:view}
                     }
                 }
-                section{aria_label:"Jobs",h3{"Jobs"}
+                section{aria_label:crate::i18n::t("Jobs"),h3{{crate::i18n::t("Jobs")}}
                     for job in Job::ALL.into_iter().filter(|job|!job.needs_people() || config.enable_people){
                         button{r#type:"button",class:"task-action",disabled:disabled || snapshot.running(job.key()),onclick:move |_|act.call(Action::Job(job)),"{job.action_label()}"}
                     }
                 }
-                section{aria_label:"Individual Processors",
-                    button{r#type:"button",class:"task-disclosure",aria_expanded:expanded().to_string(),onclick:move |_|expanded.toggle(),"Individual Processors" span{aria_hidden:"true",if expanded(){"−"}else{"+"}}}
+                section{aria_label:crate::i18n::t("Individual Processors"),
+                    button{r#type:"button",class:"task-disclosure",aria_expanded:expanded().to_string(),onclick:move |_|expanded.toggle(),{crate::i18n::t("Individual Processors")} span{aria_hidden:"true",if expanded(){"−"}else{"+"}}}
                     if expanded(){
-                        p{class:"task-muted",if force(){"Will reprocess every file, including ones already run. Assigned faces are kept; only unassigned ones are redone."}else{"Runs on unprocessed items only. Use select mode to rerun on specific files."}}
-                        p{class:"task-muted","Pause and resume individual processor runs here, even after restarting Omoide. Completed files stay done; Cancel discards the remaining run. Resume uses your current processor settings."}
-                        Switch{label:"Force reprocess all files",checked:force(),disabled:disabled || snapshot.processor_running(),onchange:move |value|force.set(value)}
+                        p{class:"task-muted",if force(){{crate::i18n::t("Will reprocess every file, including ones already run. Assigned faces are kept; only unassigned ones are redone.")}}else{{crate::i18n::t("Runs on unprocessed items only. Use select mode to rerun on specific files.")}}}
+                        p{class:"task-muted",{crate::i18n::t("Pause and resume individual processor runs here, even after restarting Omoide. Completed files stay done; Cancel discards the remaining run. Resume uses your current processor settings.")}}
+                        Switch{label:crate::i18n::t("Force reprocess all files"),checked:force(),disabled:disabled || snapshot.processor_running(),onchange:move |value|force.set(value)}
                         for processor in Processor::ALL {
                             button{r#type:"button",class:"task-action",disabled:disabled || snapshot.processor_running() || snapshot.active.iter().any(|t| t.status == TaskStatus::Paused && t.processor_name.as_deref() == Some(processor.key())),onclick:move |_|act.call(Action::Processor(processor,force())),"{processor.label()}"}
                         }
                     }
                 }
-                p{class:"task-muted task-version","Version {config.app_version}"}
+                p{class:"task-muted task-version",{crate::i18n::tr("Version {0}", &[("0", config.app_version.to_string())])}}
             }
         }
         if !open() && let Some(value)=notice(){div{class:"tasks-notification",TaskNotice{value,onclose:move |_|notice.set(None),onview:view}}}
-        Dialog{open:failure_open(),title:format!("Skipped Files ({})",entries.len()),onclose:move |_|failure_open.set(false),
-            if failures.pending(){p{role:"status","Loading skipped files…"}}
-            if let Some(Err(error))=failures(){div{role:"alert",p{"Could not load failure details: {error}"}Button{onclick:move |_|failures.restart(),"Retry failure details"}}}
+        Dialog{open:failure_open(),title:crate::i18n::tr("Skipped Files ({0})", &[("0", format!("{:}", entries.len()))]),onclose:move |_|failure_open.set(false),
+            if failures.pending(){p{role:"status",{crate::i18n::t("Loading skipped files…")}}}
+            if let Some(Err(error))=failures(){div{role:"alert",p{{crate::i18n::tr("Could not load failure details: {0}", &[("0", format!("{:}", error))])}}Button{onclick:move |_|failures.restart(),{crate::i18n::t("Retry failure details")}}}}
             else if !failures.pending(){
-                if entries.is_empty(){p{"No failures recorded for this task."}}
+                if entries.is_empty(){p{{crate::i18n::t("No failures recorded for this task.")}}}
                 ul{class:"task-failures",for (index,entry) in entries.into_iter().enumerate(){li{key:"{index}",p{class:"task-file","{entry.path}"}p{class:"task-muted","{entry.reason}"}}}}
             }
-            if let Some(id)=failure_id(){p{class:"task-muted task-file","Task: {id}"}}
-            div{class:"ui-dialog-actions",Button{onclick:move |_|failure_open.set(false),"Close"}}
+            if let Some(id)=failure_id(){p{class:"task-muted task-file",{crate::i18n::tr("Task: {0}", &[("0", id.to_string())])}}}
+            div{class:"ui-dialog-actions",Button{onclick:move |_|failure_open.set(false),{crate::i18n::t("Close")}}}
         }
     }
 }
 
 #[component]
 fn TaskNotice(value: Notice, onclose: EventHandler<()>, onview: EventHandler<String>) -> Element {
-    let action=value.failure_task.map(|id|rsx!{Button{variant:ButtonVariant::Quiet,onclick:move |_|onview.call(id.clone()),"View"}});
+    let action=value.failure_task.map(|id|rsx!{Button{variant:ButtonVariant::Quiet,onclick:move |_|onview.call(id.clone()),{crate::i18n::t("View")}}});
     rsx! {Snackbar{message:value.message,tone:value.tone,onclose,action}}
 }
 
@@ -259,7 +247,7 @@ fn TaskRow(
             format!(
                 "{label}{}",
                 if task.force == Some(true) {
-                    " (all files)"
+                    crate::i18n::text(" (all files)")
                 } else {
                     ""
                 }
@@ -296,26 +284,26 @@ fn TaskRow(
         .map(|p| p.rsplit(['\\', '/']).next().unwrap_or(p))
         .unwrap_or_default();
     rsx! {article{class:"task-row",aria_label:title.clone(),
-        div{class:"task-row-title",strong{"{title}"}span{if running{"{percentage}"}else{"{status}"}}}
+        div{class:"task-row-title",strong{"{title}"}span{if running{"{percentage}"}else{{crate::i18n::t(status)}}}}
         if progress.merging && task.total>0 {
-            p{class:"task-muted","Clustering: {percent(task.processed,task.total)}% ({task.processed}/{task.total})"}
-            LinearProgress{label:format!("{title}: clustering"),value:Some(percent(task.processed,task.total))}
+            p{class:"task-muted",{crate::i18n::tr("Clustering: {0}% ({1}/{2})", &[("0", format!("{:}", percent(task.processed,task.total))), ("1", format!("{:}", task.processed)), ("2", format!("{:}", task.total))])}}
+            LinearProgress{label:crate::i18n::tr("{0}: clustering", &[("0", title.clone())]),value:Some(percent(task.processed,task.total))}
         }
-        LinearProgress{label:if progress.merging{format!("{title}: merging")}else{format!("{title}: progress")},value:(!progress.indeterminate).then_some(progress.percent)}
+        LinearProgress{label:if progress.merging{crate::i18n::tr("{0}: merging", &[("0", title.clone())])}else{crate::i18n::tr("{0}: progress", &[("0", title.clone())])},value:(!progress.indeterminate).then_some(progress.percent)}
         p{class:"task-muted",
-            if progress.merging{"Merging: {percentage} ({progress.processed}/{total})" if let Some(queue)=task.merge_pending{" · Queue {queue}"}}
-            else{"{progress.processed}/{total} processed"}
+            if progress.merging{{crate::i18n::tr("Merging: {0} ({1}/{2})", &[("0", percentage.to_string()), ("1", format!("{:}", progress.processed)), ("2", total.to_string())])} if let Some(queue)=task.merge_pending{{crate::i18n::tr(" · Queue {0}", &[("0", format!("{:}", queue))])}}}
+            else{{crate::i18n::tr("{0}/{1} processed", &[("0", format!("{:}", progress.processed)), ("1", total.to_string())])}}
         }
         if running{p{class:"task-muted task-current",title:task.current_item.clone(),
-            if let Some(step)=task.current_step.as_deref(){"{step_label(step)}"}else if progress.indeterminate{"Working…"}
+            if let Some(step)=task.current_step.as_deref(){"{step_label(step)}"}else if progress.indeterminate{{crate::i18n::t("Working…")}}
             if !current.is_empty(){" — {current}"}
         }}
-        if task.failure_count.unwrap_or(0)>0 {div{class:"task-failure-count",span{"{task.failure_count.unwrap_or(0)} failed"}Button{variant:ButtonVariant::Quiet,onclick:move |_|onfailures.call(failures_id.clone()),"View failures"}}}
-        if task.status == TaskStatus::Pausing {p{class:"task-muted",role:"status","Finishing the current file before pausing…"}}
-        if task.status == TaskStatus::Paused {p{class:"task-muted","Progress saved. Resume to continue the remaining files."}}
-        if task.processor_name.is_some() && matches!(task.status,TaskStatus::Running|TaskStatus::Pending){Button{variant:ButtonVariant::Secondary,disabled:busy,onclick:move |_|onpause.call(pause_id.clone()),"Pause"}}
-        if task.processor_name.is_some() && task.status == TaskStatus::Paused {Button{disabled:busy || resume_blocked,onclick:move |_|onresume.call(resume_id.clone()),"Resume"}}
-        if matches!(task.status,TaskStatus::Running|TaskStatus::Pending|TaskStatus::Pausing|TaskStatus::Paused){Button{variant:ButtonVariant::Quiet,disabled:busy,onclick:move |_|oncancel.call(cancel_id.clone()),"Cancel"}}
+        if task.failure_count.unwrap_or(0)>0 {div{class:"task-failure-count",span{{crate::i18n::tr("{0} failed", &[("0", format!("{:}", task.failure_count.unwrap_or(0)))])}}Button{variant:ButtonVariant::Quiet,onclick:move |_|onfailures.call(failures_id.clone()),{crate::i18n::t("View failures")}}}}
+        if task.status == TaskStatus::Pausing {p{class:"task-muted",role:"status",{crate::i18n::t("Finishing the current file before pausing…")}}}
+        if task.status == TaskStatus::Paused {p{class:"task-muted",{crate::i18n::t("Progress saved. Resume to continue the remaining files.")}}}
+        if task.processor_name.is_some() && matches!(task.status,TaskStatus::Running|TaskStatus::Pending){Button{variant:ButtonVariant::Secondary,disabled:busy,onclick:move |_|onpause.call(pause_id.clone()),{crate::i18n::t("Pause")}}}
+        if task.processor_name.is_some() && task.status == TaskStatus::Paused {Button{disabled:busy || resume_blocked,onclick:move |_|onresume.call(resume_id.clone()),{crate::i18n::t("Resume")}}}
+        if matches!(task.status,TaskStatus::Running|TaskStatus::Pending|TaskStatus::Pausing|TaskStatus::Paused){Button{variant:ButtonVariant::Quiet,disabled:busy,onclick:move |_|oncancel.call(cancel_id.clone()),{crate::i18n::t("Cancel")}}}
     }}
 }
 

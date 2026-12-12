@@ -47,7 +47,7 @@ pub fn DirectoryPickerButton(
                     Err(e) => error.set(Some(e.message)),
                 }
             });
-        }, if busy() { "Choosing folder…" } else { "Browse…" } }
+        }, if busy() { {crate::i18n::t("Choosing folder…")} } else { {crate::i18n::t("Browse…")} } }
         if let Some(error) = error() { p { role: "alert", "{error}" } }
     }
 }

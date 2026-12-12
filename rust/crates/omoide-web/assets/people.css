@@ -1,1 +1,23 @@
 .action-fields{border:0;padding:0;margin:0;min-width:0;display:flex;flex-direction:column;gap:12px}.person-hero{display:flex;gap:24px;align-items:center;margin-bottom:24px}.person-hero>img{width:160px;height:160px;object-fit:cover;border-radius:50%}.person-hero h1{margin-bottom:8px}.person-tab{padding-top:24px}.people-filter{min-width:220px;max-width:420px;flex:1}.face-tile{position:relative;border:2px solid transparent;border-radius:12px;overflow:hidden;background:var(--color-paper)}.face-tile.selected{border-color:var(--color-primary)}.face-tile img{object-fit:cover;display:block}.face-select{position:absolute;top:6px;left:6px;width:20px;height:20px}.face-profile{position:absolute;top:6px;right:6px;background:#080e1cbb;color:#ffe17a;padding:4px;border:0}.face-time,.face-score{position:absolute;bottom:4px;left:4px;background:#080e1cbb;color:#fff;padding:2px 6px;font-size:12px;border-radius:4px}.face-score{left:auto;right:4px}.timeline-entry{border-left:3px solid var(--color-divider);padding:8px 20px 24px;margin-left:8px}.timeline-entry h3{color:var(--color-primary)}.relationship-people{display:flex;gap:16px;flex-wrap:wrap;list-style:none;padding:0}.people-page .library-toolbar{align-items:flex-end}.people-page .search-people-grid{margin-top:20px}@media(max-width:600px){.person-hero{flex-direction:column;align-items:flex-start;gap:12px}.person-hero>img{width:120px;height:120px}.timeline-entry{padding-left:10px}}
+.relationship-workspace { min-width: 0; }
+.relationship-intro { max-width: 70ch; color: var(--color-text-secondary); }
+.relationship-controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: end; margin: 20px 0 12px; }
+.relationship-controls .ui-field { min-width: 0; }
+.relationship-controls .ui-input { width: 100%; min-width: 0; }
+.relationship-display, .relationship-directory { border: 1px solid var(--color-divider); border-radius: 10px; padding: 10px 16px; margin: 12px 0; }
+.relationship-workspace summary { cursor: pointer; min-height: 28px; padding: 4px 0; font-weight: 600; }
+.relationship-display-controls { display: flex; flex-wrap: wrap; gap: 20px; align-items: center; padding-top: 16px; }
+.relationship-display-controls .ui-field { flex: 1; min-width: min(100%, 180px); }
+.relationship-viewbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin: 16px 0 12px; }
+.relationship-viewbar p { margin: 0; color: var(--color-text-secondary); }
+.relationship-viewbar [role="group"] { display: flex; gap: 8px; flex-wrap: wrap; }
+.relationship-workspace .interop-frame { height: clamp(440px, 64vh, 760px); }
+.relationship-empty { padding: 16px; background: var(--color-paper); border-left: 3px solid var(--color-primary); }
+.relationship-directory .relationship-people { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 180px), 1fr)); gap: 8px 16px; max-height: 280px; overflow: auto; }
+.relationship-people a { display: inline-block; padding: 8px 0; overflow-wrap: anywhere; }
+@media (max-width: 700px) {
+  .relationship-controls { grid-template-columns: 1fr; gap: 12px; }
+  .relationship-workspace .interop-frame { height: 440px; }
+  .relationship-viewbar { align-items: flex-start; }
+  .relationship-viewbar .ui-button { padding-inline: 12px; }
+}

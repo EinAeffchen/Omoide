@@ -14,6 +14,13 @@
 #            value gets the `Z` the target sends (PLAN §13 Q6)
 
 [[rule]]
+reason = "Q7/F156 fixed: frozen Python pages skip same-day rows and add yearly events after paging. Rust paginates the complete stream with day/type/id cursors; exact contents and boundaries are covered by person.rs regressions. Only these two legacy pages differ; replay retains the old date-only bookmark without globally substituting a date into unrelated responses."
+routes = ["GET /api/person/{person_id}/timeline"]
+ids = [56, 57]
+targets = ["rust"]
+ignore = ["/items", "/next_cursor"]
+
+[[rule]]
 reason = "A launched task gets a new uuid and creation time; later calls use the new id"
 routes = ["POST /api/tasks/*"]
 capture = ["/id"]

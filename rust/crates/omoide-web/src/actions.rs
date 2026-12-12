@@ -16,7 +16,7 @@ pub fn ActionDialog(
     children: Element,
     #[props(default)] body: Option<Value>,
     #[props(default = true)] valid: bool,
-    #[props(default="Confirm".into())] confirm_label: String,
+    #[props(default=crate::i18n::text("Confirm").into())] confirm_label: String,
     #[props(default)] destructive: bool,
 ) -> Element {
     let api = use_context::<ApiClient>();
@@ -27,8 +27,8 @@ pub fn ActionDialog(
     rsx! {Dialog{open,title,busy:busy(),onclose,
         fieldset{disabled:busy(),class:"action-fields",{children}}
         if let Some(e)=error(){p{role:"alert","{e}"}}
-        div{class:"ui-dialog-actions",Button{variant:ButtonVariant::Quiet,disabled:busy(),onclick:move |_|onclose.call(()),"Cancel"}Button{loading:busy(),disabled:!valid || config.presentation_mode,variant:if destructive{ButtonVariant::Danger}else{ButtonVariant::Primary},onclick:move |_|{
+        div{class:"ui-dialog-actions",Button{variant:ButtonVariant::Quiet,disabled:busy(),onclick:move |_|onclose.call(()),{crate::i18n::t("Cancel")}}Button{loading:busy(),disabled:!valid || config.presentation_mode,variant:if destructive{ButtonVariant::Danger}else{ButtonVariant::Primary},onclick:move |_|{
             if *busy.peek() || !valid || config.presentation_mode{return;}busy.set(true);error.set(None);let path=path.clone();let body=body.clone();spawn(async move{let result=api.action(method,&path,body).await;busy.set(false);match result{Ok(value)=>{ondone.call(value);onclose.call(());},Err(e)=>error.set(Some(e.message))}});
-        },"{confirm_label}"}}
+        },{crate::i18n::t(&confirm_label)}}}
     }}
 }

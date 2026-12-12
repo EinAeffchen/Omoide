@@ -48,7 +48,7 @@ pub fn HeaderSearch() -> Element {
             nav.push(Route::Search {
                 params: RouteQuery(vec![
                     ("category".into(), "media".into()),
-                    ("query".into(), "Image Search".into()),
+                    ("query".into(), crate::i18n::text("Image Search").into()),
                     ("image".into(), token),
                 ]),
             });
@@ -65,23 +65,23 @@ pub fn HeaderSearch() -> Element {
     }));
     rsx! {div{class:"search-wrap",
         form{class:"search-form",role:"search",onsubmit:move |e|{e.prevent_default();let query=query().trim().to_owned();if query.is_empty(){return;}file.set(None);let category=SearchCategory::parse(Some(&category()));store.begin_text(category,query.clone());nav.push(Route::Search{params:RouteQuery(vec![("category".into(),category.key().into()),("query".into(),query)])});},
-            label{class:"sr-only",r#for:"search-category","Search category"}
+            label{class:"sr-only",r#for:"search-category",{crate::i18n::t("Search category")}}
             select{id:"search-category",value:category(),onchange:move |e|category.set(e.value()),
-                option{value:"media",selected:category()=="media","Media"}
-                if config.enable_people{option{value:"person",selected:category()=="person","People"}}
-                option{value:"tag",selected:category()=="tag","Tags"}option{value:"scene",selected:category()=="scene","Scenes"}
+                option{value:"media",selected:category()=="media",{crate::i18n::t("Media")}}
+                if config.enable_people{option{value:"person",selected:category()=="person",{crate::i18n::t("People")}}}
+                option{value:"tag",selected:category()=="tag",{crate::i18n::t("Tags")}}option{value:"scene",selected:category()=="scene",{crate::i18n::t("Scenes")}}
             }
-            label{class:"sr-only",r#for:"library-search","Search your library"}
-            input{id:"library-search",r#type:"search",placeholder:"Search your library…",value:query(),oninput:move |e|query.set(e.value())}
-            IconButton{label:"Search by image",icon:IconKind::Image,onclick:move |_|{if let Some(data)=input.peek().as_ref(){open_file(data);}}}
-            Button{kind:"submit","Search"}
+            label{class:"sr-only",r#for:"library-search",{crate::i18n::t("Search your library")}}
+            input{id:"library-search",r#type:"search",placeholder:crate::i18n::t("Search your library…"),value:query(),oninput:move |e|query.set(e.value())}
+            IconButton{label:crate::i18n::t("Search by image"),icon:IconKind::Image,onclick:move |_|{if let Some(data)=input.peek().as_ref(){open_file(data);}}}
+            Button{kind:"submit",{crate::i18n::t("Search")}}
         }
         input{id:"search-image-file",r#type:"file",accept:"image/*",hidden:true,onmounted:move |e|input.set(Some(e.data())),onchange:move |e|{
             if let Some(data)=e.files().first() && let Some(selected)=data.inner().downcast_ref::<web_sys::File>(){file.set(Some(selected.clone()));}
             if let Some(data)=input.peek().as_ref(){clear_file(data);}
         }}
-        if pending{div{class:"search-upload-status",role:"status",if warmup()==Some(true){"Warming up AI models for image search. The first search can take a minute."}else{"Searching by image…"}Button{variant:ButtonVariant::Quiet,onclick:move |_|file.set(None),"Cancel image search"}}}
-        if file.read().is_some() && !upload.pending() && let Some(Err(error))=upload(){div{class:"search-upload-status",role:"alert","Image search failed: {error}" Button{variant:ButtonVariant::Quiet,onclick:move |_|file.set(None),"Dismiss image search error"}}}
+        if pending{div{class:"search-upload-status",role:"status",if warmup()==Some(true){{crate::i18n::t("Warming up AI models for image search. The first search can take a minute.")}}else{{crate::i18n::t("Searching by image…")}}Button{variant:ButtonVariant::Quiet,onclick:move |_|file.set(None),{crate::i18n::t("Cancel image search")}}}}
+        if file.read().is_some() && !upload.pending() && let Some(Err(error))=upload(){div{class:"search-upload-status",role:"alert",{crate::i18n::tr("Image search failed: {0}", &[("0", format!("{:}", error))])} Button{variant:ButtonVariant::Quiet,onclick:move |_|file.set(None),{crate::i18n::t("Dismiss image search error")}}}}
     }}
 }
 fn open_file(data: &MountedData) {

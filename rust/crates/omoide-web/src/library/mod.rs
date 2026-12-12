@@ -102,9 +102,9 @@ pub fn DensityToggle() -> Element {
         save_preference("gridDensity", name);
         apply_density(name);
     };
-    rsx! {div{class:"density-toggle",role:"group",aria_label:"Card density",
-        button{r#type:"button",aria_pressed:(!compact()).to_string(),title:"Larger cards",onclick:move |_|choose(false),"Comfortable"}
-        button{r#type:"button",aria_pressed:compact().to_string(),title:"More cards per row",onclick:move |_|choose(true),"Compact"}
+    rsx! {div{class:"density-toggle",role:"group",aria_label:crate::i18n::t("Card density"),
+        button{r#type:"button",aria_pressed:(!compact()).to_string(),title:crate::i18n::t("Larger cards"),onclick:move |_|choose(false),{crate::i18n::t("Comfortable")}}
+        button{r#type:"button",aria_pressed:compact().to_string(),title:crate::i18n::t("More cards per row"),onclick:move |_|choose(true),{crate::i18n::t("Compact")}}
     }}
 }
 fn apply_density(name: &str) {

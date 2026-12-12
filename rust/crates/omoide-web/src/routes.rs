@@ -357,8 +357,8 @@ fn PlaceMedia(params: RouteQuery) -> Element {
 #[component]
 fn NotFound(segments: Vec<String>) -> Element {
     rsx! { section { class: "page empty-state",
-        h1 { "Page not found" }
-        Link { to: Route::Home { params: RouteQuery::default() }, "Back to home" }
+        h1 { {crate::i18n::t("Page not found")} }
+        Link { to: Route::Home { params: RouteQuery::default() }, {crate::i18n::t("Back to home")} }
     } }
 }
 

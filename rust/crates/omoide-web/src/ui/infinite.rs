@@ -33,17 +33,17 @@ pub fn InfiniteList(
             div { class: "ui-list-status", role: "alert",
                 p { "{error}" }
                 Button { variant: ButtonVariant::Secondary, disabled: loading,
-                    onclick: move |_| { requested.set(Some(retry_key.clone())); onloadmore.call(()); }, "Try again" }
+                    onclick: move |_| { requested.set(Some(retry_key.clone())); onloadmore.call(()); }, {crate::i18n::t("Try again")} }
             }
         } else if loading {
-            div { class: "ui-list-status", role: "status", "Loading more…" }
+            div { class: "ui-list-status", role: "status", {crate::i18n::t("Loading more…")} }
         } else if has_more {
             div { key: "sentinel-{sentinel_key}", class: "ui-list-status",
                 onvisible: move |event| { if automatic && event.is_intersecting().unwrap_or(false) { request.call(()); } },
-                Button { variant: ButtonVariant::Secondary, onclick: move |_| request.call(()), "Load more" }
+                Button { variant: ButtonVariant::Secondary, onclick: move |_| request.call(()), {crate::i18n::t("Load more")} }
             }
         } else {
-            p { class: "ui-list-status", role: "status", "All {item_count} items loaded" }
+            p { class: "ui-list-status", role: "status", {crate::i18n::tr("All {0} items loaded", &[("0", format!("{:}", item_count))])} }
         }
     } }
 }

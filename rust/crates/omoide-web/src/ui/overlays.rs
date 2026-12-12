@@ -48,7 +48,7 @@ pub fn Dialog(
         div { class: "ui-dialog-inner", onclick: move |event| event.stop_propagation(),
             div { class: "ui-dialog-header",
                 h2 { id: "{id}-title", "{title}" }
-                IconButton { label: "Close dialog", icon: IconKind::Close, disabled: busy,
+                IconButton { label: crate::i18n::t("Close dialog"), icon: IconKind::Close, disabled: busy,
                     onclick: move |_| onclose.call(()) }
             }
             {children}
@@ -132,16 +132,16 @@ pub fn ConfirmDialog(
     message: String,
     onconfirm: EventHandler<()>,
     onclose: EventHandler<()>,
-    #[props(default = "Confirm".into())] confirm_label: String,
+    #[props(default = crate::i18n::text("Confirm").into())] confirm_label: String,
     #[props(default)] loading: bool,
     #[props(default = true)] destructive: bool,
 ) -> Element {
     rsx! { Dialog { open, title, onclose, busy: loading,
         p { class: "ui-dialog-message", "{message}" }
         div { class: "ui-dialog-actions",
-            Button { variant: ButtonVariant::Quiet, disabled: loading, onclick: move |_| onclose.call(()), "Cancel" }
+            Button { variant: ButtonVariant::Quiet, disabled: loading, onclick: move |_| onclose.call(()), {crate::i18n::t("Cancel")} }
             Button { variant: if destructive { ButtonVariant::Danger } else { ButtonVariant::Primary },
-                loading, onclick: move |_| onconfirm.call(()), "{confirm_label}" }
+                loading, onclick: move |_| onconfirm.call(()), {crate::i18n::t(&confirm_label)} }
         }
     } }
 }
@@ -329,8 +329,8 @@ pub fn Autocomplete(
             } }
         if expanded {
             div { id: "{id}-options", role: "listbox", class: "ui-autocomplete-options", aria_label: label,
-                if loading { div { role: "status", class: "ui-hint", "Searching…" } }
-                if candidate_count == 0 && !loading { div { class: "ui-hint", "No matches" } }
+                if loading { div { role: "status", class: "ui-hint", {crate::i18n::t("Searching…")} } }
+                if candidate_count == 0 && !loading { div { class: "ui-hint", {crate::i18n::t("No matches")} } }
                 for (index, (label, selection)) in candidates.into_iter().enumerate() {
                     div { id: "{id}-option-{index}", role: "option", aria_selected: (active() == index).to_string(),
                         class: if active() == index { "ui-option active" } else { "ui-option" },
@@ -366,7 +366,7 @@ fn autocomplete_candidates(
             .any(|o| o.label.trim().to_lowercase() == query)
     {
         candidates.push((
-            format!("Create “{}”", value.trim()),
+            crate::i18n::tr("Create “{0}”", &[("0", value.trim().to_string())]),
             AutocompleteSelection::Create(value.trim().into()),
         ));
     }

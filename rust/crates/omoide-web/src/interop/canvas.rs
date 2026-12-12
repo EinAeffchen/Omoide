@@ -88,15 +88,15 @@ pub(super) fn Canvas(
                 onmounted: move |_| mounted.set(true) }
             if let Some(message) = error() {
                 div { class: "interop-status", role: "alert",
-                    p { "Unable to display this view: {message}" }
+                    p { {crate::i18n::tr("Unable to display this view: {0}", &[("0", message.to_string())])} }
                     Button { onclick: move |_| {
                         state.handle.borrow_mut().take();
                         ready.set(false); attached.set(false); error.set(None); starting.set(false);
                         generation += 1;
-                    }, "Retry renderer" }
+                    }, {crate::i18n::t("Retry renderer")} }
                 }
             } else if !ready() {
-                div { class: "interop-status", role: "status", "Loading view…" }
+                div { class: "interop-status", role: "status", {crate::i18n::t("Loading view…")} }
             }
         }
     }
@@ -167,7 +167,7 @@ mod browser {
                             .ok()
                             .and_then(|v| v.as_string())
                     })
-                    .unwrap_or_else(|| "Renderer initialization failed".into())
+                    .unwrap_or_else(|| crate::i18n::text("Renderer initialization failed").into())
             })?;
             Ok(Self {
                 value,
@@ -197,7 +197,7 @@ impl Handle {
         _: &str,
         _: impl FnMut(RendererEvent) + 'static,
     ) -> Result<Self, String> {
-        Err("The map and graph require a web browser.".into())
+        Err(crate::i18n::text("The map and graph require a web browser.").into())
     }
     fn update(&self, _: &str) {}
 }

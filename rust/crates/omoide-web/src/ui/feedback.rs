@@ -20,10 +20,10 @@ pub fn PreviewRecovery(media_id: i64, onready: EventHandler<String>) -> Element 
     });
     let value = status().and_then(Result::ok);
     let label = match value.as_ref().map(|v| v.state) {
-        Some(PreviewState::OriginalMissing) => "Original file missing",
-        Some(PreviewState::PreviewFailed) => "Preview generation failed",
-        Some(PreviewState::PreviewMissing) => "Preview missing",
-        _ => "Preview unavailable",
+        Some(PreviewState::OriginalMissing) => crate::i18n::text("Original file missing"),
+        Some(PreviewState::PreviewFailed) => crate::i18n::text("Preview generation failed"),
+        Some(PreviewState::PreviewMissing) => crate::i18n::text("Preview missing"),
+        _ => crate::i18n::text("Preview unavailable"),
     };
     let missing = value.as_ref().is_some_and(|v| !v.original_exists);
     rsx! {span{class:"preview-recovery",
@@ -41,12 +41,12 @@ pub fn PreviewRecovery(media_id: i64, onready: EventHandler<String>) -> Element 
                         Ok(value) if value.state == PreviewState::Ready => {
                             if let Some(path)=value.thumbnail_path {onready.call(crate::interop::thumbnail_url(&path));}
                         }
-                        Ok(value) => {error.set(value.error.or(Some("The preview could not be generated.".into())));status.restart();}
+                        Ok(value) => {error.set(value.error.or(Some(crate::i18n::text("The preview could not be generated.").into())));status.restart();}
                         Err(e) => error.set(Some(e.message)),
                     }
                     busy.set(false);
                 });
-            },if busy(){"Generating preview…"}else{"Retry"}}
+            },if busy(){{crate::i18n::t("Generating preview…")}}else{{crate::i18n::t("Retry")}}}
         }
     }}
 }
@@ -75,10 +75,10 @@ pub fn Thumbnail(
         )
     };
     rsx! {span{class:"thumb-frame {class}",
-        if failed(){span{class:"thumb-failed",role:"img",aria_label:"Preview unavailable for {alt}",
+        if failed(){span{class:"thumb-failed",role:"img",aria_label:crate::i18n::tr("Preview unavailable for {0}", &[("0", alt.to_string())]),
             super::Icon{kind:super::IconKind::ImageOff}
             if let Some(id)=media_id {PreviewRecovery{media_id:id,onready:move |url|{recovered.set(Some(url));failed.set(false);attempt+=1;}}}
-            else {span{"Preview unavailable"}button{r#type:"button",onclick:move |e:MouseEvent|{e.prevent_default();e.stop_propagation();failed.set(false);attempt+=1;},"Retry"}}
+            else {span{{crate::i18n::t("Preview unavailable")}}button{r#type:"button",onclick:move |e:MouseEvent|{e.prevent_default();e.stop_propagation();failed.set(false);attempt+=1;},{crate::i18n::t("Retry")}}}
         }}else{img{src:url,alt:alt.clone(),loading,onerror:move |_|failed.set(true)}}
     }}
 }
@@ -145,7 +145,7 @@ pub fn Snackbar(
     rsx! { div { class: "ui-snackbar {tone.class()}", role: if tone == Tone::Error { "alert" } else { "status" },
         span { "{message}" }
         {action}
-        IconButton { label: "Dismiss notification", icon: IconKind::Close, onclick: move |_| onclose.call(()) }
+        IconButton { label: crate::i18n::t("Dismiss notification"), icon: IconKind::Close, onclick: move |_| onclose.call(()) }
     } }
 }
 
@@ -190,7 +190,7 @@ pub fn ToastProvider(children: Element) -> Element {
     });
     rsx! {
         {children}
-        div { class: "ui-toast-viewport", aria_label: "Notifications",
+        div { class: "ui-toast-viewport", aria_label: crate::i18n::t("Notifications"),
             for message in (queue.messages)() {
                 Snackbar { key: "{message.id}", message: message.message, tone: message.tone,
                     onclose: move |_| queue.dismiss(message.id) }

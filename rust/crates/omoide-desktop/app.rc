@@ -1,0 +1,2 @@
+// Windows Explorer and shortcuts use the first icon group in the executable.
+1 ICON "../../assets/brand/favicon.ico"

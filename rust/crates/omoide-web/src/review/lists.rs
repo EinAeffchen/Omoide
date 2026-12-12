@@ -37,8 +37,8 @@ fn ReviewList(kind: String) -> Element {
     let library = use_library_store();
     let (title, description, key, default, min, max, step) = match kind.as_str() {
         "blur" => (
-            "Blurry Images",
-            "Laplacian variance below the threshold. Lower scores mean blurrier images.",
+            crate::i18n::text("Blurry Images"),
+            crate::i18n::text("Laplacian variance below the threshold. Lower scores mean blurrier images."),
             "reviewBlurThreshold",
             100.,
             0.,
@@ -46,8 +46,8 @@ fn ReviewList(kind: String) -> Element {
             5.,
         ),
         "lowresolution" => (
-            "Low Resolution",
-            "Media whose width × height is below the threshold, lowest resolution first.",
+            crate::i18n::text("Low Resolution"),
+            crate::i18n::text("Media whose width × height is below the threshold, lowest resolution first."),
             "reviewLowResMaxMp",
             1.,
             0.1,
@@ -55,8 +55,8 @@ fn ReviewList(kind: String) -> Element {
             0.1,
         ),
         "shortvideos" => (
-            "Short Videos",
-            "Videos shorter than the threshold duration, shortest first.",
+            crate::i18n::text("Short Videos"),
+            crate::i18n::text("Videos shorter than the threshold duration, shortest first."),
             "reviewShortVideoMaxSeconds",
             10.,
             1.,
@@ -64,8 +64,8 @@ fn ReviewList(kind: String) -> Element {
             1.,
         ),
         "nopersons" => (
-            "No Persons Detected",
-            "Review media with no person association; use All unlinked to include unprocessed media.",
+            crate::i18n::text("No Persons Detected"),
+            crate::i18n::text("Review media with no person association; use All unlinked to include unprocessed media."),
             "",
             0.,
             0.,
@@ -73,8 +73,8 @@ fn ReviewList(kind: String) -> Element {
             1.,
         ),
         "untagged" => (
-            "Untagged Media",
-            "Media without tags. Open a thumbnail to categorize it.",
+            crate::i18n::text("Untagged Media"),
+            crate::i18n::text("Media without tags. Open a thumbnail to categorize it."),
             "",
             0.,
             0.,
@@ -82,8 +82,8 @@ fn ReviewList(kind: String) -> Element {
             1.,
         ),
         _ => (
-            "No EXIF Date",
-            "Media without a capture timestamp in EXIF metadata.",
+            crate::i18n::text("No EXIF Date"),
+            crate::i18n::text("Media without a capture timestamp in EXIF metadata."),
             "",
             0.,
             0.,
@@ -156,27 +156,27 @@ fn ReviewList(kind: String) -> Element {
         .iter()
         .any(|t| t.task_type == "compute_blur_scores");
     let threshold_label = if kind == "blur" {
-        "Blur threshold"
+        crate::i18n::text("Blur threshold")
     } else if kind == "lowresolution" {
         "Max resolution (MP)"
     } else {
         "Max duration (seconds)"
     };
-    rsx! {document::Title{"{title} · Omoide"}MaintenanceNav{}section{class:"page review-page",h1{"{title}"}p{"{description}"}
+    rsx! {document::Title{{crate::i18n::tr("{0} · Omoide", &[("0", title.to_string())])}}MaintenanceNav{}section{class:"page review-page",h1{"{title}"}p{"{description}"}
         div{class:"library-toolbar",
             if !key.is_empty(){label{class:"review-slider",r#for:"review-threshold","{threshold_label}: {draft}" input{id:"review-threshold",r#type:"range",min,max,step,value:draft(),oninput:move |e|{if let Ok(v)=e.value().parse::<f64>(){draft.set(v);}},onchange:move |e|{if let Ok(v)=e.value().parse::<f64>(){let v=v.clamp(min,max);value.set(v);draft.set(v);save_preference(key,&v.to_string());}}}}}
-            if kind!="shortvideos"{Select{id:"review-type",label:"Media type",value:media_type(),options:vec![Choice::new("","All"),Choice::new("image","Images"),Choice::new("video","Videos")],onchange:move |v|media_type.set(v)}}
-            if kind=="nopersons"{Select{id:"review-scope",label:"Scope",value:scope(),options:vec![Choice::new("processed","Processed — no persons found"),Choice::new("all","All unlinked to any person")],onchange:move |v|scope.set(v)}}
-            Button{variant:ButtonVariant::Quiet,disabled:state.loading,onclick:move |_|pager.reload(),"Refresh review"}
-            if !config.presentation_mode && kind=="blur"{Button{variant:ButtonVariant::Secondary,disabled:scoring_active,onclick:move |_|scoring.set(true),"Score unscored media"}}
-            if !config.presentation_mode && can_rerun{Button{variant:ButtonVariant::Secondary,disabled:ids.is_empty(),onclick:{let ids=ids.clone();move |_|{rerun_ids.set(if selected.peek().is_empty(){ids.clone()}else{selected()});processors.set(vec![]);run.set(true);}},"Rerun Processors"}}
+            if kind!="shortvideos"{Select{id:"review-type",label:crate::i18n::t("Media type"),value:media_type(),options:vec![Choice::new("",crate::i18n::t("All")),Choice::new("image",crate::i18n::t("Images")),Choice::new("video",crate::i18n::t("Videos"))],onchange:move |v|media_type.set(v)}}
+            if kind=="nopersons"{Select{id:"review-scope",label:crate::i18n::t("Scope"),value:scope(),options:vec![Choice::new("processed",crate::i18n::t("Processed — no persons found")),Choice::new("all",crate::i18n::t("All unlinked to any person"))],onchange:move |v|scope.set(v)}}
+            Button{variant:ButtonVariant::Quiet,disabled:state.loading,onclick:move |_|pager.reload(),{crate::i18n::t("Refresh review")}}
+            if !config.presentation_mode && kind=="blur"{Button{variant:ButtonVariant::Secondary,disabled:scoring_active,onclick:move |_|scoring.set(true),{crate::i18n::t("Score unscored media")}}}
+            if !config.presentation_mode && can_rerun{Button{variant:ButtonVariant::Secondary,disabled:ids.is_empty(),onclick:{let ids=ids.clone();move |_|{rerun_ids.set(if selected.peek().is_empty(){ids.clone()}else{selected()});processors.set(vec![]);run.set(true);}},{crate::i18n::t("Rerun Processors")}}}
         }
         for task in events.snapshot.read().active.iter().filter(|t|["compute_blur_scores","process_media","cluster_persons"].contains(&t.task_type.as_str())){p{role:"status","{task.task_type}: {task.processed}/{task.total}"}}
         if !notice().is_empty(){p{role:"status","{notice}"}}
-        ResolveToolbar{path:format!("{path}/resolve"),filters,selected,total,visible:ids.clone(),shown_size,onresolved:move |value:serde_json::Value|{notice.set(format!("{} items processed.",value["removed"].as_i64().unwrap_or_default()));pager.reload();}}
-        if state.initialized && state.items.is_empty(){p{"No matching media."}}
-        InfiniteList{item_count:state.items.len(),has_more:pager.has_more(),loading:state.loading,error:state.error,cursor_key:pager.cursor_key(),onloadmore:move |_|pager.more(),div{class:"review-grid",for row in state.items{ReviewTile{key:"{row.media.id}",media:row.media.clone(),selected:selected.read().contains(&row.media.id),ontoggle:move |id|toggle(selected,id),ids:ids.clone(),caption:format!("{}{}{}",bytes(row.size),row.laplacian_score.map(|v|format!(" · Blur {v:.1}")).unwrap_or_default(),row.pixel_count.map(|v|format!(" · {:.2} MP",v as f64/1e6)).or_else(||row.media.duration.map(|v|format!(" · {v:.1}s"))).unwrap_or_default())}}}}
-        ActionDialog{open:scoring(),valid:!scoring_active,title:"Score unscored media",path:"/api/tasks/compute_blur_scores",method:Method::Post,onclose:move |_|scoring.set(false),ondone:move |_|{notice.set("Blur scoring started.".into());events.refresh();},p{"Compute blur scores for unscored media?"}}
-        ActionDialog{open:run(),title:"Rerun Processors",path:"/api/tasks/run_processors_for_media",method:Method::Post,body:Some(json!({"media_ids":rerun_ids(),"processor_names":processors()})),valid:!processors.read().is_empty(),onclose:move |_|run.set(false),ondone:move |_|{notice.set("Processing started.".into());events.refresh();},p{"{rerun_ids.read().len()} media selected."}for processor in Processor::ALL{label{input{r#type:"checkbox",checked:processors.read().iter().any(|v|v==processor.key()),onchange:move |_|{let mut values=processors.write();if let Some(i)=values.iter().position(|v|v==processor.key()){values.remove(i);}else{values.push(processor.key().into());}}}"{processor.label()}"}}}
+        ResolveToolbar{path:format!("{path}/resolve"),filters,selected,total,visible:ids.clone(),shown_size,onresolved:move |value:serde_json::Value|{notice.set(crate::i18n::tr("{0} items processed.", &[("0", format!("{:}", value["removed"].as_i64().unwrap_or_default()))]));pager.reload();}}
+        if state.initialized && state.items.is_empty(){p{{crate::i18n::t("No matching media.")}}}
+        InfiniteList{item_count:state.items.len(),has_more:pager.has_more(),loading:state.loading,error:state.error,cursor_key:pager.cursor_key(),onloadmore:move |_|pager.more(),div{class:"review-grid",for row in state.items{ReviewTile{key:"{row.media.id}",media:row.media.clone(),selected:selected.read().contains(&row.media.id),ontoggle:move |id|toggle(selected,id),ids:ids.clone(),caption:format!("{}{}{}",bytes(row.size),row.laplacian_score.map(|v|crate::i18n::tr(" · Blur {0}", &[("0", format!("{:.1}", v))])).unwrap_or_default(),row.pixel_count.map(|v|format!(" · {:.2} MP",v as f64/1e6)).or_else(||row.media.duration.map(|v|format!(" · {v:.1}s"))).unwrap_or_default())}}}}
+        ActionDialog{open:scoring(),valid:!scoring_active,title:crate::i18n::t("Score unscored media"),path:"/api/tasks/compute_blur_scores",method:Method::Post,onclose:move |_|scoring.set(false),ondone:move |_|{notice.set(crate::i18n::text("Blur scoring started.").into());events.refresh();},p{{crate::i18n::t("Compute blur scores for unscored media?")}}}
+        ActionDialog{open:run(),title:crate::i18n::t("Rerun Processors"),path:"/api/tasks/run_processors_for_media",method:Method::Post,body:Some(json!({"media_ids":rerun_ids(),"processor_names":processors()})),valid:!processors.read().is_empty(),onclose:move |_|run.set(false),ondone:move |_|{notice.set(crate::i18n::text("Processing started.").into());events.refresh();},p{{crate::i18n::tr("{0} media selected.", &[("0", format!("{:}", rerun_ids.read().len()))])}}for processor in Processor::ALL{label{input{r#type:"checkbox",checked:processors.read().iter().any(|v|v==processor.key()),onchange:move |_|{let mut values=processors.write();if let Some(i)=values.iter().position(|v|v==processor.key()){values.remove(i);}else{values.push(processor.key().into());}}}"{processor.label()}"}}}
     }}
 }

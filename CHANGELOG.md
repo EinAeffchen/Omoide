@@ -13,8 +13,12 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 - New calligraphy branding with ivory logos in dark mode, ink logos in light mode, warm paper and charcoal surfaces, terracotta controls and serif page headings.
 - Matching browser favicons, home-screen icons and desktop application icons.
+- Clearer relationship graphs with direct connections by default, readable portrait spacing, person highlighting, photo filters and zoom controls.
 
 ### Fixed
+
+- Windows executables now embed the application icon for Explorer and shortcuts.
+- Person timelines no longer skip photos or events when a day spans multiple pages. Yearly events paginate once per occurrence, including dates between photos.
 
 ## [0.7.10] - 2026-12-12
 

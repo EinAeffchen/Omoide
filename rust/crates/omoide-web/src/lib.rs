@@ -6,6 +6,7 @@ pub mod config;
 pub mod data;
 pub mod detail;
 pub mod history;
+pub mod i18n;
 pub mod interop;
 pub mod library;
 pub mod organize;
@@ -27,6 +28,8 @@ use theme::ThemeMode;
 
 #[component]
 pub fn App() -> Element {
+    let language = use_context_provider(|| Signal::new(i18n::Language::load()));
+    use_effect(move || language().apply());
     let mut boot = use_resource(RuntimeConfig::load);
     rsx! {
         document::Title { "Omoide" }
@@ -43,12 +46,12 @@ pub fn App() -> Element {
         document::Stylesheet { href: asset!("/assets/settings.css") }
         document::Stylesheet { href: asset!("/assets/layout.css") }
         match boot() {
-            None => rsx! { main { class: "boot", role: "status", "Connecting to Omoide…" } },
+            None => rsx! { main { class: "boot", role: "status", {crate::i18n::t("Connecting to Omoide…")} } },
             Some(Err(error)) => rsx! {
                 main { class: "boot",
-                    h1 { "Unable to connect to Omoide" }
+                    h1 { {crate::i18n::t("Unable to connect to Omoide")} }
                     p { role: "alert", "{error}" }
-                    button { onclick: move |_| boot.restart(), "Try again" }
+                    button { onclick: move |_| boot.restart(), {crate::i18n::t("Try again")} }
                 }
             },
             Some(Ok(config)) => rsx! { ReadyApp { config } },
@@ -58,6 +61,11 @@ pub fn App() -> Element {
 
 #[component]
 fn ReadyApp(config: RuntimeConfig) -> Element {
+    let language = use_context_provider(|| {
+        try_consume_context::<Signal<i18n::Language>>()
+            .unwrap_or_else(|| Signal::new(i18n::Language::load()))
+    });
+    use_effect(move || language().apply());
     let config = use_context_provider(|| config);
     use_context_provider(|| api::ApiClient::new(config.presentation_mode));
     use_context_provider(people::FaceReviewStore::default);
@@ -106,7 +114,7 @@ mod tests {
                 .iter()
                 .filter(|text| *text == "Configuration")
                 .count(),
-            2 // Dynamic nav labels; the page heading now lives in its static RSX template.
+            3 // Both navigation trees and the translated page heading.
         );
         let readonly = render_text("/configuration", true);
         assert!(

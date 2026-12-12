@@ -32,7 +32,7 @@ pub fn FilterPicker(
                         .map(|p| {
                             Choice::new(
                                 p.id.to_string(),
-                                p.name.unwrap_or_else(|| "Unnamed person".into()),
+                                p.name.unwrap_or_else(|| crate::i18n::text("Unnamed person").into()),
                             )
                         })
                         .collect::<Vec<_>>()
@@ -54,7 +54,7 @@ pub fn FilterPicker(
         .collect::<Vec<_>>();
     let choices = options.clone();
     rsx! {div{class:"people-filter",Autocomplete{id:format!("filter-{kind}-{}",label.replace(' ',"-")),label,value:query(),options,loading:data.pending(),oninput:move |v|query.set(v),onselect:move |v|{if let AutocompleteSelection::Existing(id)=v && let Some(choice)=choices.iter().find(|c|c.value==id){selected.write().push(choice.clone());query.set(String::new());}}}
-        div{class:"library-toolbar",for choice in selected(){Button{key:"{choice.value}",variant:ButtonVariant::Quiet,onclick:{let value=choice.value.clone();move |_|selected.write().retain(|v|v.value!=value)},"Remove {choice.label}"}}}
+        div{class:"library-toolbar",for choice in selected(){Button{key:"{choice.value}",variant:ButtonVariant::Quiet,onclick:{let value=choice.value.clone();move |_|selected.write().retain(|v|v.value!=value)},{crate::i18n::tr("Remove {0}", &[("0", choice.label.to_string())])}}}}
         if let Some(Err(e))=data(){p{role:"alert","{e}"}}
     }}
 }
@@ -180,8 +180,8 @@ pub fn TagsEditor(
             }
         });
     });
-    rsx! {section{aria_label:"Tags",if !config.presentation_mode{Autocomplete{id:format!("tag-editor-{id}"),label:"Add or create a tag",value:query(),options,disabled:busy(),loading:data.pending(),allow_create:!data.pending() && data.read().as_ref().is_some_and(Result::is_ok),oninput:move |v|query.set(v),onselect:move |v|add.call(v)}}
+    rsx! {section{aria_label:crate::i18n::t("Tags"),if !config.presentation_mode{Autocomplete{id:format!("tag-editor-{id}"),label:crate::i18n::t("Add or create a tag"),value:query(),options,disabled:busy(),loading:data.pending(),allow_create:!data.pending() && data.read().as_ref().is_some_and(Result::is_ok),oninput:move |v|query.set(v),onselect:move |v|add.call(v)}}
         if let Some(e)=error(){p{role:"alert","{e}"}}
-        div{class:"detail-tag-list",for tag in tags{div{class:"detail-tag",key:"{tag.id}",Link{to:Route::TagDetail{id:tag.id.to_string()},"{tag.name}"}if !config.presentation_mode{button{r#type:"button",aria_label:"Remove tag {tag.name}",disabled:busy(),onclick:move |_|remove.call(tag.id),"×"}}}}}
+        div{class:"detail-tag-list",for tag in tags{div{class:"detail-tag",key:"{tag.id}",Link{to:Route::TagDetail{id:tag.id.to_string()},"{tag.name}"}if !config.presentation_mode{button{r#type:"button",aria_label:crate::i18n::tr("Remove tag {0}", &[("0", tag.name.to_string())]),disabled:busy(),onclick:move |_|remove.call(tag.id),"×"}}}}}
     }}
 }

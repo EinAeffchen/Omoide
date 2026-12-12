@@ -17,6 +17,8 @@ pub struct GraphOptions {
     pub spacing: f64,
     pub fit_revision: u32,
     pub weighted_layout: bool,
+    pub zoom_revision: i32,
+    pub focus_id: Option<i64>,
 }
 impl Default for GraphOptions {
     fn default() -> Self {
@@ -28,6 +30,8 @@ impl Default for GraphOptions {
             spacing: 160.0,
             fit_revision: 0,
             weighted_layout: false,
+            zoom_revision: 0,
+            focus_id: None,
         }
     }
 }
@@ -76,7 +80,7 @@ pub fn RelationshipCanvas(
         node.profile_thumbnail = node.profile_thumbnail.as_deref().map(super::thumbnail_url);
     }
     let payload = serde_json::to_string(&Data { graph, options }).unwrap_or_default();
-    rsx! { Canvas { kind: Kind::Graph, payload, label: "Person relationships", onevent } }
+    rsx! { Canvas { kind: Kind::Graph, payload, label: crate::i18n::t("Person relationships"), onevent } }
 }
 
 #[cfg(test)]

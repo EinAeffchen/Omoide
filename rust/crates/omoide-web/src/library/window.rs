@@ -60,7 +60,7 @@ pub fn WindowedMediaGrid(
     let start = value.start.min(end);
     rsx! {div{id,onmounted:move |_|mounted.set(true),"data-loaded-count":"{count}",
         div{style:"height:{value.top}px",aria_hidden:"true"}
-        div{class:"media-grid",aria_label:format!("Media gallery, items {} through {} of {count}",start+1,end),
+        div{class:"media-grid",aria_label:crate::i18n::tr("Media gallery, items {0} through {1} of {2}", &[("0", format!("{:}", start+1)), ("1", format!("{:}", end)), ("2", format!("{:}", count))]),
             for item in &items[start..end]{MediaCard{key:"{item.id}",media:item.clone(),list_key:list_key.clone(),navigation_ids:ids.clone()}}
         }
         div{style:"height:{value.bottom}px",aria_hidden:"true"}

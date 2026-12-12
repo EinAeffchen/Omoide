@@ -42,7 +42,7 @@ pub fn MediaDetailPage(id: String, params: RouteQuery) -> Element {
     match id.parse::<i64>() {
         Ok(id) => rsx! {for key in [id]{DetailRoute{key:"{key}",id:key,params:params.clone(),tab}}},
         Err(_) => {
-            rsx! {section{class:"page",h1{"Media"}p{role:"alert","Invalid media ID."}Link{to:Route::Home{params:RouteQuery::default()},"Return to library"}}}
+            rsx! {section{class:"page",h1{{crate::i18n::t("Media")}}p{role:"alert",{crate::i18n::t("Invalid media ID.")}}Link{to:Route::Home{params:RouteQuery::default()},{crate::i18n::t("Return to library")}}}}
         }
     }
 }
@@ -201,15 +201,15 @@ fn DetailRoute(id: i64, params: RouteQuery, mut tab: Signal<String>) -> Element 
                 "convert" => api.convert_media(id, &mode()).await.map(|task| {
                     task_id.set(Some(task.id));
                     events.refresh();
-                    toast.push(Tone::Success, "Conversion started.");
+                    toast.push(Tone::Success, crate::i18n::text("Conversion started."));
                 }),
                 _ => api.detail_action(id, &kind).await.map(|_| {
                     toast.push(
                         Tone::Success,
                         if kind == "xmp" {
-                            "XMP sidecar exported."
+                            crate::i18n::text("XMP sidecar exported.")
                         } else {
-                            "Opened."
+                            crate::i18n::text("Opened.")
                         },
                     )
                 }),
@@ -220,11 +220,11 @@ fn DetailRoute(id: i64, params: RouteQuery, mut tab: Signal<String>) -> Element 
                     if !["favorite", "deleteRecord", "deleteFile"].contains(&kind.as_str()) {
                         notice.set(Some(
                             if kind == "xmp" {
-                                "XMP sidecar exported."
+                                crate::i18n::text("XMP sidecar exported.")
                             } else if kind == "convert" {
-                                "Conversion started."
+                                crate::i18n::text("Conversion started.")
                             } else {
-                                "Opened."
+                                crate::i18n::text("Opened.")
                             }
                             .into(),
                         ));
@@ -245,29 +245,29 @@ fn DetailRoute(id: i64, params: RouteQuery, mut tab: Signal<String>) -> Element 
     let title = current
         .as_ref()
         .map(|d| d.media.filename.clone())
-        .unwrap_or_else(|| "Media".into());
+        .unwrap_or_else(|| crate::i18n::text("Media").into());
     let task = task_state();
     let show_info = info() && current.is_some();
-    rsx! {document::Title{"{title} · Omoide"}
-        Dialog{open:true,title:"Media detail",class:"media-detail-dialog",busy:busy(),onclose:move |_|close.call(()),onkeydown:move |event:KeyboardEvent|{if busy() || !action.read().is_empty() || editing_focus(){return;}let target=match event.key(){Key::ArrowLeft=>previous,Key::ArrowRight=>next,_=>None};if target.is_some(){event.prevent_default();go.call(target);}},
+    rsx! {document::Title{{crate::i18n::tr("{0} · Omoide", &[("0", title.to_string())])}}
+        Dialog{open:true,title:crate::i18n::t("Media detail"),class:"media-detail-dialog",busy:busy(),onclose:move |_|close.call(()),onkeydown:move |event:KeyboardEvent|{if busy() || !action.read().is_empty() || editing_focus(){return;}let target=match event.key(){Key::ArrowLeft=>previous,Key::ArrowRight=>next,_=>None};if target.is_some(){event.prevent_default();go.call(target);}},
             // One toolbar (U5): back to the results, previous/next with the
             // position, favorite and everything else under More.
             div{class:if show_info{"media-viewer info-open"}else{"media-viewer"},
-                div{class:"viewer-toolbar",role:"toolbar",aria_label:"Media viewer",
-                    IconButton{label:"Back to results",icon:IconKind::ArrowLeft,onclick:move |_|close.call(())}
+                div{class:"viewer-toolbar",role:"toolbar",aria_label:crate::i18n::t("Media viewer"),
+                    IconButton{label:crate::i18n::t("Back to results"),icon:IconKind::ArrowLeft,onclick:move |_|close.call(())}
                     div{class:"viewer-stepper",
-                        IconButton{label:"Previous media",icon:IconKind::ChevronLeft,disabled:previous.is_none() || fetch.pending(),onclick:move |_|go.call(previous)}
-                        if let Some(i)=index{span{class:"viewer-position",aria_label:"Item {i+1} of {navigation.ids.len()}","{i+1} / {navigation.ids.len()}"}}
-                        IconButton{label:"Next media",icon:IconKind::ChevronRight,disabled:next.is_none() || fetch.pending(),onclick:move |_|go.call(next)}
+                        IconButton{label:crate::i18n::t("Previous media"),icon:IconKind::ChevronLeft,disabled:previous.is_none() || fetch.pending(),onclick:move |_|go.call(previous)}
+                        if let Some(i)=index{span{class:"viewer-position",aria_label:crate::i18n::tr("Item {0} of {1}", &[("0", format!("{:}", i+1)), ("1", format!("{:}", navigation.ids.len()))]),"{i+1} / {navigation.ids.len()}"}}
+                        IconButton{label:crate::i18n::t("Next media"),icon:IconKind::ChevronRight,disabled:next.is_none() || fetch.pending(),onclick:move |_|go.call(next)}
                     }
                     strong{class:"viewer-title",title:title.clone(),"{title}"}
                     if let Some(detail)=current.clone(){
                         if !config.presentation_mode{
-                            button{r#type:"button",class:if detail.media.is_favorite{"ui-icon-button viewer-favorite is-favorite"}else{"ui-icon-button viewer-favorite"},aria_pressed:detail.media.is_favorite.to_string(),aria_label:if detail.media.is_favorite{"Remove from favorites"}else{"Add to favorites"},title:if detail.media.is_favorite{"Remove from favorites"}else{"Add to favorites"},disabled:busy(),onclick:move |_|mutation.call("favorite".into()),Icon{kind:IconKind::Heart}}
+                            button{r#type:"button",class:if detail.media.is_favorite{"ui-icon-button viewer-favorite is-favorite"}else{"ui-icon-button viewer-favorite"},aria_pressed:detail.media.is_favorite.to_string(),aria_label:if detail.media.is_favorite{crate::i18n::t("Remove from favorites")}else{crate::i18n::t("Add to favorites")},title:if detail.media.is_favorite{crate::i18n::t("Remove from favorites")}else{crate::i18n::t("Add to favorites")},disabled:busy(),onclick:move |_|mutation.call("favorite".into()),Icon{kind:IconKind::Heart}}
                         }
-                        IconButton{label:if info(){"Hide details"}else{"Show details"},icon:IconKind::Info,onclick:move |_|{let v=!info();info.set(v);crate::library::save_preference("viewerInfoOpen",if v{"true"}else{"false"});}}
+                        IconButton{label:if info(){crate::i18n::t("Hide details")}else{crate::i18n::t("Show details")},icon:IconKind::Info,onclick:move |_|{let v=!info();info.set(v);crate::library::save_preference("viewerInfoOpen",if v{"true"}else{"false"});}}
                         if !config.presentation_mode{
-                            Menu{label:"More",options:more_actions(&detail,binary),onselect:move |key:String|{
+                            Menu{label:crate::i18n::t("More"),options:more_actions(&detail,binary),onselect:move |key:String|{
                                 match key.as_str(){"convert"=>{mode.set(String::new());acknowledged.set(false);error.set(None);action.set("convert".into());}
                                     "deleteRecord" | "deleteFile"=>{error.set(None);action.set(key);}
                                     _=>mutation.call(key)}
@@ -276,37 +276,37 @@ fn DetailRoute(id: i64, params: RouteQuery, mut tab: Signal<String>) -> Element 
                     }
                 }
                 div{class:"viewer-stage",ontouchstart:move |e|{if let Some(t)=e.touches().first(){let p=t.client_coordinates();touch.set(Some((p.x,p.y)));}},ontouchend:move |e|{if let (Some((x,y)),Some(t))=(touch(),e.touches_changed().first()){let p=t.client_coordinates();if (p.x-x).abs()>50.0 && (p.x-x).abs()>(p.y-y).abs()*1.5{go.call(if p.x<x{next}else{previous});}}touch.set(None);},
-                    if let Some(Err(e))=fetch(){div{class:"viewer-message",p{role:"alert","{e}"}Button{onclick:move |_|fetch.restart(),"Retry media"}}}
-                    if current.is_none() && fetch.pending(){p{class:"viewer-message",role:"status","Loading media…"}}
+                    if let Some(Err(e))=fetch(){div{class:"viewer-message",p{role:"alert","{e}"}Button{onclick:move |_|fetch.restart(),{crate::i18n::t("Retry media")}}}}
+                    if current.is_none() && fetch.pending(){p{class:"viewer-message",role:"status",{crate::i18n::t("Loading media…")}}}
                     if let Some(detail)=current.clone(){viewer::MediaDisplay{media:detail.media.clone(),converted:detail.converted_available}}
                     // Messages stay visible with the details panel closed (U5).
                     div{class:"viewer-notices",
                         if action().is_empty(){if let Some(e)=error(){p{role:"alert","{e}"}}}
                         if let Some(message)=notice(){p{role:"status","{message}"}}
-                        if let Some(Err(e))=task_poll(){p{role:"alert","Could not refresh conversion status: {e}"}Button{onclick:move |_|task_poll.restart(),"Retry conversion status"}}
-                        if let Some(task)=task.clone(){p{role:"status","Conversion: {task.status:?} · {task.processed}%"}}
+                        if let Some(Err(e))=task_poll(){p{role:"alert",{crate::i18n::tr("Could not refresh conversion status: {0}", &[("0", format!("{:}", e))])}}Button{onclick:move |_|task_poll.restart(),{crate::i18n::t("Retry conversion status")}}}
+                        if let Some(task)=task.clone(){p{role:"status",{crate::i18n::tr("Conversion: {0} · {1}%", &[("0", format!("{:?}", task.status)), ("1", format!("{:}", task.processed))])}}}
                     }
-                    if hint() && (previous.is_some() || next.is_some()){div{class:"swipe-hint",p{"Swipe left or right to browse media."}Button{variant:ButtonVariant::Quiet,onclick:move |_|{hint.set(false);session_mark("swipeHintShown");},"Got it"}}}
+                    if hint() && (previous.is_some() || next.is_some()){div{class:"swipe-hint",p{{crate::i18n::t("Swipe left or right to browse media.")}}Button{variant:ButtonVariant::Quiet,onclick:move |_|{hint.set(false);session_mark("swipeHintShown");},{crate::i18n::t("Got it")}}}}
                 }
-                if show_info{aside{class:"viewer-info",aria_label:"Details",
+                if show_info{aside{class:"viewer-info",aria_label:crate::i18n::t("Details"),
                     if let Some(detail)=current{
                         header{class:"detail-header",h1{"{detail.media.filename}"}
-                            if let Some(raw)=detail.media.derived_from_id{Link{to:Route::MediaDetail{id:raw.to_string(),params:RouteQuery::default()},"View RAW original"}}
+                            if let Some(raw)=detail.media.derived_from_id{Link{to:Route::MediaDetail{id:raw.to_string(),params:RouteQuery::default()},{crate::i18n::t("View RAW original")}}}
                         }
                         ContentTabs{detail,tab}
                     }
                 }}
             }
         }
-        Dialog{open:!action().is_empty(),busy:busy(),title:match action().as_str(){"convert"=>"Convert to a playable MP4?","deleteFile"=>"Delete file from disk?",_=>"Remove from library?"},onclose:move |_|action.set(String::new()),
+        Dialog{open:!action().is_empty(),busy:busy(),title:match action().as_str(){"convert"=>crate::i18n::text("Convert to a playable MP4?"),"deleteFile"=>crate::i18n::text("Delete file from disk?"),_=>crate::i18n::text("Remove from library?")},onclose:move |_|action.set(String::new()),
             if let Some(e)=error(){p{role:"alert","{e}"}}
             if action()=="convert"{
-                p{"Converting re-encodes the video and can take a while."}
-                label{input{r#type:"radio",name:"conversion-mode",checked:mode()=="keep_original",disabled:busy(),onchange:move |_|{mode.set("keep_original".into());acknowledged.set(false);}}"Keep the original — store a playable copy in Omoide's data folder"}
-                label{input{r#type:"radio",name:"conversion-mode",checked:mode()=="replace_original",disabled:busy(),onchange:move |_|{mode.set("replace_original".into());acknowledged.set(false);}}"Replace the original — delete it after successful conversion"}
-                if mode()=="replace_original"{label{input{r#type:"checkbox",checked:acknowledged(),disabled:busy(),onchange:move |e|acknowledged.set(e.checked())}"I understand that the original file will be permanently deleted."}}
-            }else if action()=="deleteFile"{p{"The file will be permanently deleted from disk. This cannot be undone."}}else{p{"The database record is removed. The file is kept and can be re-imported by scanning."}}
-            div{class:"ui-dialog-actions",Button{disabled:busy(),variant:ButtonVariant::Quiet,onclick:move |_|action.set(String::new()),"Cancel"}Button{loading:busy(),variant:if action()=="convert"{ButtonVariant::Primary}else{ButtonVariant::Danger},disabled:action()=="convert" && !(mode()=="keep_original" || (mode()=="replace_original" && acknowledged())),onclick:move |_|mutation.call(action()),if action()=="convert"{"Confirm conversion"}else if action()=="deleteFile"{"Delete file permanently"}else{"Remove record"}}}
+                p{{crate::i18n::t("Converting re-encodes the video and can take a while.")}}
+                label{input{r#type:"radio",name:"conversion-mode",checked:mode()=="keep_original",disabled:busy(),onchange:move |_|{mode.set("keep_original".into());acknowledged.set(false);}}{crate::i18n::t("Keep the original — store a playable copy in Omoide's data folder")}}
+                label{input{r#type:"radio",name:"conversion-mode",checked:mode()=="replace_original",disabled:busy(),onchange:move |_|{mode.set("replace_original".into());acknowledged.set(false);}}{crate::i18n::t("Replace the original — delete it after successful conversion")}}
+                if mode()=="replace_original"{label{input{r#type:"checkbox",checked:acknowledged(),disabled:busy(),onchange:move |e|acknowledged.set(e.checked())}{crate::i18n::t("I understand that the original file will be permanently deleted.")}}}
+            }else if action()=="deleteFile"{p{{crate::i18n::t("The file will be permanently deleted from disk. This cannot be undone.")}}}else{p{{crate::i18n::t("The database record is removed. The file is kept and can be re-imported by scanning.")}}}
+            div{class:"ui-dialog-actions",Button{disabled:busy(),variant:ButtonVariant::Quiet,onclick:move |_|action.set(String::new()),{crate::i18n::t("Cancel")}}Button{loading:busy(),variant:if action()=="convert"{ButtonVariant::Primary}else{ButtonVariant::Danger},disabled:action()=="convert" && !(mode()=="keep_original" || (mode()=="replace_original" && acknowledged())),onclick:move |_|mutation.call(action()),if action()=="convert"{{crate::i18n::t("Confirm conversion")}}else if action()=="deleteFile"{{crate::i18n::t("Delete file permanently")}}else{{crate::i18n::t("Remove record")}}}}
         }
     }
 }
@@ -316,28 +316,28 @@ fn ContentTabs(detail: MediaDetail, mut tab: Signal<String>) -> Element {
     let video = detail.media.duration.is_some();
     let mut options = vec![];
     if video {
-        options.push(Choice::new("scenes", "Scenes"));
+        options.push(Choice::new("scenes", crate::i18n::text("Scenes")));
     }
-    options.push(Choice::new("similar", "Similar"));
+    options.push(Choice::new("similar", crate::i18n::text("Similar")));
     if config.enable_people {
         options.push(Choice::new(
             "people",
-            format!("People ({})", detail.persons.len()),
+            crate::i18n::tr("People ({0})", &[("0", format!("{:}", detail.persons.len()))]),
         ));
     }
     options.extend([
-        Choice::new("tags", "Tags"),
-        Choice::new("exif", "Exif Data"),
+        Choice::new("tags", crate::i18n::text("Tags")),
+        Choice::new("exif", crate::i18n::text("Exif Data")),
     ]);
     if !config.presentation_mode {
-        options.push(Choice::new("processors", "Processors"));
+        options.push(Choice::new("processors", crate::i18n::text("Processors")));
     }
     let active = if options.iter().any(|c| c.value == tab()) {
         tab()
     } else {
         options[0].value.clone()
     };
-    rsx! {section{class:"detail-tabs",Tabs{id:"media-tabs",label:"Media content tabs",selected:active.clone(),options,onchange:move |v|tab.set(v)}div{role:"tabpanel",id:"media-tabs-panel-{active}",aria_labelledby:"media-tabs-tab-{active}",match active.as_str(){"scenes"=>rsx!{scenes::SceneManager{duration:detail.media.duration.unwrap_or_default(),persons:detail.persons}},"people"=>rsx!{people::DetectedPeople{detail}},"tags"=>rsx!{tabs::MediaTags{tags:detail.media.tags}},"exif"=>rsx!{tabs::MediaExif{}},"processors"=>rsx!{tabs::MediaProcessors{}},_=>rsx!{tabs::RelatedContent{}}}}}}
+    rsx! {section{class:"detail-tabs",Tabs{id:"media-tabs",label:crate::i18n::t("Media content tabs"),selected:active.clone(),options,onchange:move |v|tab.set(v)}div{role:"tabpanel",id:"media-tabs-panel-{active}",aria_labelledby:"media-tabs-tab-{active}",match active.as_str(){"scenes"=>rsx!{scenes::SceneManager{duration:detail.media.duration.unwrap_or_default(),persons:detail.persons}},"people"=>rsx!{people::DetectedPeople{detail}},"tags"=>rsx!{tabs::MediaTags{tags:detail.media.tags}},"exif"=>rsx!{tabs::MediaExif{}},"processors"=>rsx!{tabs::MediaProcessors{}},_=>rsx!{tabs::RelatedContent{}}}}}}
 }
 fn editing_focus() -> bool {
     #[cfg(target_arch = "wasm32")]
@@ -381,18 +381,18 @@ fn session_mark(key: &str) {
 }
 /// Less frequent viewer actions, in the order of the former button row.
 fn more_actions(detail: &MediaDetail, binary: bool) -> Vec<Choice> {
-    let mut actions = vec![Choice::new("xmp", "Export XMP sidecar")];
+    let mut actions = vec![Choice::new("xmp", crate::i18n::text("Export XMP sidecar"))];
     if detail.tinge_available {
-        actions.push(Choice::new("open-tinge", "Open in Tinge"));
+        actions.push(Choice::new("open-tinge", crate::i18n::text("Open in Tinge")));
     }
     if binary {
-        actions.push(Choice::new("open-file", "Open file"));
-        actions.push(Choice::new("open-folder", "Open folder"));
+        actions.push(Choice::new("open-file", crate::i18n::text("Open file")));
+        actions.push(Choice::new("open-folder", crate::i18n::text("Open folder")));
     }
     if detail.media.duration.is_some() {
-        actions.push(Choice::new("convert", "Convert…"));
+        actions.push(Choice::new("convert", crate::i18n::text("Convert…")));
     }
-    actions.push(Choice::new("deleteRecord", "Remove from library…"));
-    actions.push(Choice::new("deleteFile", "Delete file…"));
+    actions.push(Choice::new("deleteRecord", crate::i18n::text("Remove from library…")));
+    actions.push(Choice::new("deleteFile", crate::i18n::text("Delete file…")));
     actions
 }

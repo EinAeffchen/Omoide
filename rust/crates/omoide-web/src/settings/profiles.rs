@@ -59,7 +59,7 @@ pub fn Profiles(mut selected: Signal<Option<String>>, mut active: Signal<String>
             match result {
                 Ok(_) => {
                     if kind == "create" {
-                        super::reload_interface("Profile created.");
+                        super::reload_interface(crate::i18n::text("Profile created."));
                     } else {
                         if kind == "add" {
                             selected.set(Some(path));
@@ -69,9 +69,9 @@ pub fn Profiles(mut selected: Signal<Option<String>>, mut active: Signal<String>
                         revision += 1;
                         message.set(Some(
                             if kind == "add" {
-                                "Profile added. Select it and Save to switch."
+                                crate::i18n::text("Profile added. Select it and Save to switch.")
                             } else {
-                                "Profile removed from the list. Its files are kept."
+                                crate::i18n::text("Profile removed from the list. Its files are kept.")
                             }
                             .into(),
                         ));
@@ -81,13 +81,13 @@ pub fn Profiles(mut selected: Signal<Option<String>>, mut active: Signal<String>
             }
         });
     });
-    rsx! {section{aria_label:"Profiles",h2{"Active Profile"}p{class:"setting-path","{active}"}
-        if let Some(Ok(health))=health(){if !health.active_exists || !health.has_db{p{role:"alert","The active profile looks missing or empty. Enter its new location below, select it, then Save to relink."}}}
-        if blocked{p{role:"status","Profile changes are unavailable while processing is active or task status is unknown."}Button{variant:ButtonVariant::Quiet,onclick:move |_|events.refresh(),"Refresh task status"}}
+    rsx! {section{aria_label:crate::i18n::t("Profiles"),h2{{crate::i18n::t("Active Profile")}}p{class:"setting-path","{active}"}
+        if let Some(Ok(health))=health(){if !health.active_exists || !health.has_db{p{role:"alert",{crate::i18n::t("The active profile looks missing or empty. Enter its new location below, select it, then Save to relink.")}}}}
+        if blocked{p{role:"status",{crate::i18n::t("Profile changes are unavailable while processing is active or task status is unknown.")}}Button{variant:ButtonVariant::Quiet,onclick:move |_|events.refresh(),{crate::i18n::t("Refresh task status")}}}
         if let Some(error)=error(){p{role:"alert","{error}"}}if let Some(message)=message(){p{role:"status","{message}"}}
-        if let Some(Err(e))=profiles(){p{role:"alert","{e}"}Button{variant:ButtonVariant::Secondary,onclick:move |_|profiles.restart(),"Retry profiles"}}
-        if let Some(Ok(profiles))=profiles(){h2{"All Profiles"}for profile in profiles.profiles{div{class:"profile-entry",key:"{profile.path}",label{input{r#type:"radio",name:"settings-profile",aria_label:format!("Select profile {}",profile.name),checked:selected.read().as_deref()==Some(profile.path.as_str()),disabled:blocked || busy(),onchange:{let path=profile.path.clone();move |_|selected.set(Some(path.clone()))}}strong{"{profile.name}"}span{class:"setting-path","{profile.path}"}}Button{variant:ButtonVariant::Quiet,disabled:blocked || busy() || profile.path==profiles.active_path,onclick:{let path=profile.path.clone();move |_|action.call(("remove".into(),path.clone()))},"Remove profile {profile.name}"}}}}
-        if selected.read().as_ref().is_some_and(|path|path!=&active()){p{role:"status","The selected profile becomes active when you Save."}}
-        fieldset{disabled:blocked || busy(),class:"action-fields",h2{"Add or create a profile"}TextField{id:"new-profile-name",label:"Profile name",value:name(),oninput:move |v|name.set(v)}TextField{id:"new-profile-path",label:"Profile directory",value:path(),oninput:move |v|path.set(v),hint:"Enter an absolute path, or browse in the desktop app."}DirectoryPickerButton{disabled:blocked || busy(),onselect:move |v|path.set(v)}div{class:"library-toolbar",Button{disabled:path.read().trim().is_empty(),onclick:move |_|action.call(("add".into(),path())),"Add Existing"}Button{disabled:path.read().trim().is_empty() || name.read().trim().is_empty(),onclick:move |_|action.call(("create".into(),path())),"Create profile"}Button{variant:ButtonVariant::Secondary,disabled:path.read().trim().is_empty(),onclick:move |_|selected.set(Some(path().trim().to_owned())),"Select relocated profile"}}}
+        if let Some(Err(e))=profiles(){p{role:"alert","{e}"}Button{variant:ButtonVariant::Secondary,onclick:move |_|profiles.restart(),{crate::i18n::t("Retry profiles")}}}
+        if let Some(Ok(profiles))=profiles(){h2{{crate::i18n::t("All Profiles")}}for profile in profiles.profiles{div{class:"profile-entry",key:"{profile.path}",label{input{r#type:"radio",name:"settings-profile",aria_label:crate::i18n::tr("Select profile {0}", &[("0", profile.name.to_string())]),checked:selected.read().as_deref()==Some(profile.path.as_str()),disabled:blocked || busy(),onchange:{let path=profile.path.clone();move |_|selected.set(Some(path.clone()))}}strong{"{profile.name}"}span{class:"setting-path","{profile.path}"}}Button{variant:ButtonVariant::Quiet,disabled:blocked || busy() || profile.path==profiles.active_path,onclick:{let path=profile.path.clone();move |_|action.call(("remove".into(),path.clone()))},{crate::i18n::tr("Remove profile {0}", &[("0", profile.name.to_string())])}}}}}
+        if selected.read().as_ref().is_some_and(|path|path!=&active()){p{role:"status",{crate::i18n::t("The selected profile becomes active when you Save.")}}}
+        fieldset{disabled:blocked || busy(),class:"action-fields",h2{{crate::i18n::t("Add or create a profile")}}TextField{id:"new-profile-name",label:crate::i18n::t("Profile name"),value:name(),oninput:move |v|name.set(v)}TextField{id:"new-profile-path",label:crate::i18n::t("Profile directory"),value:path(),oninput:move |v|path.set(v),hint:crate::i18n::t("Enter an absolute path, or browse in the desktop app.")}DirectoryPickerButton{disabled:blocked || busy(),onselect:move |v|path.set(v)}div{class:"library-toolbar",Button{disabled:path.read().trim().is_empty(),onclick:move |_|action.call(("add".into(),path())),{crate::i18n::t("Add Existing")}}Button{disabled:path.read().trim().is_empty() || name.read().trim().is_empty(),onclick:move |_|action.call(("create".into(),path())),{crate::i18n::t("Create profile")}}Button{variant:ButtonVariant::Secondary,disabled:path.read().trim().is_empty(),onclick:move |_|selected.set(Some(path().trim().to_owned())),{crate::i18n::t("Select relocated profile")}}}}
     }}
 }

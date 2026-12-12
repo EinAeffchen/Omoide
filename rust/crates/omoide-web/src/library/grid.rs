@@ -59,9 +59,9 @@ pub fn MediaListPage(collection: String, params: RouteQuery) -> Element {
     let config = use_context::<RuntimeConfig>();
     let mut expanded = use_signal(|| false);
     let title = match collection.as_str() {
-        "images" => "Images",
-        "videos" => "Videos",
-        _ => "Favorites",
+        "images" => crate::i18n::text("Images"),
+        "videos" => crate::i18n::text("Videos"),
+        _ => crate::i18n::text("Favorites"),
     };
     let sorts = LIBRARY_SORTS
         .into_iter()
@@ -101,17 +101,17 @@ pub fn MediaListPage(collection: String, params: RouteQuery) -> Element {
             _ => Route::Favorites { params },
         });
     });
-    rsx! {document::Title{"{title} - Omoide"}section{class:"page library-page",h1{"{title}"}
+    rsx! {document::Title{{crate::i18n::tr("{0} - Omoide", &[("0", title.to_string())])}}section{class:"page library-page",h1{"{title}"}
         div{class:"library-toolbar",
-            Select{id:"library-sort",label:"Sort by",value:sort,options:sorts.into_iter().map(|(k,v)|Choice::new(k,v)).collect(),onchange:{let params=params.clone();move |value:String|{
+            Select{id:"library-sort",label:crate::i18n::t("Sort by"),value:sort,options:sorts.into_iter().map(|(k,v)|Choice::new(k,crate::i18n::t(v))).collect(),onchange:{let params=params.clone();move |value:String|{
                 save_preference("mediaSortOrder",&value);update.call(params.updated(&[("sort",Some(value))]));
             }}}
-            button{r#type:"button",class:"ui-button secondary",aria_expanded:expanded().to_string(),aria_controls:"library-filters",onclick:move |_|expanded.toggle(),"Filters ({count})" span{class:if expanded(){"filter-chevron expanded"}else{"filter-chevron"},crate::ui::Icon{kind:crate::ui::IconKind::ChevronRight}}}
+            button{r#type:"button",class:"ui-button secondary",aria_expanded:expanded().to_string(),aria_controls:"library-filters",onclick:move |_|expanded.toggle(),{crate::i18n::tr("Filters ({0})", &[("0", format!("{:}", count))])} span{class:if expanded(){"filter-chevron expanded"}else{"filter-chevron"},crate::ui::Icon{kind:crate::ui::IconKind::ChevronRight}}}
             if !config.presentation_mode{super::SelectionControls{}}
             super::DensityToggle{}
         }
         div{id:"library-filters",hidden:!expanded(),
-            MediaFilters{key:"{params}",params:params.clone(),video:title!="Images",favorites:title=="Favorites",onapply:move |p|update.call(p)}
+            MediaFilters{key:"{params}",params:params.clone(),video:title!=crate::i18n::text("Images"),favorites:title==crate::i18n::text("Favorites"),onapply:move |p|update.call(p)}
         }
         for (key,spec) in [(spec.key(),spec)]{CursorMediaGrid{key:"{key}",spec}}
     }}
@@ -154,17 +154,17 @@ fn MediaFilters(
             ("orientation",optional(orientation())),("favorite",optional(favorite())),("filename",optional(filename())),
         ]));
     },
-        label{class:"ui-field","Minimum resolution (MP)" input{r#type:"number",min:"0",step:"any",value:min_pixels(),oninput:move |e|min_pixels.set(e.value())}}
-        label{class:"ui-field","Maximum resolution (MP)" input{r#type:"number",min:"0",step:"any",value:max_pixels(),oninput:move |e|max_pixels.set(e.value())}}
-        Select{id:"library-orientation",label:"Orientation",value:orientation(),options:vec![Choice::new("","Any orientation"),Choice::new("landscape","Landscape"),Choice::new("portrait","Portrait"),Choice::new("square","Square")],onchange:move |v|orientation.set(v)}
+        label{class:"ui-field",{crate::i18n::t("Minimum resolution (MP)")} input{r#type:"number",min:"0",step:"any",value:min_pixels(),oninput:move |e|min_pixels.set(e.value())}}
+        label{class:"ui-field",{crate::i18n::t("Maximum resolution (MP)")} input{r#type:"number",min:"0",step:"any",value:max_pixels(),oninput:move |e|max_pixels.set(e.value())}}
+        Select{id:"library-orientation",label:crate::i18n::t("Orientation"),value:orientation(),options:vec![Choice::new("",crate::i18n::t("Any orientation")),Choice::new("landscape",crate::i18n::t("Landscape")),Choice::new("portrait",crate::i18n::t("Portrait")),Choice::new("square",crate::i18n::t("Square"))],onchange:move |v|orientation.set(v)}
         if video{
-            label{class:"ui-field","Minimum length (seconds)" input{r#type:"number",min:"0",step:"any",value:min_duration(),oninput:move |e|min_duration.set(e.value())}}
-            label{class:"ui-field","Maximum length (seconds)" input{r#type:"number",min:"0",step:"any",value:max_duration(),oninput:move |e|max_duration.set(e.value())}}
+            label{class:"ui-field",{crate::i18n::t("Minimum length (seconds)")} input{r#type:"number",min:"0",step:"any",value:min_duration(),oninput:move |e|min_duration.set(e.value())}}
+            label{class:"ui-field",{crate::i18n::t("Maximum length (seconds)")} input{r#type:"number",min:"0",step:"any",value:max_duration(),oninput:move |e|max_duration.set(e.value())}}
         }
-        if !favorites{Select{id:"library-favorite-filter",label:"Favorites",value:favorite(),options:vec![Choice::new("","All media"),Choice::new("true","Favorites only"),Choice::new("false","Non-favorites only")],onchange:move |v|favorite.set(v)}}
-        crate::ui::TextField{id:"library-filename",label:"Filename contains",value:filename(),placeholder:"Name or extension, e.g. .jpg",oninput:move |v|filename.set(v)}
-        div{class:"library-filter-actions",Button{kind:"submit","Apply filters"}Button{variant:ButtonVariant::Quiet,onclick:move |_|onapply.call(clear_params.updated(&FILTER_KEYS.map(|key|(key,None)))),"Clear filters"}}
-        p{class:"library-filter-hint","Resolution is width x height in megapixels (MP); 1920 x 1080 is about 2.07 MP. Media with unknown dimensions is excluded when a resolution or orientation filter is active."}
+        if !favorites{Select{id:"library-favorite-filter",label:crate::i18n::t("Favorites"),value:favorite(),options:vec![Choice::new("",crate::i18n::t("All media")),Choice::new("true",crate::i18n::t("Favorites only")),Choice::new("false",crate::i18n::t("Non-favorites only"))],onchange:move |v|favorite.set(v)}}
+        crate::ui::TextField{id:"library-filename",label:crate::i18n::t("Filename contains"),value:filename(),placeholder:crate::i18n::t("Name or extension, e.g. .jpg"),oninput:move |v|filename.set(v)}
+        div{class:"library-filter-actions",Button{kind:"submit",{crate::i18n::t("Apply filters")}}Button{variant:ButtonVariant::Quiet,onclick:move |_|onapply.call(clear_params.updated(&FILTER_KEYS.map(|key|(key,None)))),{crate::i18n::t("Clear filters")}}}
+        p{class:"library-filter-hint",{crate::i18n::t("Resolution is width x height in megapixels (MP); 1920 x 1080 is about 2.07 MP. Media with unknown dimensions is excluded when a resolution or orientation filter is active.")}}
     }}
 }
 
@@ -242,25 +242,25 @@ pub fn CursorMediaGrid(spec: LibraryQuery, #[props(default)] refresh_token: u64)
     let data = state();
     let list_ids = Rc::new(data.items.iter().map(|item| item.id).collect::<Vec<_>>());
     let empty = if prefix == "images" {
-        "No images found"
+        crate::i18n::text("No images found")
     } else if prefix == "videos" {
-        "No videos found"
+        crate::i18n::text("No videos found")
     } else if prefix == "favorites" {
-        "No favorites yet"
+        crate::i18n::text("No favorites yet")
     } else {
-        "No media found"
+        crate::i18n::text("No media found")
     };
     rsx! {
         // Lists refresh on demand only when a finished task changed them (U3).
         if version!=seen(){div{class:"library-refresh",role:"status",
-            Button{variant:ButtonVariant::Primary,disabled:data.loading,onclick:move |_|{store.invalidate(&prefix);seen.set(version);fetch.call(true);},"New items — Refresh"}
+            Button{variant:ButtonVariant::Primary,disabled:data.loading,onclick:move |_|{store.invalidate(&prefix);seen.set(version);fetch.call(true);},{crate::i18n::t("New items — Refresh")}}
         }}
-        if !data.initialized && data.loading{div{class:"media-grid",aria_label:"Loading media",for index in 0..10{div{key:"{index}",Skeleton{height:"200px"}}}}}
-        if data.items.is_empty() && data.initialized && !data.loading && data.error.is_none(){div{class:"empty-state",h2{"{empty}"}p{if empty=="No favorites yet"{"Mark images or videos as favorites to see them here."}else{"Try adjusting your filters or adding new media."}}}}
+        if !data.initialized && data.loading{div{class:"media-grid",aria_label:crate::i18n::t("Loading media"),for index in 0..10{div{key:"{index}",Skeleton{height:"200px"}}}}}
+        if data.items.is_empty() && data.initialized && !data.loading && data.error.is_none(){div{class:"empty-state",h2{"{empty}"}p{if empty==crate::i18n::text("No favorites yet"){{crate::i18n::t("Mark images or videos as favorites to see them here.")}}else{{crate::i18n::t("Try adjusting your filters or adding new media.")}}}}}
         InfiniteList{item_count:data.items.len(),has_more:data.has_more(),loading:data.loading,error:data.error.clone(),cursor_key:Some(format!("{}:{}",data.generation,data.cursor.as_deref().unwrap_or("first"))),onloadmore:move |_|fetch.call(false),
-            if data.items.len()>200{Button{variant:ButtonVariant::Quiet,onclick:move |_|show_all.toggle(),if show_all(){"Use windowed scrolling"}else{"Show all loaded items"}}}
+            if data.items.len()>200{Button{variant:ButtonVariant::Quiet,onclick:move |_|show_all.toggle(),if show_all(){{crate::i18n::t("Use windowed scrolling")}}else{{crate::i18n::t("Show all loaded items")}}}}
             if data.items.len()>200 && !show_all(){super::window::WindowedMediaGrid{items:data.items,list_key:key.clone(),ids:list_ids,restore_scroll:data.scroll}}else{
-                div{class:"media-grid",aria_label:"Media gallery",for item in data.items{MediaCard{key:"{item.id}",media:item,list_key:key.clone(),navigation_ids:list_ids.clone()}}}
+                div{class:"media-grid",aria_label:crate::i18n::t("Media gallery"),for item in data.items{MediaCard{key:"{item.id}",media:item,list_key:key.clone(),navigation_ids:list_ids.clone()}}}
             }
         }
     }
@@ -379,7 +379,7 @@ pub fn MediaCard(
         .map(|(w, h)| format!("{w}×{h}"))
         .unwrap_or_default();
     rsx! {article{class:if selected{"media-card selected"}else{"media-card"},"data-media-id":"{id}",aria_label:media.filename.clone(),
-        a{class:"media-card-link",href:"/medium/{id}",role:if selecting{"checkbox"}else{"link"},aria_checked:selecting.then(||selected.to_string()),aria_label:if selecting{format!("Select {}",media.filename)}else{format!("Open {}",media.filename)},
+        a{class:"media-card-link",href:"/medium/{id}",role:if selecting{"checkbox"}else{"link"},aria_checked:selecting.then(||selected.to_string()),aria_label:if selecting{crate::i18n::tr("Select {0}", &[("0", media.filename.to_string())])}else{crate::i18n::tr("Open {0}", &[("0", media.filename.to_string())])},
             onkeydown:move |event|{if selecting && event.key()==Key::Character(" ".into()){event.prevent_default();selection_state.write().toggle(id);}},
             onclick:move |event|{
                 if selecting{event.prevent_default();selection_state.write().toggle(id);}
@@ -398,10 +398,10 @@ pub fn MediaCard(
             if selecting{span{class:"media-selection",aria_hidden:"true",if selected{"☑"}else{"☐"}}}
         }
         if !selecting && !config.presentation_mode{
-            button{r#type:"button",class:"media-favorite",aria_label:if favorite{"Remove from favorites"}else{"Add to favorites"},aria_pressed:favorite.to_string(),disabled:busy(),onclick:move |_|{
+            button{r#type:"button",class:"media-favorite",aria_label:if favorite{crate::i18n::t("Remove from favorites")}else{crate::i18n::t("Add to favorites")},aria_pressed:favorite.to_string(),disabled:busy(),onclick:move |_|{
                 if *busy.peek(){return;}busy.set(true);let mut store=favorite_store.clone();spawn(async move{match api.favorite(id,!favorite).await{Ok(media)=>store.set_favorite(id,media.is_favorite),Err(error)=>toast.push(Tone::Error,error.message)}busy.set(false);});
             },Icon{kind:IconKind::Heart}}
-        }else if !selecting && favorite{span{class:"media-favorite is-favorite",role:"img",aria_label:"Favorite",Icon{kind:IconKind::Heart}}}
+        }else if !selecting && favorite{span{class:"media-favorite is-favorite",role:"img",aria_label:crate::i18n::t("Favorite"),Icon{kind:IconKind::Heart}}}
         p{class:"media-caption",title:media.filename.clone(),"{media.filename}"}
     }}
 }
@@ -472,7 +472,7 @@ pub fn SelectableMediaTile(
     let id = media.id;
     rsx! {article{class:if selected{"media-card selected"}else{"media-card"},
         Link{to:Route::MediaDetail{id:id.to_string(),params:RouteQuery::default()},img{class:"media-thumb",src:thumb(&media),alt:media.filename.clone(),loading:"lazy"}}
-        label{class:"tile-select",input{r#type:"checkbox",checked:selected,onchange:move |_|ontoggle.call(id)}"Select {media.filename}"}
+        label{class:"tile-select",input{r#type:"checkbox",checked:selected,onchange:move |_|ontoggle.call(id)}{crate::i18n::tr("Select {0}", &[("0", media.filename.to_string())])}}
         p{class:"media-caption","{caption}"}
     }}
 }

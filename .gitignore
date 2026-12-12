@@ -156,6 +156,7 @@ omoide.env
 /out/dx-web-session/
 /out/web-smoke/
 /out/brand-smoke/
+/out/readme-demo/
 /out/docker-smoke/
 /out/docker-cpu-*.log
 /out/docker-gpu-*.log

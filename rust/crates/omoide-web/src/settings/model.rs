@@ -78,13 +78,13 @@ pub fn parse_input(field: &FieldDef, raw: &str) -> Result<Value, String> {
                 .parse::<f64>()
                 .ok()
                 .filter(|v| v.is_finite())
-                .ok_or("Enter a finite number.")?;
+                .ok_or(crate::i18n::text("Enter a finite number."))?;
             if field.integer && value.fract() != 0.0 {
-                return Err("Enter a whole number.".into());
+                return Err(crate::i18n::text("Enter a whole number.").into());
             }
             if field.min.is_some_and(|min| value < min) || field.max.is_some_and(|max| value > max)
             {
-                return Err("Value is outside the allowed range.".into());
+                return Err(crate::i18n::text("Value is outside the allowed range.").into());
             }
             Ok(if field.integer {
                 json!(value as i64)

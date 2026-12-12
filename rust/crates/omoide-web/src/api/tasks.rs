@@ -41,7 +41,7 @@ impl Job {
     }
     pub fn action_label(self) -> &'static str {
         if self == Self::ClusterPersons {
-            "Cluster All Persons"
+            crate::i18n::text("Cluster All Persons")
         } else {
             task_label(self.key())
         }
@@ -75,43 +75,43 @@ impl Processor {
     }
     pub fn label(self) -> &'static str {
         match self {
-            Self::Faces => "Face Detection",
-            Self::Embeddings => "Image Embeddings",
-            Self::Tags => "Auto Tags",
-            Self::Blur => "Blur Score",
-            Self::Exif => "EXIF Data",
+            Self::Faces => crate::i18n::text("Face Detection"),
+            Self::Embeddings => crate::i18n::text("Image Embeddings"),
+            Self::Tags => crate::i18n::text("Auto Tags"),
+            Self::Blur => crate::i18n::text("Blur Score"),
+            Self::Exif => crate::i18n::text("EXIF Data"),
         }
     }
 }
 
 pub fn task_label(key: &str) -> &str {
     match key {
-        "scan" => "Scan for New Files",
-        "process_media" => "Process Unindexed Media",
-        "clean_missing_files" => "Remove Missing Records",
-        "cluster_persons" => "Cluster Persons",
-        "find_duplicates" => "Find Duplicates",
-        "compute_blur_scores" => "Score Blur",
-        "run_processor" => "Run Processor",
-        "run_processor_for_media" => "Rerun Processors (Selection)",
-        "auto_tag_custom" => "Apply New Custom Tags",
-        "backfill_face_timestamps" => "Backfill Face Timestamps",
-        "backfill_face_quality" => "Rate Face Quality",
-        "build_events" => "Cluster Events",
-        "geocode_places" => "Geocode Places",
-        "export_person_media" => "Export Person Media",
-        "convert_media" => "Convert Video",
-        "convert_videos" => "Convert Unplayable Videos",
+        "scan" => crate::i18n::text("Scan for New Files"),
+        "process_media" => crate::i18n::text("Process Unindexed Media"),
+        "clean_missing_files" => crate::i18n::text("Remove Missing Records"),
+        "cluster_persons" => crate::i18n::text("Cluster Persons"),
+        "find_duplicates" => crate::i18n::text("Find Duplicates"),
+        "compute_blur_scores" => crate::i18n::text("Score Blur"),
+        "run_processor" => crate::i18n::text("Run Processor"),
+        "run_processor_for_media" => crate::i18n::text("Rerun Processors (Selection)"),
+        "auto_tag_custom" => crate::i18n::text("Apply New Custom Tags"),
+        "backfill_face_timestamps" => crate::i18n::text("Backfill Face Timestamps"),
+        "backfill_face_quality" => crate::i18n::text("Rate Face Quality"),
+        "build_events" => crate::i18n::text("Cluster Events"),
+        "geocode_places" => crate::i18n::text("Geocode Places"),
+        "export_person_media" => crate::i18n::text("Export Person Media"),
+        "convert_media" => crate::i18n::text("Convert Video"),
+        "convert_videos" => crate::i18n::text("Convert Unplayable Videos"),
         other => other,
     }
 }
 pub fn step_label(key: &str) -> &str {
     match key {
-        "clustering_batches" => "Preparing clustering batches",
-        "clustering_batch" | "clustering_unassigned" => "Clustering faces",
-        "merging_similar_persons" => "Merging similar people",
-        "matching_known_persons" => "Matching faces to known people",
-        "backfilling_face_quality" => "Rating face quality",
+        "clustering_batches" => crate::i18n::text("Preparing clustering batches"),
+        "clustering_batch" | "clustering_unassigned" => crate::i18n::text("Clustering faces"),
+        "merging_similar_persons" => crate::i18n::text("Merging similar people"),
+        "matching_known_persons" => crate::i18n::text("Matching faces to known people"),
+        "backfilling_face_quality" => crate::i18n::text("Rating face quality"),
         other => other,
     }
 }
