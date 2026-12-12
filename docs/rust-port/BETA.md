@@ -123,8 +123,9 @@ Untracked files, including the owner's calligraphy logo, are retained.
 The original source is pinned at v0.7.9 by `python_reference.py`; parity and
 rollback helpers resolve that ignored source after cutover. Root Docker and
 Make targets now build/run Rust. Publication and P7-3 release completion
-still require validation of the changed hosted build configuration; the
-user is arranging the external macOS check.
+still require explicit approval for the GitHub push and validation of the
+changed hosted build configuration. v0.7.10 is prepared locally. The user
+is arranging the external macOS check separately under R20.
 
 Post-cutover checks: frozen Python startup preserves all 25 logical tables
 on the existing Full copy; OpenAPI export succeeds with 121 paths and 137
@@ -138,3 +139,12 @@ unit tests, three preview API integration tests, native release Clippy
 This Windows machine uses the documented `load-dynamic` option because its
 older MSVC cannot link the newer static ONNX Runtime prebuilt. Hosted
 release runners validate the static runtime path separately.
+
+The fresh v0.7.10 Linux amd64 image also builds from the root Dockerfile and
+passes all 26 packaged smoke checks: Chrome release UI, PNG/HEIC/video scan
+and previews, real CPU CLIP image/text inference, normalized vectors, API
+writes, restart persistence, presentation-mode restrictions and auto-scan,
+and the runtime healthcheck. Only disposable directories were mounted, and
+the test container was removed. Local image manifest:
+`sha256:d45b7473dda9679d417dcd5d3b28bb211b4d5b6e43219fbde19ed06e71e3a5d1`.
+Report: `out/docker-smoke/linux-amd64-q9usl5s8/report.json`.
