@@ -11,8 +11,8 @@ use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
 use omoide_media::xmp::{
-    DerivativeMedia, XmpError, XmpExif, XmpMedia, coordinate, export_sidecar, import_sidecar,
-    link_derivatives, parse, read_tree, serialize, values, write_gps_sidecar,
+    DerivativeMedia, Element, XmpError, XmpExif, XmpMedia, coordinate, export_sidecar,
+    import_sidecar, link_derivatives, parse, read_tree, serialize, values, write_gps_sidecar,
 };
 use parity::fixtures_dir;
 use serde_json::{Map, Value, json};
@@ -114,6 +114,78 @@ fn write_doc(path: &Path, doc: &Value, step: u64, base: u64) {
     }
 }
 
+// Documented differences from Python (OPEN-WORK MEDIA-3/MEDIA-4, F100):
+// comments and processing instructions inside the document and the packet
+// around it are kept, `Iptc4xmpCore:Location` is no longer filled from the
+// city, empty keyword/person bags are not added, and a deleted sidecar
+// releases ownership of what it imported. `canonical` removes exactly these
+// differences; everything else is still compared byte for byte.
+
+const IPTC_CORE: &str = "http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/";
+const EMPTY_WHEN_UNSET: [(&str, &str); 3] = [
+    ("http://purl.org/dc/elements/1.1/", "subject"),
+    ("http://ns.adobe.com/lightroom/1.0/", "hierarchicalSubject"),
+    (
+        "http://iptc.org/std/Iptc4xmpExt/2008-02-29/",
+        "PersonInImage",
+    ),
+];
+
+fn is(e: &Element, ns: &str, local: &str) -> bool {
+    e.tag.ns.as_deref() == Some(ns) && e.tag.local == local
+}
+
+/// Drops `#markup` nodes (comments, PIs), joining text like ElementTree.
+fn strip_markup(e: &mut Element) {
+    let mut kept: Vec<Element> = Vec::new();
+    for mut child in std::mem::take(&mut e.children) {
+        if child.tag.ns.is_none() && child.tag.local == "#markup" {
+            if let Some(tail) = child.tail.take() {
+                let slot = match kept.last_mut() {
+                    Some(prev) => &mut prev.tail,
+                    None => &mut e.text,
+                };
+                slot.get_or_insert_with(String::new).push_str(&tail);
+            }
+            continue;
+        }
+        strip_markup(&mut child);
+        kept.push(child);
+    }
+    e.children = kept;
+}
+
+fn drop_exported(e: &mut Element, location: bool) {
+    let rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    e.children.retain(|c| {
+        let empty_bag = EMPTY_WHEN_UNSET.iter().any(|(ns, local)| is(c, ns, local))
+            && matches!(c.children.as_slice(), [bag] if is(bag, rdf, "Bag") && bag.children.is_empty());
+        !(empty_bag || (location && is(c, IPTC_CORE, "Location")))
+    });
+    for child in &mut e.children {
+        drop_exported(child, location);
+    }
+}
+
+/// The document without the documented differences, re-serialized.
+fn canonical(doc: &str, drop_location: bool) -> String {
+    let Ok(mut root) = parse(doc.as_bytes()) else {
+        return doc.to_owned();
+    };
+    strip_markup(&mut root);
+    drop_exported(&mut root, drop_location);
+    String::from_utf8(serialize(&root)).unwrap()
+}
+
+/// The packet wrapper (anything before the root element) of `doc`.
+fn wrapper(doc: &str) -> &str {
+    let doc = doc.trim_start_matches('\u{feff}');
+    doc.find("<?xpacket").filter(|&i| i == 0).map_or("", |_| {
+        let end = doc.find("?>").map_or(0, |i| i + 2);
+        &doc[..end]
+    })
+}
+
 #[test]
 #[ignore = "needs fixtures/out/xmp (dump_xmp_fixtures.py)"]
 fn xmp_matches_python() {
@@ -127,9 +199,10 @@ fn xmp_matches_python() {
     // ElementTree round trips.
     for case in data["roundtrip"].as_array().unwrap() {
         let doc = case["doc"].as_str().unwrap();
-        let got = parse(doc.as_bytes())
-            .ok()
-            .map(|r| String::from_utf8(serialize(&r)).unwrap());
+        let got = parse(doc.as_bytes()).ok().map(|mut r| {
+            strip_markup(&mut r);
+            String::from_utf8(serialize(&r)).unwrap()
+        });
         let want = case["out"].as_str().map(str::to_owned);
         if got != want {
             failures.push(format!(
@@ -190,6 +263,12 @@ fn xmp_matches_python() {
         std::fs::write(&original, b"original file bytes").unwrap();
         let mut media = media_from(&case["media"], &original);
         for (i, step) in case["steps"].as_array().unwrap().iter().enumerate() {
+            let deleted = step["doc"].is_null()
+                && !step.get("same").and_then(Value::as_bool).unwrap_or(false);
+            let owned = media
+                .xmp_state
+                .as_ref()
+                .is_some_and(|state| state.contains_key("stamp"));
             if !step.get("same").and_then(Value::as_bool).unwrap_or(false) {
                 let target = dir.path().join(step["file"].as_str().unwrap());
                 write_doc(&target, &step["doc"], i as u64, base);
@@ -198,21 +277,31 @@ fn xmp_matches_python() {
                 Ok(r) => (Some(r), None),
                 Err(e) => (None, Some(error_kind(&e))),
             };
+            let mut want_returned = step["returned"].as_bool();
+            let mut want_media = step["media"].clone();
+            if deleted && owned {
+                // The values stay local; the sidecar no longer owns them.
+                want_returned = Some(true);
+                want_media["xmp_state"] = json!({"sidecar_removed": true});
+            }
             let want_error = step["error"].as_str().map(py_kind);
-            if returned != step["returned"].as_bool() || error != want_error {
+            if returned != want_returned || error != want_error {
                 failures.push(format!(
-                    "import {name}[{i}]: got {returned:?}/{error:?}, want {}/{want_error:?}",
-                    step["returned"]
+                    "import {name}[{i}]: got {returned:?}/{error:?}, want {want_returned:?}/{want_error:?}",
                 ));
             }
             let got = fields(&media, &dir_str);
-            if got != step["media"] {
+            if got != want_media {
                 failures.push(format!(
-                    "import {name}[{i}] media:\n  got  {got}\n  want {}",
-                    step["media"]
+                    "import {name}[{i}] media:\n  got  {got}\n  want {want_media}"
                 ));
             }
             checked += 1;
+            if deleted && owned {
+                // Python lets a later sidecar retract values the deleted one
+                // imported; here they stay local (covered by the xmp unit tests).
+                break;
+            }
         }
         assert_eq!(std::fs::read(&original).unwrap(), b"original file bytes");
     }
@@ -292,11 +381,20 @@ fn xmp_matches_python() {
                 case["path"]
             ));
         }
-        if out.as_deref() != case.get("out").and_then(Value::as_str) {
+        let existing_doc = case["existing"].as_str().unwrap_or("");
+        let drop_location = !existing_doc.contains("Iptc4xmpCore:Location");
+        let want_out = case.get("out").and_then(Value::as_str);
+        if out.as_deref().map(|o| canonical(o, drop_location))
+            != want_out.map(|o| canonical(o, drop_location))
+        {
             failures.push(format!(
-                "export {name}:\n  got  {out:?}\n  want {:?}",
-                case.get("out")
+                "export {name}:\n  got  {out:?}\n  want {want_out:?}"
             ));
+        }
+        if let Some(out) = &out
+            && wrapper(out) != wrapper(existing_doc)
+        {
+            failures.push(format!("export {name}: packet wrapper not kept"));
         }
         let mut files: Vec<String> = std::fs::read_dir(dir.path())
             .unwrap()
@@ -317,7 +415,7 @@ fn xmp_matches_python() {
         }
         if let Some(after) = case.get("existing_after").and_then(Value::as_str) {
             let got = std::fs::read_to_string(dir.path().join(existing)).unwrap();
-            if got != after {
+            if canonical(&got, drop_location) != canonical(after, drop_location) {
                 failures.push(format!("export {name}: existing sidecar changed"));
             }
         }
@@ -348,7 +446,10 @@ fn xmp_matches_python() {
         )
         .unwrap();
         let got = std::fs::read_to_string(path).unwrap();
-        if got != case["out"].as_str().unwrap() {
+        let existing_doc = case["existing"].as_str().unwrap_or("");
+        if canonical(&got, false) != canonical(case["out"].as_str().unwrap(), false)
+            || wrapper(&got) != wrapper(existing_doc)
+        {
             failures.push(format!(
                 "gps {name}:\n  got  {got:?}\n  want {}",
                 case["out"]

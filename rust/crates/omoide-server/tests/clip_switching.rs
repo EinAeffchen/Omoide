@@ -213,6 +213,8 @@ async fn accepts_large_image_with_cached_clip() {
         .await;
     assert_eq!(status, StatusCode::OK, "{results}");
     assert_eq!(results, json!([]));
+    // release the database so the temporary profile can be removed on Windows
+    f.state.pool().close().await;
 }
 
 fn large_upload(root: &Path) -> Vec<u8> {

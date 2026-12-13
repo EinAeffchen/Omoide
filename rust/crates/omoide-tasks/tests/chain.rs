@@ -240,3 +240,76 @@ fn scan_cancelled_while_waiting_for_the_lock() {
     assert_eq!(lib.row(&task).status, status::CANCELLED);
     assert!(lib.media().is_empty());
 }
+
+/// MEDIA-3 (F119): scans with sidecar writing on rewrite nothing that is
+/// unchanged, keep external edits, never recreate a sidecar the user
+/// deleted, and survive a sidecar that cannot be written.
+#[test]
+fn scans_leave_unchanged_sidecars_alone() {
+    use omoide_media::xmp::{mtime_ns, sidecar_path};
+
+    let mut lib = library();
+    lib.settings.general.write_xmp_sidecars = true;
+    let ctx = lib.ctx();
+    let scan = |lib: &Lib, ctx: &Context| {
+        let id = lib.task("scan");
+        lib.with_session(|s| run_scan(s, ctx, &id).unwrap());
+        assert_eq!(lib.row(&id).status, status::COMPLETED);
+    };
+    scan(&lib, &ctx);
+    scan(&lib, &ctx);
+    let a = sidecar_path(&lib.media.join("a.png"));
+    let b = sidecar_path(&lib.media.join("sub/b.png"));
+    assert!(a.is_file() && b.is_file(), "scans export sidecars");
+
+    // unchanged: no rewrite, same bytes and modification time
+    let before = [&a, &b].map(|p| (std::fs::read(p).unwrap(), mtime_ns(p).unwrap()));
+    scan(&lib, &ctx);
+    assert_eq!(
+        [&a, &b].map(|p| (std::fs::read(p).unwrap(), mtime_ns(p).unwrap())),
+        before
+    );
+
+    // an external edit is imported and kept as written
+    let edited = String::from_utf8(before[0].0.clone())
+        .unwrap()
+        .replace(
+            "<x:xmpmeta ",
+            "<x:xmpmeta xmlns:dc=\"http://purl.org/dc/elements/1.1/\" ",
+        )
+        .replace(
+            "<xmp:Rating>0</xmp:Rating>",
+            "<xmp:Rating>3</xmp:Rating><dc:subject><rdf:Bag><rdf:li>external</rdf:li></rdf:Bag></dc:subject>",
+        );
+    std::fs::write(&a, &edited).unwrap();
+    let file = std::fs::File::options().write(true).open(&a).unwrap();
+    file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+        .unwrap();
+    drop(file);
+    scan(&lib, &ctx);
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), edited);
+    let (rating, tags): (Option<i64>, String) = lib.rt.block_on(async {
+        sqlx::query_as(
+            "SELECT rating, (SELECT group_concat(tag.name) FROM mediataglink \
+             JOIN tag ON tag.id = mediataglink.tag_id WHERE mediataglink.media_id = media.id) \
+             FROM media WHERE filename = 'a.png'",
+        )
+        .fetch_one(&lib.pool)
+        .await
+        .unwrap()
+    });
+    assert_eq!((rating, tags.as_str()), (Some(3), "external"));
+
+    // a sidecar the user deleted is not recreated; its values stay local
+    std::fs::remove_file(&b).unwrap();
+    scan(&lib, &ctx);
+    scan(&lib, &ctx);
+    assert!(!b.exists());
+
+    // a sidecar that cannot be written leaves the scan and the file intact
+    lib.exec("UPDATE media SET rating = 5 WHERE filename = 'a.png'");
+    lib.settings.general.media_dirs[0].read_only = true;
+    let read_only = lib.ctx();
+    scan(&lib, &read_only);
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), edited);
+}

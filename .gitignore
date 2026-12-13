@@ -161,6 +161,7 @@ omoide.env
 /out/docker-cpu-*.log
 /out/docker-gpu-*.log
 /out/desktop*/
+/out/clip-api-*/
 /out/desktop*.log
 /out/release/
 /out/beta*/
