@@ -342,6 +342,94 @@ async fn reload_and_profiles() {
     assert_eq!(r["profiles"].as_array().unwrap().len(), 2);
 }
 
+#[tokio::test]
+async fn temporary_profile_keeps_selection_and_refuses_scans() {
+    use omoide_config::profiles::write_bootstrap;
+    use omoide_config::{ConfigError, load_settings, yaml::Mapping};
+
+    let f = fixture().await;
+    let mut env = f.state.env.clone();
+    let unavailable = root(&f).join("unavailable");
+    let mut bootstrap = Mapping::new();
+    bootstrap.insert(
+        "active_profile".into(),
+        unavailable.to_string_lossy().as_ref().into(),
+    );
+    write_bootstrap(&env, &bootstrap).unwrap();
+    let saved_bootstrap = std::fs::read(env.bootstrap_file()).unwrap();
+    env.overrides.extend([
+        (
+            "OMOIDE_GENERAL__MEDIA_DIRS".into(),
+            unavailable.to_string_lossy().into_owned(),
+        ),
+        ("OMOIDE_SCAN__AUTO_SCAN".into(), "true".into()),
+    ]);
+    assert!(
+        matches!(load_settings(&env), Err(ConfigError::ProfileUnavailable { path, .. }) if path == unavailable)
+    );
+
+    for (path, payload) in [
+        ("/api/config/reload", Value::Null),
+        ("/api/config/profiles/switch", json!({"path": unavailable})),
+    ] {
+        let (status, _, body) = f.json("POST", path, payload).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            body["detail"]
+                .as_str()
+                .unwrap()
+                .contains(unavailable.to_str().unwrap())
+        );
+    }
+    assert!(!unavailable.exists());
+
+    let (temporary, temporary_env, settings) =
+        omoide_server::startup::load_temporary_profile(&env).unwrap();
+    assert_eq!(settings.general.data_dir, temporary.path());
+    assert!(settings.general.media_dirs.is_empty());
+    assert!(!settings.scan.auto_scan);
+    assert!(settings.general.presentation_mode);
+    let pool = omoide_db::connect(&settings.general.database_path())
+        .await
+        .unwrap();
+    omoide_db::prepare_database(&pool, settings.ai.clip_model_embedding_size())
+        .await
+        .unwrap();
+    let state = omoide_server::AppState::new(
+        temporary_env,
+        settings,
+        pool,
+        tokio::runtime::Handle::current(),
+    );
+    state.configure_auto_scan();
+    assert!(state.scheduler().is_none());
+    let app = omoide_server::router(state.clone());
+    let response = tower::ServiceExt::oneshot(
+        app,
+        axum::http::Request::post("/api/tasks/scan")
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM processingtask")
+            .fetch_one(&state.pool())
+            .await
+            .unwrap(),
+        0
+    );
+    state.pool().close().await;
+    drop(state);
+    temporary.close().unwrap();
+    assert_eq!(
+        std::fs::read(env.bootstrap_file()).unwrap(),
+        saved_bootstrap
+    );
+    assert!(!unavailable.exists());
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn profile_aliases_are_not_duplicated_and_can_be_removed() {

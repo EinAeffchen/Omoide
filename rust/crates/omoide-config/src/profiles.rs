@@ -5,7 +5,9 @@
 //! exactly like Python's `read_bootstrap`/`write_bootstrap` dict round-trip.
 
 use crate::env::RuntimeEnv;
+use crate::load::{CONFIG_FILE, ConfigError, io_err};
 use serde_norway::{Mapping, Value};
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// `read_bootstrap()`: the mapping, or empty when missing, unreadable or not a mapping.
@@ -70,75 +72,53 @@ fn profile_entry(name: &str, path: &str) -> Value {
     Value::Mapping(m)
 }
 
-/// `get_user_data_path()`: resolve (and create) the active profile directory.
+/// Resolve the saved profile, or initialize the default profile on first run.
 ///
 /// - Docker: always `/app/data`.
-/// - Otherwise the bootstrap's `active_profile`. If that directory cannot be
-///   created (missing drive, offline share) the default profile becomes
-///   active **and the bootstrap is rewritten**, keeping the old entry listed.
+/// - A saved selection must be accessible. An empty external mount point can
+///   still exist while its volume is offline, so look for the profile's files.
 /// - No active profile: write a bootstrap with the default profile (the config dir).
-pub fn user_data_path(env: &RuntimeEnv) -> std::io::Result<PathBuf> {
+pub fn user_data_path(env: &RuntimeEnv) -> Result<PathBuf, ConfigError> {
     if env.is_docker {
         let p = PathBuf::from("/app/data");
-        std::fs::create_dir_all(&p)?;
+        std::fs::create_dir_all(&p).map_err(io_err(&p))?;
         return Ok(p);
     }
 
-    let mut bootstrap = read_bootstrap(env);
-    let default_profile = env.config_dir.clone();
-
-    if let Some(active) = active_profile(&bootstrap) {
-        let p = PathBuf::from(&active);
-        match std::fs::create_dir_all(&p) {
-            Ok(()) => return Ok(p),
-            Err(e) => {
-                tracing::warn!(
-                    "Active profile '{}' is not accessible; falling back to default profile. Error: {}",
-                    p.display(),
-                    e
-                );
-                std::fs::create_dir_all(&default_profile)?;
-                let mut profiles = match bootstrap.get("profiles") {
-                    Some(Value::Sequence(items)) => items.clone(),
-                    _ => Vec::new(),
-                };
-                let listed = profiles.iter().any(|x| {
-                    x.as_mapping()
-                        .and_then(|m| m.get("path"))
-                        .and_then(Value::as_str)
-                        == Some(active.as_str())
-                });
-                if !listed {
-                    profiles.push(profile_entry(&profile_name(&p), &active));
-                }
-                bootstrap.insert("profiles".into(), Value::Sequence(profiles));
-                bootstrap.insert("active_profile".into(), path_str(&default_profile).into());
-                if let Err(e) = write_bootstrap(env, &bootstrap) {
-                    tracing::warn!("Could not persist the profile fallback: {e}");
-                }
-                return Ok(default_profile);
-            }
-        }
+    if let Some(active) = active_profile(&read_bootstrap(env)) {
+        let path = PathBuf::from(active);
+        check_selected_profile(env, &path).map_err(|source| ConfigError::ProfileUnavailable {
+            path: path.clone(),
+            source,
+        })?;
+        return Ok(path);
     }
 
-    std::fs::create_dir_all(&default_profile)?;
+    let default_profile = &env.config_dir;
+    std::fs::create_dir_all(default_profile).map_err(io_err(default_profile))?;
     let mut fresh = Mapping::new();
-    let default_str = path_str(&default_profile);
+    let default_str = path_str(default_profile);
     fresh.insert("active_profile".into(), default_str.clone().into());
     fresh.insert(
         "profiles".into(),
         Value::Sequence(vec![profile_entry("Default", &default_str)]),
     );
-    write_bootstrap(env, &fresh)?;
-    Ok(default_profile)
+    write_bootstrap(env, &fresh).map_err(io_err(&env.bootstrap_file()))?;
+    Ok(default_profile.clone())
 }
 
-/// `p.name or "Profile"`.
-fn profile_name(p: &Path) -> String {
-    p.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| "Profile".to_owned())
+fn check_selected_profile(env: &RuntimeEnv, path: &Path) -> io::Result<()> {
+    std::fs::read_dir(path)?;
+    if path == env.config_dir
+        || path.join(CONFIG_FILE).is_file()
+        || path.join("database/omoide.db").is_file()
+    {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "The profile folder contains neither config.yaml nor a library database",
+    ))
 }
 
 fn path_str(p: &Path) -> String {
@@ -178,6 +158,8 @@ mod tests {
         b.insert("active_profile".into(), path_str(&profile).into());
         b.insert("profiles".into(), Value::Sequence(vec![]));
         b.insert("custom".into(), 1.into());
+        std::fs::create_dir(&profile).unwrap();
+        std::fs::write(profile.join(CONFIG_FILE), "{}").unwrap();
         write_bootstrap(&env, &b).unwrap();
         assert_eq!(user_data_path(&env).unwrap(), profile);
         assert!(profile.is_dir());
@@ -185,29 +167,37 @@ mod tests {
     }
 
     #[test]
-    fn inaccessible_profile_falls_back_and_is_listed() {
+    fn unavailable_profile_is_never_recreated_and_retry_uses_it_after_restore() {
         let dir = tempfile::tempdir().unwrap();
         let env = RuntimeEnv::isolated(dir.path().join("omoide"));
-        // A regular file in the way makes create_dir_all fail on every OS.
-        let blocker = dir.path().join("blocker");
-        std::fs::write(&blocker, b"x").unwrap();
-        let unreachable = blocker.join("lib");
+        let profile = dir.path().join("external");
+        let parked = dir.path().join("unmounted");
+        std::fs::create_dir(&profile).unwrap();
+        std::fs::write(profile.join(CONFIG_FILE), "scan:\n  auto_scan: true\n").unwrap();
         let mut b = Mapping::new();
-        b.insert("active_profile".into(), path_str(&unreachable).into());
+        b.insert("active_profile".into(), path_str(&profile).into());
         write_bootstrap(&env, &b).unwrap();
+        let bootstrap = std::fs::read(env.bootstrap_file()).unwrap();
 
-        assert_eq!(user_data_path(&env).unwrap(), env.config_dir);
-        let b = read_bootstrap(&env);
-        assert_eq!(
-            active_profile(&b).as_deref(),
-            Some(path_str(&env.config_dir).as_str())
+        std::fs::rename(&profile, &parked).unwrap();
+        assert!(
+            matches!(user_data_path(&env), Err(ConfigError::ProfileUnavailable { path, .. }) if path == profile)
         );
-        assert_eq!(
-            list_profiles(&b),
-            vec![Profile {
-                name: "lib".into(),
-                path: path_str(&unreachable)
-            }]
+        assert!(!profile.exists());
+
+        // On some systems an unmounted volume leaves an empty directory.
+        std::fs::create_dir(&profile).unwrap();
+        assert!(
+            matches!(user_data_path(&env), Err(ConfigError::ProfileUnavailable { path, .. }) if path == profile)
         );
+        assert_eq!(std::fs::read_dir(&profile).unwrap().count(), 0);
+
+        std::fs::remove_dir(&profile).unwrap();
+        std::fs::rename(&parked, &profile).unwrap();
+        let settings = crate::load_settings(&env).unwrap();
+        assert_eq!(settings.general.data_dir, profile);
+        assert!(settings.scan.auto_scan);
+        assert_eq!(std::fs::read(env.bootstrap_file()).unwrap(), bootstrap);
+        assert!(!env.config_dir.join(CONFIG_FILE).exists());
     }
 }

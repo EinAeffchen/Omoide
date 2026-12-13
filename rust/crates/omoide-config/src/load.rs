@@ -25,6 +25,12 @@ const UNSAVED_GENERAL_KEYS: [&str; 4] = ["data_dir", "static_dir", "is_binary", 
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
+    #[error("Selected profile is unavailable at {}: {source}", path.display())]
+    ProfileUnavailable {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("{path}: {source}")]
     Io {
         path: PathBuf,
@@ -37,7 +43,7 @@ pub enum ConfigError {
     Invalid(String),
 }
 
-fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> ConfigError + '_ {
+pub(crate) fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> ConfigError + '_ {
     move |source| ConfigError::Io {
         path: path.to_path_buf(),
         source,
@@ -73,7 +79,13 @@ impl AppSettings {
                 read_only: false,
             }];
         } else {
-            g.presentation_mode = false;
+            g.presentation_mode = env.temporary_profile;
+        }
+        if env.temporary_profile {
+            g.media_dirs.clear();
+            self.scan.auto_scan = false;
+            self.processors.image_embedding_processor_active = false;
+            self.tagging.auto_tagging = false;
         }
     }
 
@@ -239,7 +251,7 @@ pub fn save_settings(settings: &AppSettings, data_dir: &Path) -> Result<(), Conf
 /// `load_settings`: resolve the active profile, seed config.yaml if missing,
 /// load it with the env overrides, then create the profile directories.
 pub fn load_settings(env: &RuntimeEnv) -> Result<AppSettings, ConfigError> {
-    let data_dir = user_data_path(env).map_err(io_err(&env.config_dir))?;
+    let data_dir = user_data_path(env)?;
     let path = data_dir.join(CONFIG_FILE);
     if !path.exists() {
         let mut defaults = AppSettings::default();

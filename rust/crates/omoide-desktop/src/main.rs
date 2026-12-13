@@ -19,12 +19,25 @@ use wry::{WebContext, WebViewBuilder};
 use boot::{BootLog, LOADING_HTML};
 
 enum DesktopEvent {
-    Ready(String),
+    Ready {
+        address: String,
+        temporary_profile: bool,
+    },
+    ProfileUnavailable {
+        error: String,
+        reply: tokio::sync::oneshot::Sender<ProfileRecovery>,
+    },
     Failed(String),
     Focus,
     PickDirectory(tokio::sync::oneshot::Sender<Result<String, String>>),
     SmokeReady,
     SmokeTimeout,
+}
+
+enum ProfileRecovery {
+    Retry,
+    Temporary,
+    Exit,
 }
 
 struct Options {
@@ -198,7 +211,8 @@ fn run(env: RuntimeEnv, boot: BootLog, smoke_test: bool) -> Result<(), Box<dyn s
                 }
             }
         })?;
-    let (stop, stopped, server) = server::start(env, events.create_proxy(), boot.clone())?;
+    let (stop, stopped, server) =
+        server::start(env, events.create_proxy(), boot.clone(), smoke_test)?;
     let mut stop = Some(stop);
     let mut smoke_result = if smoke_test {
         Err("The WebView did not render the application".to_owned())
@@ -208,13 +222,36 @@ fn run(env: RuntimeEnv, boot: BootLog, smoke_test: bool) -> Result<(), Box<dyn s
     events.run_return(|event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {
-            Event::UserEvent(DesktopEvent::Ready(address)) => {
+            Event::UserEvent(DesktopEvent::Ready { address, temporary_profile }) => {
+                if temporary_profile {
+                    window.set_title("Omoide – Temporary Profile (Read Only)");
+                }
                 *origin.lock().unwrap() = url::Url::parse(&address).ok();
                 boot.write(format!("boot: serving {address}"));
                 if let Err(e) = webview.load_url(&address) {
                     boot.write(format!("boot: navigation failed: {e}"));
                     let _ = webview.load_html(&boot.error_html(&e.to_string()));
                 }
+            }
+            Event::UserEvent(DesktopEvent::ProfileUnavailable { error, reply }) => {
+                let choice = rfd::MessageDialog::new()
+                    .set_parent(&window)
+                    .set_title("Omoide – Profile Unavailable")
+                    .set_description(format!(
+                        "{error}\n\nReconnect the drive and choose Yes to retry. Choose No to open an empty temporary profile with changes and scans disabled. Reopen Omoide to return to your selected profile. Choose Cancel to close Omoide."
+                    ))
+                    .set_level(rfd::MessageLevel::Warning)
+                    .set_buttons(rfd::MessageButtons::YesNoCancel)
+                    .show();
+                let recovery = match choice {
+                    rfd::MessageDialogResult::Yes => ProfileRecovery::Retry,
+                    rfd::MessageDialogResult::No => ProfileRecovery::Temporary,
+                    _ => {
+                        *flow = ControlFlow::Exit;
+                        ProfileRecovery::Exit
+                    }
+                };
+                let _ = reply.send(recovery);
             }
             Event::UserEvent(DesktopEvent::Failed(error)) => {
                 boot.write(format!("boot: FAILED: {error}"));

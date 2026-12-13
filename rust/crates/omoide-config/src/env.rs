@@ -19,6 +19,8 @@ pub struct RuntimeEnv {
     /// Packaged desktop build (Python: PyInstaller's `sys.frozen`). Selects
     /// Chinese Whispers instead of HDBSCAN for clustering, among others.
     pub is_binary: bool,
+    /// A disposable startup recovery session with writes and scans disabled.
+    pub temporary_profile: bool,
     /// `general.static_dir` when config.yaml does not set one.
     pub default_static_dir: PathBuf,
     /// `OMOIDE_*` variables in process order (names uppercased on Windows,
@@ -52,6 +54,7 @@ impl RuntimeEnv {
             config_dir: os_app_config_dir(),
             is_docker,
             is_binary,
+            temporary_profile: false,
             default_static_dir,
             overrides,
         }
@@ -63,6 +66,7 @@ impl RuntimeEnv {
             config_dir: config_dir.into(),
             is_docker: false,
             is_binary: false,
+            temporary_profile: false,
             default_static_dir: Path::new("dist").join("assets"),
             overrides: Vec::new(),
         }

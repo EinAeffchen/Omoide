@@ -17,6 +17,7 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Fixed
 
+- An unavailable profile no longer resets the saved selection. Reconnect the drive and retry, or open an empty temporary profile with scanning and changes disabled.
 - Windows executables now embed the application icon for Explorer and shortcuts.
 - Person timelines no longer skip photos or events when a day spans multiple pages. Yearly events paginate once per occurrence, including dates between photos.
 

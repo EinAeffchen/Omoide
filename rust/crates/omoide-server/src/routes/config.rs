@@ -11,10 +11,10 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use omoide_config::profiles::{read_bootstrap, write_bootstrap};
+use omoide_config::profiles::{active_profile, read_bootstrap, user_data_path, write_bootstrap};
 use omoide_config::pypath::{expand_user, is_within, resolve_path_safe};
 use omoide_config::yaml::{Mapping, Value as Yaml};
-use omoide_config::{AppSettings, GeneralSettings, TaggingBackend};
+use omoide_config::{AppSettings, ConfigError, GeneralSettings, TaggingBackend};
 use omoide_db::repo::tasks as task_repo;
 use omoide_ml::tagging::{py_strip, sanitize_custom_tag_list};
 use omoide_tasks::custom_tagging;
@@ -57,7 +57,7 @@ pub async fn reload_settings(state: &Arc<AppState>) -> ApiResult<()> {
     let new = tokio::task::spawn_blocking(move || omoide_config::load_settings(&env))
         .await
         .map_err(ApiError::internal)?
-        .map_err(ApiError::internal)?;
+        .map_err(settings_load_error)?;
     let old_db = state.settings().general.database_path();
     let new_db = new.general.database_path();
     state.set_settings(new);
@@ -103,6 +103,16 @@ pub async fn reload_settings(state: &Arc<AppState>) -> ApiResult<()> {
     tracing::info!("Settings reloaded successfully.");
     prepare_ram_model(&settings);
     Ok(())
+}
+
+fn settings_load_error(error: ConfigError) -> ApiError {
+    match error {
+        ConfigError::ProfileUnavailable { .. } => ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("{error}. Reconnect the drive and retry."),
+        ),
+        _ => ApiError::internal(error),
+    }
 }
 
 fn prepare_ram_model(settings: &AppSettings) {
@@ -514,6 +524,12 @@ pub async fn switch_profile(
     docker_guard(&state, "Switching profiles not supported in Docker.")?;
     assert_no_active_tasks(&state).await?;
     let dest = resolve_path_safe(&sanitize_profile_path(&expand_user(Path::new(&path))));
+    let dest_path = path_str(&dest);
+    if active_profile(&read_bootstrap(&state.env))
+        .is_some_and(|active| same_profile_path(&active, &dest_path))
+    {
+        user_data_path(&state.env).map_err(settings_load_error)?;
+    }
     std::fs::create_dir_all(&dest).map_err(ApiError::internal)?;
     if !dest.join("config.yaml").exists() {
         write_default_config(&state, &dest);
@@ -522,7 +538,7 @@ pub async fn switch_profile(
         n if n.is_empty() => "Profile".to_owned(),
         n => n,
     };
-    activate_profile(&state, &name, &path_str(&dest))?;
+    activate_profile(&state, &name, &dest_path)?;
     reload_settings(&state).await?;
     Ok(no_content())
 }

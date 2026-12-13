@@ -1,5 +1,5 @@
-use crate::{DesktopEvent, boot::BootLog};
-use omoide_config::RuntimeEnv;
+use crate::{DesktopEvent, ProfileRecovery, boot::BootLog};
+use omoide_config::{ConfigError, RuntimeEnv};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 use tao::event_loop::EventLoopProxy;
@@ -14,8 +14,9 @@ pub fn start(
     env: RuntimeEnv,
     proxy: EventLoopProxy<DesktopEvent>,
     boot: BootLog,
+    smoke_test: bool,
 ) -> std::io::Result<ServerThread> {
-    let (stop, stopping) = tokio::sync::oneshot::channel();
+    let (stop, mut stopping) = tokio::sync::oneshot::channel();
     let (done, stopped) = mpsc::channel();
     let thread = std::thread::Builder::new()
         .name("omoide-server".into())
@@ -25,9 +26,40 @@ pub fn start(
                     .enable_all()
                     .build()
                     .map_err(|e| e.to_string())?;
+                let mut temporary_directory = None;
                 let result = rt.block_on(async {
-                    boot.write("boot: loading settings");
-                    let settings = omoide_config::load_settings(&env).map_err(|e| e.to_string())?;
+                    let (env, settings) = loop {
+                        boot.write("boot: loading settings");
+                        match omoide_config::load_settings(&env) {
+                            Ok(settings) => break (env, settings),
+                            Err(error @ ConfigError::ProfileUnavailable { .. }) if !smoke_test => {
+                                boot.write(&error);
+                                let (reply, choice) = tokio::sync::oneshot::channel();
+                                if proxy.send_event(DesktopEvent::ProfileUnavailable {
+                                    error: error.to_string(),
+                                    reply,
+                                }).is_err() {
+                                    return Ok(());
+                                }
+                                let recovery = tokio::select! {
+                                    choice = choice => choice.unwrap_or(ProfileRecovery::Exit),
+                                    _ = &mut stopping => ProfileRecovery::Exit,
+                                };
+                                match recovery {
+                                    ProfileRecovery::Retry => continue,
+                                    ProfileRecovery::Temporary => {
+                                        let (directory, env, settings) =
+                                            omoide_server::startup::load_temporary_profile(&env)?;
+                                        temporary_directory = Some(directory);
+                                        boot.write("boot: using a temporary profile with changes and scans disabled");
+                                        break (env, settings);
+                                    }
+                                    ProfileRecovery::Exit => return Ok(()),
+                                }
+                            }
+                            Err(error) => return Err(error.to_string()),
+                        }
+                    };
                     crate::boot::validate_bundle(&settings.general.static_dir)?;
                     #[cfg(feature = "load-dynamic")]
                     {
@@ -59,9 +91,12 @@ pub fn start(
                         let _builder = ort::init_from(library)
                             .map_err(|e| format!("Could not load ONNX Runtime: {e}"))?;
                     }
-                    omoide_config::logging::configure_file_logging(
-                        &settings.general.data_dir.join("logs"),
-                    );
+                    let temporary_profile = env.temporary_profile;
+                    if !temporary_profile {
+                        omoide_config::logging::configure_file_logging(
+                            &settings.general.data_dir.join("logs"),
+                        );
+                    }
                     // Reuse the last free port to preserve browser preferences across restarts.
                     let port_file = env.config_dir.join("desktop-port");
                     let port = std::fs::read_to_string(&port_file)
@@ -84,7 +119,10 @@ pub fn start(
                         let _ = picker_proxy.send_event(DesktopEvent::PickDirectory(reply));
                         receive
                     }));
-                    let _ = proxy.send_event(DesktopEvent::Ready(format!("http://{addr}")));
+                    let _ = proxy.send_event(DesktopEvent::Ready {
+                        address: format!("http://{addr}"),
+                        temporary_profile,
+                    });
                     let result = axum::serve(
                         listener,
                         omoide_server::router(state.clone())
@@ -100,6 +138,7 @@ pub fn start(
                     result
                 });
                 rt.shutdown_timeout(Duration::from_secs(2));
+                drop(temporary_directory);
                 result
             })();
             if let Err(error) = result {

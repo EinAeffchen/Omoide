@@ -11,6 +11,28 @@ use omoide_tasks::scheduler::{cleanup_tasks_on_shutdown, cleanup_tasks_on_startu
 
 use crate::state::AppState;
 
+/// Prepare a disposable recovery profile with no inherited settings or media paths.
+/// The launcher owns the directory until the server has shut down.
+pub fn load_temporary_profile(
+    env: &RuntimeEnv,
+) -> Result<(tempfile::TempDir, RuntimeEnv, AppSettings), String> {
+    let directory = tempfile::Builder::new()
+        .prefix("temporary-profile-")
+        .tempdir_in(&env.config_dir)
+        .map_err(|e| {
+            format!(
+                "Could not create a temporary profile in {}: {e}",
+                env.config_dir.display()
+            )
+        })?;
+    let mut temporary_env = RuntimeEnv::isolated(directory.path());
+    temporary_env.is_binary = env.is_binary;
+    temporary_env.default_static_dir = env.default_static_dir.clone();
+    temporary_env.temporary_profile = true;
+    let settings = omoide_config::load_settings(&temporary_env).map_err(|e| e.to_string())?;
+    Ok((directory, temporary_env, settings))
+}
+
 /// Opens the database and runs the lifespan's startup stages.
 pub async fn startup(env: RuntimeEnv, settings: AppSettings) -> Result<Arc<AppState>, String> {
     let pool = omoide_db::connect(&settings.general.database_path())

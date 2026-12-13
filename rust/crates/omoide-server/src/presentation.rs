@@ -20,6 +20,11 @@ const DETAIL: &str = "Not allowed in presentation mode.";
 
 /// `ensure_writable()`: for helpers and task launchers.
 pub fn ensure_writable(state: &AppState) -> ApiResult<()> {
+    if state.env.temporary_profile {
+        return Err(ApiError::forbidden(
+            "Changes and scans are disabled in a temporary profile.",
+        ));
+    }
     if state.settings().general.presentation_mode {
         return Err(ApiError::forbidden(DETAIL));
     }
@@ -29,8 +34,8 @@ pub fn ensure_writable(state: &AppState) -> ApiResult<()> {
 /// `enforce_presentation_mode`.
 pub async fn guard(State(state): State<Arc<AppState>>, req: Request<Body>, next: Next) -> Response {
     let safe = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
-    if !safe && state.settings().general.presentation_mode {
-        return ApiError::forbidden(DETAIL).into_response();
+    if !safe && let Err(error) = ensure_writable(&state) {
+        return error.into_response();
     }
     next.run(req).await
 }
