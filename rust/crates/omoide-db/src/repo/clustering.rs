@@ -195,18 +195,33 @@ pub async fn nearest_persons(
     .await
 }
 
-/// Whether a surviving merge candidate already has a centroid.
-pub async fn merge_candidate(
+/// Every stored person centroid: `person_id` and the raw little-endian
+/// `f32` blob, in table order.
+pub async fn person_centroids(
+    c: &mut SqliteConnection,
+) -> sqlx::Result<Vec<(Option<i64>, Vec<u8>)>> {
+    sqlx::query_as("SELECT person_id, embedding FROM person_embeddings")
+        .fetch_all(c)
+        .await
+}
+
+/// One person's stored centroid rows (normally one).
+pub async fn person_centroid_rows(
     c: &mut SqliteConnection,
     person_id: i64,
-) -> sqlx::Result<Option<bool>> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM person_embeddings WHERE person_id = ?1)
-                        FROM person WHERE id = ?1",
-    )
-    .bind(person_id)
-    .fetch_optional(c)
-    .await
+) -> sqlx::Result<Vec<Vec<u8>>> {
+    sqlx::query_scalar("SELECT embedding FROM person_embeddings WHERE person_id = ?")
+        .bind(person_id)
+        .fetch_all(c)
+        .await
+}
+
+/// Whether a person row exists.
+pub async fn person_exists(c: &mut SqliteConnection, person_id: i64) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM person WHERE id = ?)")
+        .bind(person_id)
+        .fetch_one(c)
+        .await
 }
 
 /// Appearance counts for the two people in one merge decision.

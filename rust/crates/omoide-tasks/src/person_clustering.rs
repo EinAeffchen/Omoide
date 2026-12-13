@@ -261,7 +261,6 @@ fn assign_faces_to_clusters(
                 let person = repo::create_person(&mut *c, profile, media_count).await?;
                 repo::set_face_person(&mut *c, &ids, person).await?;
                 persons::set_face_embedding_person(&mut *c, &ids, Some(person)).await?;
-                persons::rebuild_person_embedding(&mut *c, person).await?;
                 Ok(ClusterWrite::Created(person))
             })
         })?;
@@ -270,6 +269,12 @@ fn assign_faces_to_clusters(
             ClusterWrite::TooFewMedia => {}
             ClusterWrite::Created(person) => created.push(person),
         }
+    }
+    // The new persons' centroids, in one scan of the face embeddings rather
+    // than one per person (L5). Nothing reads them before this point.
+    if !created.is_empty() {
+        let ids = created.clone();
+        s.tx(move |c| Box::pin(async move { persons::rebuild_person_embeddings(c, &ids).await }))?;
     }
     Ok(created)
 }
@@ -405,6 +410,109 @@ fn merge_pair(s: &mut Session, id_a: i64, id_b: i64) -> Result<Option<i64>, Task
     })?)
 }
 
+/// Similarity (percentage points) below the threshold that still runs the
+/// exact k-NN query. The pre-check works in `f64` on the stored `f32`
+/// centroids; sqlite-vec's `f32` distances and the two-decimal rounding of
+/// [`distance_to_similarity`] stay far inside this margin.
+const MERGE_PRECHECK_MARGIN: f64 = 0.5;
+
+/// The `person_embeddings` rows held in memory for one merge pass (F135,
+/// L5). sqlite-vec scans every centroid for each k-NN query (about 13 ms
+/// per candidate at 2,000 persons), while most candidates have no other
+/// centroid anywhere near the threshold. [`Self::may_reach`] rules those
+/// out; everyone else still gets the exact query, so merge decisions are
+/// unchanged. Rows are re-read after every rebuild and merge this pass
+/// makes; changes made elsewhere during the pass are not seen, as with any
+/// concurrent edit.
+struct CentroidCache {
+    ids: Vec<Option<i64>>,
+    rows: Vec<Vec<f32>>,
+}
+
+impl CentroidCache {
+    fn load(s: &mut Session) -> Result<CentroidCache, TaskError> {
+        let stored = s.run(|c| Box::pin(repo::person_centroids(c)))?;
+        let mut cache = CentroidCache {
+            ids: Vec::with_capacity(stored.len()),
+            rows: Vec::with_capacity(stored.len()),
+        };
+        for (id, blob) in stored {
+            cache.push(id, &blob);
+        }
+        Ok(cache)
+    }
+
+    fn push(&mut self, id: Option<i64>, blob: &[u8]) {
+        let (chunks, _) = blob.as_chunks::<4>();
+        self.ids.push(id);
+        self.rows
+            .push(chunks.iter().map(|b| f32::from_le_bytes(*b)).collect());
+    }
+
+    fn contains(&self, id: i64) -> bool {
+        self.ids.contains(&Some(id))
+    }
+
+    fn remove(&mut self, id: i64) {
+        let mut i = 0;
+        while i < self.ids.len() {
+            if self.ids[i] == Some(id) {
+                self.ids.swap_remove(i);
+                self.rows.swap_remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    fn reload(&mut self, s: &mut Session, id: i64) -> Result<(), TaskError> {
+        self.remove(id);
+        for blob in s.run(move |c| Box::pin(repo::person_centroid_rows(c, id)))? {
+            self.push(Some(id), &blob);
+        }
+        Ok(())
+    }
+
+    /// Whether any other person's centroid could reach `threshold` from
+    /// one of `id`'s: also true for mismatched lengths and non-finite
+    /// values, which only the exact query can judge.
+    fn may_reach(&self, id: i64, threshold: f64) -> bool {
+        let floor = threshold - MERGE_PRECHECK_MARGIN;
+        // Similarity is clamped at 0, so any pair reaches a threshold ≤ 0.
+        if floor <= 0.0 {
+            return true;
+        }
+        let own = self
+            .ids
+            .iter()
+            .zip(&self.rows)
+            .filter(|(o, _)| **o == Some(id));
+        for (_, a) in own {
+            for (other, b) in self.ids.iter().zip(&self.rows) {
+                if other.is_none() || *other == Some(id) {
+                    continue;
+                }
+                if a.len() != b.len() {
+                    return true;
+                }
+                let d2: f64 = a
+                    .iter()
+                    .zip(b)
+                    .map(|(x, y)| {
+                        let d = f64::from(*x) - f64::from(*y);
+                        d * d
+                    })
+                    .sum();
+                let similarity = (1.0 - d2 / 2.0) * 100.0;
+                if !similarity.is_finite() || similarity >= floor {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
 /// `merge_similar_persons(task_id, candidates)`: each candidate is merged
 /// into the first of its `person_merge_search_k` nearest persons whose
 /// centroid similarity reaches `person_merge_percent_similarity`; the kept
@@ -424,6 +532,7 @@ pub fn merge_similar_persons(
         return Ok(0);
     }
     let started = Instant::now();
+    let mut centroids = CentroidCache::load(s)?;
     let mut processed = 0usize;
     let progress = |processed: usize, pending: usize, merged: usize| {
         let elapsed = started.elapsed().as_secs_f64();
@@ -449,20 +558,11 @@ pub fn merge_similar_persons(
         if is_task_cancelled(s, task_id) {
             return Ok(total_merged);
         }
-        let rows = s.run(move |c| {
-            Box::pin(async move {
-                match repo::merge_candidate(&mut *c, person_id).await? {
-                    None => Ok(Some(Vec::new())),
-                    Some(false) => Ok(None),
-                    Some(true) => repo::nearest_persons(c, person_id, search_k)
-                        .await
-                        .map(Some),
-                }
-            })
-        })?;
-        let rows = match rows {
-            Some(rows) => rows,
-            None => s.tx(move |c| {
+        if !s.run(move |c| Box::pin(repo::person_exists(c, person_id)))? {
+            continue;
+        }
+        let rows = if !centroids.contains(person_id) {
+            let rows = s.tx(move |c| {
                 Box::pin(async move {
                     persons::rebuild_person_embedding(&mut *c, person_id).await?;
                     if repo::has_person_embedding(&mut *c, person_id).await? {
@@ -471,7 +571,13 @@ pub fn merge_similar_persons(
                         Ok(Vec::new())
                     }
                 })
-            })?,
+            })?;
+            centroids.reload(s, person_id)?;
+            rows
+        } else if centroids.may_reach(person_id, threshold) {
+            s.run(move |c| Box::pin(repo::nearest_persons(c, person_id, search_k)))?
+        } else {
+            Vec::new()
         };
         let mut merged = false;
         for (candidate, distance) in rows {
@@ -480,6 +586,13 @@ pub fn merge_similar_persons(
                 continue;
             }
             if let Some(keep) = merge_pair(s, person_id, candidate)? {
+                let dropped = if keep == person_id {
+                    candidate
+                } else {
+                    person_id
+                };
+                centroids.remove(dropped);
+                centroids.reload(s, keep)?;
                 total_merged += 1;
                 queue.push_front(keep);
                 progress(processed, queue.len(), total_merged);
@@ -670,10 +783,7 @@ pub fn match_unassigned_to_existing(
                 repo::bulk_assign(&mut *c, &by_person).await?;
                 let ids: Vec<i64> = by_person.iter().map(|(p, _)| *p).collect();
                 persons::recalculate_appearance_counts(&mut *c, &ids).await?;
-                for id in ids {
-                    persons::rebuild_person_embedding(&mut *c, id).await?;
-                }
-                Ok(())
+                persons::rebuild_person_embeddings(&mut *c, &ids).await
             })
         })?;
         tracing::info!("Matched {count} faces to existing persons.");
@@ -910,6 +1020,32 @@ pub fn cluster_persons(s: &mut Session, ctx: &Context, task_id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pre-check passes anything the exact query could merge: pairs
+    /// within the margin below the threshold, non-finite values, length
+    /// mismatches and thresholds at or below the margin.
+    #[test]
+    fn merge_precheck_keeps_everything_near_the_threshold() {
+        let unit = |angle: f64| vec![angle.cos() as f32, angle.sin() as f32];
+        // Unit vectors at angle t: similarity = cos(t) · 100.
+        let at = |percent: f64| unit((percent / 100.0).acos());
+        let cache = |other: Vec<f32>| CentroidCache {
+            ids: vec![Some(1), Some(2), None],
+            rows: vec![unit(0.0), other, unit(0.0)],
+        };
+        assert!(cache(at(80.0)).may_reach(1, 80.0));
+        assert!(cache(at(79.6)).may_reach(1, 80.0));
+        assert!(!cache(at(79.4)).may_reach(1, 80.0));
+        assert!(!cache(at(10.0)).may_reach(1, 80.0));
+        assert!(cache(at(10.0)).may_reach(1, 0.4));
+        assert!(cache(vec![f32::NAN, 0.0]).may_reach(1, 80.0));
+        assert!(cache(vec![1.0]).may_reach(1, 80.0));
+        // Only rows of other persons count; the unnamed row never merges.
+        assert!(!cache(at(10.0)).may_reach(2, 80.0));
+        let mut c = cache(at(90.0));
+        c.remove(2);
+        assert!(!c.contains(2) && !c.may_reach(1, 80.0));
+    }
 
     #[test]
     fn set_order_of_small_ints_is_sorted() {

@@ -125,3 +125,98 @@ async fn delete_record_clears_references() {
             .is_none()
     );
 }
+
+/// Persons 7 and 8 with faces whose embeddings were inserted out of
+/// `face_id` order, one row whose `face_embeddings.person_id` disagrees
+/// with `face.person_id`, and person 9 without appearances.
+async fn centroid_library() -> (tempfile::TempDir, omoide_db::SqlitePool) {
+    let (dir, pool) = db().await;
+    let mut c = pool.acquire().await.unwrap();
+    for id in [8, 9] {
+        sqlx::query(
+            "INSERT INTO person (id, views, is_favorite, appearance_count) VALUES (?, 0, 0, 0)",
+        )
+        .bind(id)
+        .execute(&mut *c)
+        .await
+        .unwrap();
+    }
+    let owners = [7, 8, 7, 7, 8, 7, 8, 7];
+    for (i, person) in owners.iter().enumerate() {
+        let id = faces::insert(
+            &mut c,
+            1,
+            &faces::NewFace {
+                thumbnail_path: format!("{i}.jpg"),
+                bbox: [0, 0, 10 + i as i64, 10],
+                timestamp: None,
+                det_score: None,
+                frontality: None,
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE face SET person_id = ? WHERE id = ?")
+            .bind(person)
+            .bind(id)
+            .execute(&mut *c)
+            .await
+            .unwrap();
+    }
+    // Insert order 5, 2, 8, 1, 7, 3, 6, 4; face 6's vector row says person 7.
+    for face_id in [5i64, 2, 8, 1, 7, 3, 6, 4] {
+        let person = if face_id == 6 {
+            7
+        } else {
+            owners[face_id as usize - 1]
+        };
+        let vector: Vec<f32> = (0..512)
+            .map(|k| ((face_id * 131 + k * 17) % 97) as f32 / 97.0 - 0.4)
+            .collect();
+        sqlx::query("INSERT INTO face_embeddings (face_id, person_id, embedding) VALUES (?, ?, ?)")
+            .bind(face_id)
+            .bind(person)
+            .bind(omoide_db::vectors::vector_to_blob(&vector))
+            .execute(&mut *c)
+            .await
+            .unwrap();
+    }
+    (dir, pool)
+}
+
+async fn centroid_state(
+    pool: &omoide_db::SqlitePool,
+) -> (Vec<(i64, Vec<u8>)>, Vec<(i64, Option<i64>)>) {
+    let vectors =
+        sqlx::query_as("SELECT person_id, embedding FROM person_embeddings ORDER BY person_id")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    let people = sqlx::query_as("SELECT id, profile_face_id FROM person ORDER BY id")
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    (vectors, people)
+}
+
+/// L5: the batched rebuild stores the same centroid bytes, removals and
+/// profile faces as one rebuild per person, repeated ids included.
+#[tokio::test]
+async fn batched_centroid_rebuild_matches_single_rebuilds() {
+    let ids = [7, 8, 9, 7];
+    let (_single_dir, single) = centroid_library().await;
+    {
+        let mut c = single.acquire().await.unwrap();
+        for id in ids {
+            persons::rebuild_person_embedding(&mut c, id).await.unwrap();
+        }
+    }
+    let (_batch_dir, batched) = centroid_library().await;
+    persons::rebuild_person_embeddings(&mut batched.acquire().await.unwrap(), &ids)
+        .await
+        .unwrap();
+    let want = centroid_state(&single).await;
+    assert_eq!(want.0.len(), 2, "persons 7 and 8 have centroids");
+    assert_eq!(want.1.iter().map(|p| p.0).collect::<Vec<_>>(), [7, 8]);
+    assert_eq!(centroid_state(&batched).await, want);
+}

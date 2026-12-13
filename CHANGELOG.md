@@ -18,6 +18,7 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 - Clearer relationship graphs with direct connections by default, readable portrait spacing, person highlighting, photo filters and zoom controls.
 - Updated translations cover the Rust library, viewer, Activity panel, and Configuration screens.
 - Faster processing for RAW photos with full-size embedded previews (such as CR2, DNG, NEF), and faster thumbnail regeneration for large JPEGs.
+- Faster person clustering and merging of similar persons in large libraries, with the same results.
 
 ### Fixed
 

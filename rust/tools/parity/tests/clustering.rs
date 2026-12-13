@@ -5,9 +5,15 @@
 //! replays Python's steps on a copy of `base.db` and compares the state
 //! after each run: the task row, `person` (all columns), face assignments
 //! and their `face_embeddings` mirror, `person_relationship`,
-//! `personmedialink`, `persontaglink`, `timelineevent` exactly, the
-//! person centroids within 1e-5, and the face partition's adjusted Rand
-//! index (must be ≥ 0.98).
+//! `personmedialink`, `persontaglink`, `timelineevent` exactly, and the
+//! face partition's adjusted Rand index (must be ≥ 0.98).
+//!
+//! Two fixes change what Python stored (FACE-1): the task's counts
+//! accumulate the leftover pass too (F124), so the task must complete with
+//! `processed == total` and at least Python's total; and leftover matching
+//! rebuilds the centroids of the persons it extends (F120), so each stored
+//! centroid must equal, bit for bit, the centroid of the person's final
+//! faces. The distance to Python's stale centroids is printed.
 //!
 //! `full_identification_not_worse` (needs `--full`): clusters the copy of
 //! the Full profile with every face unassigned and scores it with the same
@@ -156,6 +162,16 @@ impl Db {
         (task, secs)
     }
 
+    /// `compute_person_centroid` over the person's current faces.
+    fn centroid_of_faces(&self, person_id: i64) -> Option<Vec<f32>> {
+        self.rt.block_on(async {
+            let mut c = self.pool.acquire().await.unwrap();
+            omoide_db::repo::persons::compute_person_centroid(&mut c, person_id)
+                .await
+                .unwrap()
+        })
+    }
+
     fn centroids(&self) -> Vec<(i64, Vec<f32>)> {
         self.rt.block_on(async {
             let rows: Vec<(i64, Vec<u8>)> = sqlx::query_as(
@@ -285,8 +301,13 @@ fn clustering_matches_python() {
             }
             let (task, secs) = db.cluster();
             let want = &step["state"];
-            if task != step["task"] {
-                fails.push(format!("{name}: task {task} vs Python {}", step["task"]));
+            let want_task = &step["task"];
+            let task_ok = task["task_type"] == want_task["task_type"]
+                && task["status"] == want_task["status"]
+                && task["processed"] == task["total"]
+                && task["total"].as_i64() >= want_task["total"].as_i64();
+            if !task_ok {
+                fails.push(format!("{name}: task {task} vs Python {want_task}"));
             }
             let mut differing = Vec::new();
             for (table, sql) in SNAPSHOT {
@@ -356,15 +377,20 @@ fn clustering_matches_python() {
                     want_centroids.len()
                 ));
             }
-            if max_diff > 1e-5 {
-                fails.push(format!("{name}: centroid max diff {max_diff:e}"));
+            for (p, stored) in &centroids {
+                let fresh = db.centroid_of_faces(*p);
+                if fresh.as_ref() != Some(stored) {
+                    fails.push(format!(
+                        "{name}: stored centroid of {p} is not its faces' centroid"
+                    ));
+                }
             }
             if score < 0.98 {
                 hard.push(format!("{name}: ARI {score:.5} < 0.98"));
             }
             let persons = want["person"].as_array().unwrap().len();
             println!(
-                "{name}: {persons} persons, ARI {score:.5}, centroid max diff {max_diff:.1e}, \
+                "{name}: {persons} persons, ARI {score:.5}, centroid max diff to Python {max_diff:.1e}, \
                  profile faces differing {profile_diffs}, other differences: [{}], \
                  Rust {secs:.2}s (Python {:.2}s)",
                 differing.join(", "),

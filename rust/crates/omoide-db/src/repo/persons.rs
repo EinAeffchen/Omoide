@@ -1,5 +1,7 @@
 //! Person helpers shared by several tasks (`app/persons.py`).
 
+use std::collections::HashMap;
+
 use crate::vectors::{StoredVector, vector_from_stored};
 use sqlx::SqliteConnection;
 
@@ -161,10 +163,13 @@ pub async fn compute_person_centroid(
             .bind(person_id)
             .fetch_all(&mut *c)
             .await?;
+    Ok(centroid_from_rows(&rows))
+}
+
+/// [`compute_person_centroid`] over already read `face_embeddings` rows.
+fn centroid_from_rows(rows: &[Vec<u8>]) -> Option<Vec<f32>> {
     let vectors: Vec<Vec<f32>> = rows.iter().filter_map(|b| unit_vector(b)).collect();
-    let Some(first) = vectors.first() else {
-        return Ok(None);
-    };
+    let first = vectors.first()?;
     let dim = first.len();
     // vstack(...).mean(axis=0): rows accumulate in order, float32.
     let mut centroid = vec![0f32; dim];
@@ -179,7 +184,7 @@ pub async fn compute_person_centroid(
     if norm > 0.0 && norm.is_finite() {
         centroid.iter_mut().for_each(|c| *c /= norm);
     }
-    Ok(Some(centroid))
+    Some(centroid)
 }
 
 /// `get_person_embedding`: the person's stored centroid blob, else the
@@ -259,6 +264,52 @@ pub async fn rebuild_person_embedding(
     c: &mut SqliteConnection,
     person_id: i64,
 ) -> sqlx::Result<bool> {
+    rebuild_with_rows(c, person_id, None).await
+}
+
+/// [`rebuild_person_embedding`] for each of `person_ids` in order, reading
+/// their face embeddings in one scan. `face_embeddings.person_id` is an
+/// unindexed vec0 metadata column, so each single rebuild scans every face
+/// embedding (about 0.1 s at 100,000 faces; F135, L5). The rows and their
+/// order per person are the same as the single query's, and rebuilding one
+/// person never changes another's rows, so the centroids are identical.
+pub async fn rebuild_person_embeddings(
+    c: &mut SqliteConnection,
+    person_ids: &[i64],
+) -> sqlx::Result<()> {
+    if let [person_id] = person_ids {
+        rebuild_person_embedding(c, *person_id).await?;
+        return Ok(());
+    }
+    if person_ids.is_empty() {
+        return Ok(());
+    }
+    let ids = serde_json::to_string(person_ids).expect("ids serialize");
+    let stored: Vec<(i64, Vec<u8>)> = sqlx::query_as(
+        "SELECT person_id, embedding FROM face_embeddings \
+          WHERE person_id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(ids)
+    .fetch_all(&mut *c)
+    .await?;
+    let mut rows: HashMap<i64, Vec<Vec<u8>>> = HashMap::new();
+    for (person_id, embedding) in stored {
+        rows.entry(person_id).or_default().push(embedding);
+    }
+    for &person_id in person_ids {
+        let own = rows.get(&person_id).map_or(&[][..], Vec::as_slice);
+        rebuild_with_rows(c, person_id, Some(own)).await?;
+    }
+    Ok(())
+}
+
+/// [`rebuild_person_embedding`] with the person's `face_embeddings` rows
+/// when already read.
+async fn rebuild_with_rows(
+    c: &mut SqliteConnection,
+    person_id: i64,
+    rows: Option<&[Vec<u8>]>,
+) -> sqlx::Result<bool> {
     let Some(profile): Option<Option<i64>> =
         sqlx::query_scalar("SELECT profile_face_id FROM person WHERE id = ?")
             .bind(person_id)
@@ -275,7 +326,11 @@ pub async fn rebuild_person_embedding(
         .bind(person_id)
         .execute(&mut *c)
         .await?;
-    if let Some(centroid) = compute_person_centroid(c, person_id).await? {
+    let centroid = match rows {
+        Some(rows) => centroid_from_rows(rows),
+        None => compute_person_centroid(c, person_id).await?,
+    };
+    if let Some(centroid) = centroid {
         sqlx::query("INSERT INTO person_embeddings(person_id, embedding) VALUES (?, ?)")
             .bind(person_id)
             .bind(crate::vectors::vector_to_blob(&centroid))
