@@ -18,6 +18,8 @@
 //!    (provider noise is not a port difference).
 //!
 //! `cargo test -p parity --test tagging_eval -- --ignored --nocapture`.
+//! `OMOIDE_TAGGING_LAB` overrides the lab folder; `OMOIDE_EVAL_PREFER_GPU=1`
+//! scores with the build's GPU providers (L1: TensorRT FP32/FP16).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -98,7 +100,11 @@ struct ManifestImage {
 }
 
 fn lab_dir() -> Option<PathBuf> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.data/tagging-lab");
+    let dir = std::env::var_os("OMOIDE_TAGGING_LAB")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.data/tagging-lab")
+        });
     if dir.join("coco-predictions.json").is_file() {
         Some(dir)
     } else {
@@ -343,7 +349,8 @@ fn tagging_accuracy_not_worse_than_python() {
 
     // RAM++ (the fp16 export Python used) and its default cutoffs.
     let ram_path = lab.join("ram/onnx/vision_model_fp16.onnx");
-    let mut ram = RamTagger::new(&ram_path, false).unwrap();
+    let gpu = std::env::var("OMOIDE_EVAL_PREFER_GPU").is_ok_and(|v| v == "1");
+    let mut ram = RamTagger::new(&ram_path, gpu).unwrap();
     let supported: Vec<&str> = names
         .iter()
         .map(String::as_str)
@@ -422,7 +429,7 @@ fn tagging_accuracy_not_worse_than_python() {
     // 2. Rust scores.
     let repo = std::env::var("OMOIDE_EVAL_CLIP_REPO").unwrap_or_else(|_| DEFAULT_CLIP_REPO.into());
     let encoder =
-        ClipEncoder::new(&ensure_model_files(&repo, &models_dir()).unwrap(), false).unwrap();
+        ClipEncoder::new(&ensure_model_files(&repo, &models_dir()).unwrap(), gpu).unwrap();
     let vectors = tagging::build_tag_vector_map(&names, &IndexMap::new(), &encoder).unwrap();
     let mut new_matrix = Array2::<f32>::zeros((names.len(), vectors[0].len()));
     for (i, v) in vectors.values().enumerate() {
@@ -473,7 +480,8 @@ fn tagging_accuracy_not_worse_than_python() {
                 |m, a, b| if a.is_nan() { m } else { m.max((a - b).abs()) },
             );
         println!("score ram-hybrid: max |Rust - Python CPU| {max:.2e}");
-        if max > 1e-4 {
+        // GPU providers aren't bit-exact (F74); there only the F1 gate applies.
+        if max > 1e-4 && !gpu {
             errors.push(format!(
                 "RAM++ scores differ from Python on CPU by {max:.2e}"
             ));

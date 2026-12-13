@@ -9,7 +9,7 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 - Pause and resume library-wide individual processor runs, including forced reprocessing. Progress survives restarts, and completed files are skipped when resuming.
 - Select from four CLIP models in Configuration. Replacement indexes build in the background before activation. Activity can pause, resume, or cancel a build.
-- TensorRT FP16 is available as an opt-in mode with its own engine and timing cache.
+- TensorRT FP16 is available as an opt-in mode with its own engine and timing cache. On an RTX 3060, face processing runs about 1.8× faster and uses about 40 % less GPU memory. Face similarities can shift slightly from FP32, so it is best enabled before people are built.
 
 ### Changed
 
