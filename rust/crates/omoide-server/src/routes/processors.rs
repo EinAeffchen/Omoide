@@ -7,14 +7,14 @@ use std::sync::Arc;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use omoide_config::VideoConversionMode;
 use omoide_tasks::conversion::run_convert_media;
 use serde_json::{Value, json};
 
 use crate::body::Body;
 use crate::error::{ApiError, ApiResult};
-use crate::launch::create_and_run_task;
+use crate::launch::{TaskLaunch, create_and_run_task};
 use crate::models::{FaceRow, ProcessingTask, TagSimple, exif_of, faces_where, media_tags};
 use crate::params::Checks;
 use crate::state::AppState;
@@ -46,6 +46,20 @@ pub async fn get_processor(
             serde_json::to_value(exif_of(&mut c, media_id).await?).map_err(ApiError::internal)?
         }
         "embedding_extractor" => {
+            if let Some(selection) = omoide_db::clip_index::selection(&mut c).await? {
+                let index = match selection.active_id {
+                    Some(id) => Some(omoide_db::clip_index::lookup(&mut c, id).await?),
+                    None => None,
+                };
+                let covered = match index {
+                    Some(index) => omoide_db::clip_index::covered(&mut c, index, media_id).await?,
+                    None => false,
+                };
+                return Ok(Json(
+                    json!({"embeddings_created":covered,"model":index.map(|i| i.model)}),
+                ));
+            }
+
             let tag: Option<TagSimple> = sqlx::query_as(
                 "SELECT tag.id, tag.name FROM tag \
                  JOIN mediataglink AS mediataglink_1 ON tag.id = mediataglink_1.tag_id \
@@ -112,24 +126,10 @@ pub async fn start_conversion(
     {
         return Err(ApiError::forbidden(e.to_string()));
     }
-    // create_and_run_task would hand back a running conversion of another
-    // video, so refuse instead of silently reusing it.
-    let running: Option<String> = sqlx::query_scalar(
-        "SELECT processingtask.id FROM processingtask \
-         WHERE processingtask.task_type = 'convert_media' AND processingtask.status = 'running'",
-    )
-    .fetch_optional(&pool)
-    .await?;
-    if running.is_some() {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "Another video conversion is still running.",
-        ));
-    }
     let task = create_and_run_task(
         &state,
         &headers,
-        "convert_media",
+        TaskLaunch::new("convert_media").with_arguments(serde_json::json!([media_id, mode])),
         Box::new(move |s, ctx, task_id| run_convert_media(s, ctx, task_id, media_id, mode)),
     )
     .await?;

@@ -602,17 +602,9 @@ pub fn run_scan(s: &mut Session, ctx: &Context, task_id: &str) -> Result<(), Tas
         .collect();
 
     let id = task_id.to_string();
-    let found = run_db(s, move |c| {
-        Box::pin(async move {
-            if tasks::get(&mut *c, &id).await?.is_none() {
-                return Ok(false);
-            }
-            tasks::start(c, &id, true).await?;
-            Ok(true)
-        })
-    })?;
-    if !found {
-        tracing::error!("Task {task_id} not found.");
+    if !run_db(s, move |c| {
+        Box::pin(async move { tasks::start(c, &id, true).await })
+    })? {
         return Ok(());
     }
     set_task_progress(task_id, None, Some("indexing"));

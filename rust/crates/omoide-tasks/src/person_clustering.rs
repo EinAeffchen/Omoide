@@ -771,17 +771,15 @@ pub fn run_person_clustering(
     let id = task_id.to_string();
     let total = s.run(move |c| {
         Box::pin(async move {
-            if tasks::get(&mut *c, &id).await?.is_none() {
+            if !tasks::start(&mut *c, &id, false).await? {
                 return Ok(None);
             }
-            tasks::start(&mut *c, &id, false).await?;
             let total = repo::count_unassigned(&mut *c, Some(seed)).await?;
             tasks::set_total(c, &id, total).await?;
             Ok(Some(total))
         })
     })?;
     let Some(total) = total else {
-        tracing::error!("Task {task_id} not found.");
         return Ok(());
     };
     tracing::info!(

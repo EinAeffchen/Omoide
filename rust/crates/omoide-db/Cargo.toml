@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+omoide-config = { workspace = true, default-features = false }
 sqlx.workspace = true
 libsqlite3-sys.workspace = true
 sqlite-vec.workspace = true

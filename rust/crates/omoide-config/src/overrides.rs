@@ -1,11 +1,19 @@
 //! Generic `OMOIDE_<SECTION>__<KEY>=value` overrides (`_apply_env_overrides`,
 //! `_coerce_env_value` in `app/config/__init__.py`).
-//!
-//! Path segments are lowercased, so keys that are not lowercase in the schema
-//! (`scan.VIDEO_SUFFIXES`) cannot be overridden: Python has the same
-//! limitation, the documented `OMOIDE_SCAN__VIDEO_SUFFIXES` is silently ignored.
 
 use serde_norway::{Mapping, Value};
+
+pub(crate) fn override_path(key: &str) -> Option<Vec<String>> {
+    let rest = key.strip_prefix(crate::env::ENV_PREFIX)?;
+    let mut path: Vec<String> = rest.split("__").map(str::to_lowercase).collect();
+    if let [section, field] = path.as_mut_slice()
+        && section == "scan"
+        && matches!(field.as_str(), "video_suffixes" | "image_suffixes")
+    {
+        field.make_ascii_uppercase();
+    }
+    Some(path)
+}
 
 /// `_coerce_env_value(value, current_value)`.
 pub fn coerce_env_value(raw: &str, current: Option<&Value>) -> Value {
@@ -66,10 +74,9 @@ fn py_float(s: &str) -> Option<f64> {
 /// the raw config tree, creating or replacing non-mapping sections on the way.
 pub fn apply_env_overrides(config: &mut Mapping, vars: &[(String, String)]) {
     for (key, raw) in vars {
-        let Some(rest) = key.strip_prefix(crate::env::ENV_PREFIX) else {
+        let Some(segments) = override_path(key) else {
             continue;
         };
-        let segments: Vec<String> = rest.split("__").map(str::to_lowercase).collect();
         let (last, parents) = segments
             .split_last()
             .expect("split yields at least one item");
@@ -85,7 +92,12 @@ pub fn apply_env_overrides(config: &mut Mapping, vars: &[(String, String)]) {
             };
         }
         let k = Value::String(last.clone());
-        let value = coerce_env_value(raw, target.get(&k));
+        let value = match (parents, last.as_str()) {
+            ([section], "VIDEO_SUFFIXES" | "IMAGE_SUFFIXES") if section == "scan" => {
+                coerce_env_value(raw, Some(&Value::Sequence(Vec::new())))
+            }
+            _ => coerce_env_value(raw, target.get(&k)),
+        };
         target.insert(k, value);
     }
 }

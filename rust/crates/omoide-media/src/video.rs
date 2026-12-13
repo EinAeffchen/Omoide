@@ -848,7 +848,7 @@ fn grab_frames(
 /// `_extract_frame_worker`'s ffmpeg call: one frame at `ts` as MJPEG on
 /// stdout (no `-q:v`, so the encoder's default quality). Python sets no
 /// timeout here; this uses the batch timeout for one frame.
-fn grab_single_jpeg(ffmpeg: &Path, path: &Path, ts: f64) -> Option<RgbImage> {
+pub fn grab_single_jpeg(ffmpeg: &Path, path: &Path, ts: f64) -> Option<RgbImage> {
     let args: Vec<OsString> = vec![
         "-hide_banner".into(),
         "-loglevel".into(),

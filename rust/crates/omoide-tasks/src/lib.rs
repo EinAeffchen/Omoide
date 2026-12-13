@@ -2,6 +2,7 @@
 
 pub mod backfill;
 pub mod blur_scores;
+pub mod clip_build;
 pub mod concurrency;
 pub mod conversion;
 pub mod custom_tagging;

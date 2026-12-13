@@ -8,11 +8,12 @@ use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use omoide_config::VideoConversionMode;
-use omoide_db::repo::processor_runs;
 use omoide_db::repo::tasks::{self as task_repo, TaskRow, status};
 use omoide_db::repo::utc_now;
+use omoide_db::{SqlitePool, repo::processor_runs};
 use omoide_tasks::backfill::{run_backfill_face_quality, run_backfill_face_timestamps};
 use omoide_tasks::blur_scores::compute_blur_scores;
+use omoide_tasks::clip_build;
 use omoide_tasks::conversion::run_convert_unplayable_videos;
 use omoide_tasks::duplicates::run_duplicate_detection;
 use omoide_tasks::maintenance::clean_missing_files;
@@ -27,7 +28,7 @@ use serde_json::{Map, Value, json};
 
 use crate::body::Body;
 use crate::error::{ApiError, ApiResult};
-use crate::launch::{Job, create_and_run_task, skip_in_contract, spawn_job};
+use crate::launch::{Job, TaskLaunch, create_and_run_task, skip_in_contract, spawn_job};
 use crate::models::ProcessingTask;
 use crate::params::{Checks, QueryMap};
 use crate::state::AppState;
@@ -40,7 +41,7 @@ async fn launch(
     task_type: &'static str,
     job: Job,
 ) -> Launch {
-    create_and_run_task(state, headers, task_type, job)
+    create_and_run_task(state, headers, TaskLaunch::new(task_type), job)
         .await
         .map(Json)
 }
@@ -91,7 +92,14 @@ pub async fn start_duplicate_detection(
     let threshold = checks.query_int(&q, "threshold").unwrap_or(2);
     checks.finish()?;
     let job: Job = Box::new(move |s, ctx, id| run_duplicate_detection(s, ctx, id, threshold));
-    launch(&state, &headers, "find_duplicates", job).await
+    create_and_run_task(
+        &state,
+        &headers,
+        TaskLaunch::new("find_duplicates").with_arguments(json!(threshold)),
+        job,
+    )
+    .await
+    .map(Json)
 }
 
 /// `POST /api/tasks/clean_missing_files`.
@@ -176,15 +184,16 @@ pub async fn start_single_processor(
         .ok_or_else(task_not_found)?;
     tx.commit().await?;
     if !skip_in_contract(&state, &headers) {
-        spawn_saved_processor(&state, id);
+        spawn_saved_processor(&state, pool, id);
     }
     Ok(Json(row.into()))
 }
 
-fn spawn_saved_processor(state: &Arc<AppState>, id: String) {
+fn spawn_saved_processor(state: &Arc<AppState>, pool: SqlitePool, id: String) {
     let registry = state.registry.clone();
     spawn_job(
-        state.clone(),
+        state,
+        pool,
         id,
         Box::new(move |s, ctx, id| run_saved_processor(s, ctx, &registry, id)),
     );
@@ -202,13 +211,14 @@ pub async fn pause_task(
     processor_runs::ensure(&mut c).await?;
     drop(c);
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    if task_repo::get(&mut tx, &id).await?.is_none() {
-        return Err(task_not_found());
-    }
-    if processor_runs::get(&mut tx, &id).await?.is_none() {
+    let row = task_repo::get(&mut tx, &id)
+        .await?
+        .ok_or_else(task_not_found)?;
+    let clip = row.task_type == clip_build::TASK_TYPE;
+    if !clip && processor_runs::get(&mut tx, &id).await?.is_none() {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
-            "Only saved individual processor runs can be paused.",
+            "Only saved processor runs and CLIP builds can be paused.",
         ));
     }
     let changed = sqlx::query("UPDATE processingtask SET status = CASE WHEN status = 'pending' THEN 'paused' ELSE 'pausing' END WHERE id = ? AND status IN ('pending', 'running')")
@@ -235,18 +245,25 @@ pub async fn resume_task(
     processor_runs::ensure(&mut c).await?;
     drop(c);
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    if task_repo::get(&mut tx, &id).await?.is_none() {
-        return Err(task_not_found());
-    }
-    if processor_runs::get(&mut tx, &id).await?.is_none()
-        || task_repo::status(&mut tx, &id).await?.as_deref() != Some(status::PAUSED)
+    let row = task_repo::get(&mut tx, &id)
+        .await?
+        .ok_or_else(task_not_found)?;
+    let clip = row.task_type == clip_build::TASK_TYPE;
+    if (!clip && processor_runs::get(&mut tx, &id).await?.is_none()) || row.status != status::PAUSED
     {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
-            "Only a paused processor run can be resumed.",
+            "Only a paused processor run or CLIP build can be resumed.",
         ));
     }
-    let active: i64 = sqlx::query_scalar("SELECT count(*) FROM processingtask WHERE task_type = 'run_processor' AND status IN ('pending', 'running', 'pausing')")
+    if clip && omoide_db::clip_index::has_paused_consumers(&mut tx).await? {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "Resume or cancel paused embedding or tagging jobs in Activity first.",
+        ));
+    }
+    let active: i64 = sqlx::query_scalar("SELECT count(*) FROM processingtask WHERE task_type = ? AND status IN ('pending', 'running', 'pausing')")
+        .bind(&row.task_type)
         .fetch_one(&mut *tx).await?;
     if active > 0 {
         return Err(ApiError::new(
@@ -260,7 +277,11 @@ pub async fn resume_task(
         .await?;
     tx.commit().await?;
     if !skip_in_contract(&state, &headers) {
-        spawn_saved_processor(&state, id);
+        if clip {
+            spawn_job(&state, pool, id, Box::new(clip_build::run));
+        } else {
+            spawn_saved_processor(&state, pool, id);
+        }
     }
     Ok(Json(json!({"status": "pending"})))
 }
@@ -280,11 +301,23 @@ pub async fn start_processors_for_media(
         media_ids.unwrap_or_default(),
         processor_names.unwrap_or_default(),
     );
+    let processor_names: Vec<String> = omoide_tasks::registry::PROCESSOR_NAMES
+        .iter()
+        .filter(|name| processor_names.iter().any(|requested| requested == **name))
+        .map(|name| (*name).to_owned())
+        .collect();
+    if processor_names.is_empty() {
+        return Err(ApiError::bad_request("No known processors were requested."));
+    }
+    let request = TaskLaunch::new("run_processor_for_media")
+        .with_arguments(json!([media_ids, processor_names]));
     let registry = state.registry.clone();
     let job: Job = Box::new(move |s, ctx, id| {
         run_processors_for_media(s, ctx, &registry, id, &processor_names, &media_ids)
     });
-    launch(&state, &headers, "run_processor_for_media", job).await
+    create_and_run_task(&state, &headers, request, job)
+        .await
+        .map(Json)
 }
 
 /// `POST /api/tasks/convert_videos`.
@@ -292,14 +325,23 @@ pub async fn start_convert_videos(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Launch {
-    if state.settings().video.auto_convert == VideoConversionMode::Off {
+    let mode = state.settings().video.auto_convert;
+    if mode == VideoConversionMode::Off {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "Choose a video conversion mode in the settings first.",
         ));
     }
-    let job: Job = Box::new(|s, ctx, id| run_convert_unplayable_videos(s, ctx, id, None));
-    launch(&state, &headers, "convert_videos", job).await
+    let job: Job =
+        Box::new(move |s, ctx, id| run_convert_unplayable_videos(s, ctx, id, Some(mode)));
+    create_and_run_task(
+        &state,
+        &headers,
+        TaskLaunch::new("convert_videos").with_arguments(json!(mode)),
+        job,
+    )
+    .await
+    .map(Json)
 }
 
 /// `POST /api/tasks/backfill_face_timestamps`.
@@ -329,12 +371,11 @@ const TASK_COLUMNS: &str = "processingtask.id, processingtask.task_type, process
      processingtask.started_at, processingtask.finished_at";
 
 /// `POST /api/tasks/{task_id}/cancel`: pending/running or saved paused work becomes
-/// `cancelled` (the job notices it at its next check). The answer is
-/// `{}`: Python returns the row after the commit expired it (F162).
+/// `cancelled` (the job notices it at its next check). Return the persisted row.
 pub async fn cancel_task(
     State(state): State<Arc<AppState>>,
     UrlPath(task_id): UrlPath<String>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<ProcessingTask>> {
     crate::presentation::ensure_writable(&state)?;
     let pool = state.pool();
     let mut c = pool.acquire().await?;
@@ -364,8 +405,11 @@ pub async fn cancel_task(
         .execute(&mut *c)
         .await?;
     processor_runs::discard(&mut c, &task_id).await?;
+    let row = task_repo::get(&mut c, &task_id)
+        .await?
+        .ok_or_else(task_not_found)?;
     c.commit().await?;
-    Ok(Json(json!({})))
+    Ok(Json(row.into()))
 }
 
 /// `ProcessingTaskRead`: the row, its in-memory progress and failure
@@ -405,7 +449,20 @@ fn task_read(row: TaskRow) -> Value {
 
 async fn task_read_with_run(c: &mut sqlx::SqliteConnection, row: TaskRow) -> sqlx::Result<Value> {
     let run = processor_runs::get(c, &row.id).await?;
+    let failures = if row.task_type == clip_build::TASK_TYPE {
+        Some(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM clip_build_failure WHERE task_id=?")
+                .bind(&row.id)
+                .fetch_one(&mut *c)
+                .await?,
+        )
+    } else {
+        None
+    };
     let mut value = task_read(row);
+    if let Some(count) = failures.filter(|count| *count > 0) {
+        value["failure_count"] = json!(count);
+    }
     if let Some(run) = run {
         value["processor_name"] = json!(run.processor_name);
         value["force"] = json!(run.force);
@@ -457,8 +514,19 @@ pub async fn get_task_failures_endpoint(
     UrlPath(task_id): UrlPath<String>,
 ) -> ApiResult<Json<Value>> {
     let mut c = state.pool().acquire().await?;
-    if task_repo::status(&mut c, &task_id).await?.is_none() {
-        return Err(task_not_found());
+    let row = task_repo::get(&mut c, &task_id)
+        .await?
+        .ok_or_else(task_not_found)?;
+    if row.task_type == clip_build::TASK_TYPE {
+        let failures = omoide_db::clip_index::build_failures(&mut c, &task_id).await?;
+        if !failures.is_empty() {
+            return Ok(Json(json!(
+                failures
+                    .into_iter()
+                    .map(|(path, reason)| json!({"path":path,"reason":reason}))
+                    .collect::<Vec<_>>()
+            )));
+        }
     }
     let failures: Vec<Value> = get_task_failures(&task_id)
         .into_iter()

@@ -83,17 +83,15 @@ pub fn clean_missing_files(
     let id = task_id.to_string();
     let found = run(s, move |c| {
         Box::pin(async move {
-            if tasks::get(&mut *c, &id).await?.is_none() {
+            if !tasks::start(&mut *c, &id, false).await? {
                 return Ok(false);
             }
-            tasks::start(&mut *c, &id, false).await?;
             let total = repo::count_media(&mut *c).await?;
             tasks::set_total(c, &id, total).await?;
             Ok(true)
         })
     })?;
     if !found {
-        tracing::error!("Task {task_id} not found");
         return Ok(None);
     }
     let scan = &ctx.settings.scan;

@@ -88,7 +88,10 @@ pub fn TaskControls() -> Element {
                 notified_scan.set(Some(id.clone()));
                 if !entries.is_empty() {
                     notice.set(Some(Notice {
-                        message: crate::i18n::tr("Scan skipped {0} files.", &[("0", entries.len().to_string())]),
+                        message: crate::i18n::tr(
+                            "Scan skipped {0} files.",
+                            &[("0", entries.len().to_string())],
+                        ),
                         tone: Tone::Error,
                         failure_task: Some(id),
                     }));
@@ -110,12 +113,23 @@ pub fn TaskControls() -> Element {
                 ),
                 Action::Processor(processor, forced) => (
                     api.run_processor(processor, forced).await.map(|_| ()),
-                    crate::i18n::tr(if forced { "{0} started (reprocessing all files)" } else { "{0} started" }, &[("0", processor.label().to_owned())]),
+                    crate::i18n::tr(
+                        if forced {
+                            "{0} started (reprocessing all files)"
+                        } else {
+                            "{0} started"
+                        },
+                        &[("0", processor.label().to_owned())],
+                    ),
                 ),
-                Action::Cancel(id) => (api.cancel_task(&id).await, crate::i18n::text("Task cancelled").into()),
+                Action::Cancel(id) => (
+                    api.cancel_task(&id).await,
+                    crate::i18n::text("Task cancelled").into(),
+                ),
                 Action::Pause(id) => (
                     api.pause_task(&id).await,
-                    crate::i18n::text("Pause requested. The current file will finish first.").into(),
+                    crate::i18n::text("Pause requested. The current file will finish first.")
+                        .into(),
                 ),
                 Action::Resume(id) => (
                     api.resume_task(&id).await,
@@ -254,6 +268,7 @@ fn TaskRow(
             )
         })
         .unwrap_or_else(|| task_label(&task.task_type).to_owned());
+    let resumable = task.processor_name.is_some() || task.task_type == "rebuild_clip_index";
     let running = task.status == TaskStatus::Running;
     let percentage = if progress.indeterminate {
         "…".to_owned()
@@ -301,8 +316,8 @@ fn TaskRow(
         if task.failure_count.unwrap_or(0)>0 {div{class:"task-failure-count",span{{crate::i18n::tr("{0} failed", &[("0", format!("{:}", task.failure_count.unwrap_or(0)))])}}Button{variant:ButtonVariant::Quiet,onclick:move |_|onfailures.call(failures_id.clone()),{crate::i18n::t("View failures")}}}}
         if task.status == TaskStatus::Pausing {p{class:"task-muted",role:"status",{crate::i18n::t("Finishing the current file before pausing…")}}}
         if task.status == TaskStatus::Paused {p{class:"task-muted",{crate::i18n::t("Progress saved. Resume to continue the remaining files.")}}}
-        if task.processor_name.is_some() && matches!(task.status,TaskStatus::Running|TaskStatus::Pending){Button{variant:ButtonVariant::Secondary,disabled:busy,onclick:move |_|onpause.call(pause_id.clone()),{crate::i18n::t("Pause")}}}
-        if task.processor_name.is_some() && task.status == TaskStatus::Paused {Button{disabled:busy || resume_blocked,onclick:move |_|onresume.call(resume_id.clone()),{crate::i18n::t("Resume")}}}
+        if resumable && matches!(task.status,TaskStatus::Running|TaskStatus::Pending){Button{variant:ButtonVariant::Secondary,disabled:busy,onclick:move |_|onpause.call(pause_id.clone()),{crate::i18n::t("Pause")}}}
+        if resumable && task.status == TaskStatus::Paused {Button{disabled:busy || resume_blocked,onclick:move |_|onresume.call(resume_id.clone()),{crate::i18n::t("Resume")}}}
         if matches!(task.status,TaskStatus::Running|TaskStatus::Pending|TaskStatus::Pausing|TaskStatus::Paused){Button{variant:ButtonVariant::Quiet,disabled:busy,onclick:move |_|oncancel.call(cancel_id.clone()),{crate::i18n::t("Cancel")}}}
     }}
 }

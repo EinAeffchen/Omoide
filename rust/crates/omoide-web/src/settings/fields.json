@@ -233,16 +233,6 @@
   },
   {
     "section": "ai",
-    "key": "clip_model",
-    "label": "Clip Model",
-    "kind": "readonly",
-    "help": "Clip model is locked. Set OMOIDE_AI__CLIP_MODEL in the environment to change it.",
-    "options": [],
-    "nullable": false,
-    "integer": false
-  },
-  {
-    "section": "ai",
     "key": "min_search_dist",
     "label": "Min Search Distance",
     "kind": "number",

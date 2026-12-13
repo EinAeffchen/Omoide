@@ -509,4 +509,34 @@ mod tests {
             "/api/tasks/new/cancel"
         );
     }
+
+    #[test]
+    fn legacy_cancel_recording_accepts_the_persisted_rust_row() {
+        let rules: crate::rules::Rules = toml::from_str(include_str!("../ignore.toml")).unwrap();
+        let expected = resp(json!({}));
+        let actual = resp(json!({
+            "id": "task", "task_type": "backfill_face_quality", "status": "cancelled",
+            "total": 0, "processed": 0, "created_at": "created", "started_at": null,
+            "finished_at": "finished"
+        }));
+        let route = "/api/tasks/{task_id}/cancel";
+        assert!(
+            compare(
+                &expected,
+                &actual,
+                &rules.for_call("rust", 160, "POST", route)
+            )
+            .diffs
+            .is_empty()
+        );
+        assert!(
+            !compare(
+                &expected,
+                &actual,
+                &rules.for_call("python", 160, "POST", route)
+            )
+            .diffs
+            .is_empty()
+        );
+    }
 }

@@ -12,6 +12,7 @@ use std::rc::Rc;
 pub fn HeaderSearch() -> Element {
     let config = use_context::<RuntimeConfig>();
     let api = use_context::<ApiClient>();
+    let tasks = crate::tasks::use_task_events(false);
     let mut store = use_search_store();
     let route = use_route::<Route>();
     let nav = use_navigator();
@@ -41,7 +42,17 @@ pub fn HeaderSearch() -> Element {
                 return Ok(());
             };
             let abort = RequestAbort::new();
+            let version = tasks.snapshot.peek().version(&["rebuild_clip_index"]);
             let items = api.image_search(file, abort.signal()).await?;
+            if version != tasks.snapshot.peek().version(&["rebuild_clip_index"]) {
+                return Err(crate::api::ApiError {
+                    status: Some(409),
+                    message: crate::i18n::t(
+                        "The CLIP index changed. Start the image search again.",
+                    ),
+                    aborted: false,
+                });
+            }
             store.image_sequence += 1;
             let token = store.image_sequence.peek().to_string();
             store.images.write().insert(token.clone(), items);

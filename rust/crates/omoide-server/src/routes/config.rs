@@ -11,21 +11,26 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use omoide_config::profiles::{active_profile, read_bootstrap, user_data_path, write_bootstrap};
+use omoide_config::profiles::{active_profile, has_profile_files, read_bootstrap, write_bootstrap};
 use omoide_config::pypath::{expand_user, is_within, resolve_path_safe};
 use omoide_config::yaml::{Mapping, Value as Yaml};
-use omoide_config::{AppSettings, ConfigError, GeneralSettings, TaggingBackend};
-use omoide_db::repo::tasks as task_repo;
+use omoide_config::{
+    AppSettings, CONFIG_FILE, ConfigError, GeneralSettings, TaggingBackend, file_settings_for_save,
+    parse_config_yaml, settings_from_mapping, write_settings_file,
+};
+use omoide_db::SqlitePool;
+use omoide_db::repo::media;
 use omoide_ml::tagging::{py_strip, sanitize_custom_tag_list};
 use omoide_tasks::custom_tagging;
-use omoide_tasks::media_processing::delete_record;
+use omoide_tasks::media_processing::cleanup_deleted_files;
 use serde_json::{Value, json};
 
 use crate::body::Body;
 use crate::error::{ApiError, ApiResult, ValidationItem};
-use crate::launch::spawn_job;
+use crate::launch::{TaskLaunch, enqueue, skip_in_contract, spawn_job};
 use crate::params::Checks;
-use crate::routes::{no_content, with_session};
+use crate::routes::no_content;
+use crate::startup::{initialize_clip, prepare_profile_database};
 use crate::state::AppState;
 
 // ---- settings ----
@@ -47,50 +52,47 @@ pub async fn pick_directory(State(state): State<Arc<AppState>>) -> ApiResult<Jso
     Ok(Json(json!({"path": path})))
 }
 
-/// `reload_settings()`: loads config.yaml of the active profile again and
-/// applies it: the settings, the database (a new pool when the profile's
-/// database changed, migrations either way), the CLIP encoder and the
-/// processors (reloaded on next use), the log file, RAM++ preparation.
-pub async fn reload_settings(state: &Arc<AppState>) -> ApiResult<()> {
-    tracing::info!("Reloading settings...");
-    let env = state.env.clone();
-    let new = tokio::task::spawn_blocking(move || omoide_config::load_settings(&env))
+async fn prepare_settings_database(
+    state: &AppState,
+    settings: &AppSettings,
+) -> ApiResult<Option<SqlitePool>> {
+    let same_database =
+        state.settings().general.database_path() == settings.general.database_path();
+    if same_database
+        && !state.contract_mode()
+        && settings.ai.clip_model != state.settings().ai.clip_model
+    {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "Change the CLIP model through Configuration ? AI so its index can be built first.",
+        ));
+    }
+    let pool = prepare_profile_database(settings, same_database.then(|| state.pool()))
         .await
-        .map_err(ApiError::internal)?
-        .map_err(settings_load_error)?;
-    let old_db = state.settings().general.database_path();
-    let new_db = new.general.database_path();
-    state.set_settings(new);
+        .map_err(|error| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    if !state.contract_mode() {
+        initialize_clip(settings, &pool)
+            .await
+            .map_err(|error| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    }
+    Ok((!same_database).then_some(pool))
+}
+
+fn apply_settings(state: &Arc<AppState>, settings: AppSettings, pool: Option<SqlitePool>) {
+    let previous = state.settings();
+    let refresh_ffmpeg =
+        pool.is_some() || previous.general.ffmpeg_path != settings.general.ffmpeg_path;
+    let ffmpeg = refresh_ffmpeg.then(|| {
+        omoide_media::ffmpeg::find_existing_ffmpeg(settings.general.ffmpeg_path.as_deref()).or_else(
+            || omoide_media::ffmpeg::locate_binary(&settings.general.data_dir.join("tools/ffmpeg")),
+        )
+    });
+    state.apply_profile(settings, pool, ffmpeg);
     let settings = state.settings();
 
-    let mut db_ok = true;
-    if new_db != old_db {
-        match omoide_db::connect(&new_db).await {
-            Ok(pool) => state.set_pool(pool),
-            Err(e) => {
-                db_ok = false;
-                tracing::warn!("Could not reset database engine or run migrations: {e}");
-            }
-        }
-    }
-    if db_ok
-        && let Err(e) =
-            omoide_db::prepare_database(&state.pool(), settings.ai.clip_model_embedding_size())
-                .await
-    {
-        tracing::warn!("Could not reset database engine or run migrations: {e}");
-    }
-
     omoide_ml::clip::reset_clip_encoder();
-    // A running task holds the processors; they are dropped once it is
-    // done instead of waiting for it here.
-    let registry = state.registry.clone();
-    if let Err(e) = std::thread::Builder::new()
-        .name("reset-processors".into())
-        .spawn(move || registry.reset())
-    {
-        tracing::warn!("Could not reset processors after config reload: {e}");
-    }
+    state.registry.reset();
+    state.configure_auto_scan();
     let g = &settings.general;
     omoide_config::logging::configure_file_logging(&g.data_dir.join("logs"));
     tracing::info!(
@@ -102,7 +104,6 @@ pub async fn reload_settings(state: &Arc<AppState>) -> ApiResult<()> {
     );
     tracing::info!("Settings reloaded successfully.");
     prepare_ram_model(&settings);
-    Ok(())
 }
 
 fn settings_load_error(error: ConfigError) -> ApiError {
@@ -111,7 +112,7 @@ fn settings_load_error(error: ConfigError) -> ApiError {
             StatusCode::SERVICE_UNAVAILABLE,
             format!("{error}. Reconnect the drive and retry."),
         ),
-        _ => ApiError::internal(error),
+        _ => ApiError::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string()),
     }
 }
 
@@ -126,16 +127,20 @@ fn prepare_ram_model(settings: &AppSettings) {
 
 /// `POST /api/config/reload` (204): reload, then reschedule the auto-scan.
 pub async fn reload_settings_endpoint(State(state): State<Arc<AppState>>) -> ApiResult<Response> {
-    reload_settings(&state).await?;
-    let st = state.clone();
-    if let Err(e) = tokio::task::spawn_blocking(move || st.configure_auto_scan()).await {
-        tracing::warn!("Failed to reconfigure auto-scan scheduler after reload: {e}");
-    }
+    let _update = begin_profile_update(&state).await?;
+    let env = state.env.clone();
+    let settings = tokio::task::spawn_blocking(move || omoide_config::load_settings(&env))
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(settings_load_error)?;
+    let pool = prepare_settings_database(&state, &settings).await?;
+    apply_settings(&state, settings, pool);
     Ok(no_content())
 }
 
 /// `GET /api/config/`: the settings with the computed paths.
 pub async fn get_settings(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let _lease = state.profile_gate.read().await;
     Json(state.settings().to_api_json())
 }
 
@@ -146,21 +151,26 @@ pub async fn get_settings(State(state): State<Arc<AppState>>) -> Json<Value> {
 /// invalid `settings` is a 422. Python's union then fell back to
 /// `AppSettings` (every field has a default, the unknown key is ignored)
 /// and saved a default configuration.
-fn save_payload(headers: &HeaderMap, bytes: &[u8]) -> ApiResult<(AppSettings, bool)> {
+fn save_payload(
+    headers: &HeaderMap,
+    bytes: &[u8],
+) -> ApiResult<(AppSettings, bool, Option<String>)> {
     let mut checks = Checks::new();
     let body = Body::parse(headers, bytes, &mut checks)?;
     let Some(object) = body.object() else {
         checks.finish()?;
         return Err(ApiError::internal("body not validated"));
     };
-    let (raw, loc, acknowledge) = if let Some(inner) = object.get("settings") {
+    let (raw, loc, acknowledge, expected_profile) = if let Some(inner) = object.get("settings") {
         let ack = body.bool_or(&mut checks, "acknowledge_media_dir_removals", false);
-        (inner.clone(), crate::loc!["body", "settings"], ack)
+        let profile = body.opt_str(&mut checks, "expected_profile");
+        (inner.clone(), crate::loc!["body", "settings"], ack, profile)
     } else {
         (
             Value::Object(object.clone()),
             crate::loc!["body"],
             Some(false),
+            Some(None),
         )
     };
     let settings = match AppSettings::from_json_value(raw.clone()) {
@@ -176,8 +186,8 @@ fn save_payload(headers: &HeaderMap, bytes: &[u8]) -> ApiResult<(AppSettings, bo
         }
     };
     checks.finish()?;
-    match (settings, acknowledge) {
-        (Some(s), Some(a)) => Ok((s, a)),
+    match (settings, acknowledge, expected_profile) {
+        (Some(s), Some(a), Some(profile)) => Ok((s, a, profile)),
         _ => Err(ApiError::internal("body not validated")),
     }
 }
@@ -223,29 +233,7 @@ async fn media_ids_under_dirs(state: &Arc<AppState>, dirs: Vec<PathBuf>) -> ApiR
     .map_err(ApiError::internal)
 }
 
-/// `schedule_custom_auto_tagging(tags)`: an `auto_tag_custom` task when
-/// there are tags and media to tag.
-async fn schedule_custom_auto_tagging(state: &Arc<AppState>, tags: Vec<String>) -> ApiResult<()> {
-    let tags = sanitize_custom_tag_list(&tags);
-    if tags.is_empty() {
-        return Ok(());
-    }
-    let mut c = state.pool().acquire().await?;
-    if custom_tagging::count_media(&mut c).await? == 0 {
-        return Ok(());
-    }
-    let id = task_repo::create(&mut c, custom_tagging::TASK_TYPE).await?;
-    drop(c);
-    spawn_job(
-        state.clone(),
-        id,
-        Box::new(move |s, ctx, task_id| custom_tagging::run_queued(s, ctx, task_id, &tags)),
-    );
-    Ok(())
-}
-
-/// `POST /api/config/`: validates and saves the settings (config.yaml of
-/// the active profile; the running settings change with the next reload).
+/// `POST /api/config/`: validate, persist and apply the settings of the active profile.
 /// Removing media dirs that still hold media needs the acknowledgement and
 /// deletes those records. New custom tags start an `auto_tag_custom` task.
 pub async fn save_settings_endpoint(
@@ -253,15 +241,59 @@ pub async fn save_settings_endpoint(
     headers: HeaderMap,
     bytes: Bytes,
 ) -> ApiResult<Json<Value>> {
-    let (mut incoming, acknowledge) = save_payload(&headers, &bytes)?;
-    let current = state.settings();
-    // F19: the runtime values (`is_binary`, `is_docker`, `data_dir`) win
-    // over the payload's.
-    incoming.finalize(&state.env, &current.general.data_dir);
+    let (incoming, acknowledge, expected_profile) = save_payload(&headers, &bytes)?;
+    let update = begin_profile_update(&state).await?;
+    if expected_profile.is_some_and(|profile| {
+        !same_profile_path(&profile, &path_str(&state.settings().general.data_dir))
+    }) {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "The active profile changed after these settings were opened. Reload the page before saving.",
+        ));
+    }
+    let dispatch = !skip_in_contract(&state, &headers);
+    // Finish a started save even if the client disconnects while SQLite commits.
+    tokio::spawn(async move {
+        let _update = update;
+        save_and_apply(&state, incoming, acknowledge, dispatch).await
+    })
+    .await
+    .map_err(ApiError::internal)?
+}
 
-    let removed = removed_media_dirs(&current.general, &incoming.general);
-    if !removed.is_empty() {
-        let ids = media_ids_under_dirs(&state, removed.clone()).await?;
+async fn save_and_apply(
+    state: &Arc<AppState>,
+    mut incoming: AppSettings,
+    acknowledge: bool,
+    dispatch: bool,
+) -> ApiResult<Json<Value>> {
+    let current = state.settings();
+    incoming.tagging.custom_tags = sanitize_custom_tag_list(&incoming.tagging.custom_tags);
+    let path = current.general.data_dir.join(CONFIG_FILE);
+    let previous = match std::fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(config_write_error(&path, error)),
+    };
+    let stored = match &previous {
+        Some(bytes) => {
+            let text =
+                std::str::from_utf8(bytes).map_err(|error| config_write_error(&path, error))?;
+            parse_config_yaml(text, &path).map_err(settings_load_error)?
+        }
+        None => Mapping::new(),
+    };
+    let file = file_settings_for_save(&incoming, &current, &stored, &state.env);
+    let yaml =
+        omoide_config::yaml::to_string(&file).map_err(|error| config_write_error(&path, error))?;
+    let effective = settings_from_mapping(file, &state.env, &current.general.data_dir)
+        .map_err(settings_load_error)?;
+
+    let removed = removed_media_dirs(&current.general, &effective.general);
+    let ids = if removed.is_empty() {
+        Vec::new()
+    } else {
+        let ids = media_ids_under_dirs(state, removed.clone()).await?;
         let shown: Vec<String> = removed
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
@@ -277,49 +309,91 @@ pub async fn save_settings_endpoint(
                 }),
             });
         }
-        if !ids.is_empty() {
-            tracing::warn!(
-                "Purging {} media records after media directory removal: {}",
-                ids.len(),
-                shown.join(", ")
-            );
-            with_session(&state, move |s, ctx| {
-                for id in &ids {
-                    delete_record(ctx, s, *id).map_err(ApiError::internal)?;
-                }
-                Ok(())
-            })
-            .await?;
-        }
-    }
+        ids
+    };
 
-    let incoming_custom = sanitize_custom_tag_list(&incoming.tagging.custom_tags);
     let existing: HashSet<String> = sanitize_custom_tag_list(&current.tagging.custom_tags)
         .iter()
         .map(|t| t.to_lowercase())
         .collect();
-    let mut seen = HashSet::new();
-    let new_tags: Vec<String> = incoming_custom
-        .iter()
-        .filter(|t| {
-            let key = t.to_lowercase();
-            !existing.contains(&key) && seen.insert(key)
-        })
-        .cloned()
+    let new_tags: Vec<String> = sanitize_custom_tag_list(&effective.tagging.custom_tags)
+        .into_iter()
+        .filter(|tag| !existing.contains(&tag.to_lowercase()))
         .collect();
-    incoming.tagging.custom_tags = incoming_custom;
-    let data_dir = current.general.data_dir.clone();
-    let to_save = incoming.clone();
-    tokio::task::spawn_blocking(move || omoide_config::save_settings(&to_save, &data_dir))
-        .await
-        .map_err(ApiError::internal)?
-        .map_err(ApiError::internal)?;
-
-    prepare_ram_model(&incoming);
-    if !new_tags.is_empty() && incoming.tagging.auto_tagging {
-        schedule_custom_auto_tagging(&state, new_tags).await?;
+    prepare_settings_database(state, &effective).await?;
+    let pool = state.pool();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let thumb_dir = current.general.thumb_dir();
+    let converted_dir = current.general.omoide_dir().join("converted");
+    let mut deleted_paths = Vec::new();
+    for id in ids {
+        if let Some(files) = media::delete_record(
+            &mut tx,
+            id,
+            &thumb_dir,
+            &converted_dir.join(format!("{id}.mp4")),
+        )
+        .await?
+        {
+            deleted_paths.extend(files.paths);
+        }
     }
-    Ok(Json(incoming.to_api_json()))
+    let task = if effective.tagging.auto_tagging
+        && !new_tags.is_empty()
+        && custom_tagging::count_media(&mut tx).await? > 0
+    {
+        let (row, created) = enqueue(
+            &mut tx,
+            TaskLaunch::new(custom_tagging::TASK_TYPE).with_arguments(json!(new_tags)),
+        )
+        .await?;
+        created.then_some(row.id)
+    } else {
+        None
+    };
+
+    write_settings_file(&path, yaml.as_bytes())
+        .map_err(|error| config_write_error(&path, error))?;
+    if let Err(error) = tx.commit().await {
+        let restored = match previous {
+            Some(bytes) => write_settings_file(&path, &bytes),
+            None => std::fs::remove_file(&path),
+        };
+        if let Err(restore_error) = restored {
+            tracing::error!(
+                "Commit failed: {error}. Restoring {} failed: {restore_error}",
+                path.display()
+            );
+            return Err(config_write_error(
+                &path,
+                format!(
+                    "Database commit failed: {error}. Previous settings could not be restored: {restore_error}"
+                ),
+            ));
+        }
+        return Err(config_write_error(&path, error));
+    }
+    apply_settings(state, effective, None);
+    cleanup_deleted_files(deleted_paths);
+    if let Some(task_id) = task.filter(|_| dispatch) {
+        spawn_job(
+            state,
+            pool,
+            task_id,
+            Box::new(move |s, ctx, task_id| custom_tagging::run_queued(s, ctx, task_id, &new_tags)),
+        );
+    }
+    Ok(Json(state.settings().to_api_json()))
+}
+
+fn config_write_error(path: &Path, error: impl std::fmt::Display) -> ApiError {
+    ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        format!(
+            "Could not save configuration at {}. {error}",
+            path.display()
+        ),
+    )
 }
 
 /// `GET /api/config/ram-model`.
@@ -341,10 +415,6 @@ pub async fn get_ram_model_status(State(state): State<Arc<AppState>>) -> Json<Va
 
 // ---- profiles ----
 
-fn yaml_to_json(value: &Yaml) -> Value {
-    serde_json::to_value(value).unwrap_or(Value::Null)
-}
-
 fn path_str(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
@@ -359,30 +429,27 @@ fn docker_guard(state: &AppState, detail: &str) -> ApiResult<()> {
 /// `GET /api/config/profiles`: the bootstrap's active profile and list.
 pub async fn list_profiles(State(state): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
     docker_guard(&state, "Profiles not supported in Docker.")?;
-    let bs = read_bootstrap(&state.env);
-    let active = bs
-        .get("active_profile")
-        .map(yaml_to_json)
-        .unwrap_or_else(|| Value::from(path_str(&state.settings().general.data_dir)));
-    let profiles = bs
-        .get("profiles")
-        .map(yaml_to_json)
-        .unwrap_or_else(|| json!([]));
+    let _lease = state.profile_gate.read().await;
+    let bs = read_bootstrap(&state.env).map_err(settings_load_error)?;
+    let active = path_str(&state.settings().general.data_dir);
+    let mut profiles = omoide_config::profiles::list_profiles(&bs);
+    for profile in &mut profiles {
+        profile.name = profile_name(Path::new(&profile.path), Some(&profile.name));
+        if same_profile_path(&profile.path, &active) {
+            profile.path = active.clone();
+        }
+    }
     Ok(Json(json!({"active_path": active, "profiles": profiles})))
 }
 
 /// `GET /api/config/profile-health`: whether the active profile exists and
 /// has a database and thumbnails (nothing is created).
 pub async fn profile_health(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let _lease = state.profile_gate.read().await;
     let settings = state.settings();
-    let bs = read_bootstrap(&state.env);
-    let active_path = bs
-        .get("active_profile")
-        .and_then(Yaml::as_str)
-        .map(str::to_owned)
-        .unwrap_or_else(|| path_str(&settings.general.data_dir));
-    let active_exists = Path::new(&active_path).exists();
-    let has_db = settings.general.database_dir().join("omoide.db").exists();
+    let active_path = path_str(&settings.general.data_dir);
+    let active_exists = settings.general.data_dir.is_dir();
+    let has_db = settings.general.database_path().is_file();
     let thumb_dir = settings.general.thumb_dir();
     let has_thumbs = std::fs::read_dir(&thumb_dir).is_ok_and(|mut d| d.next().is_some());
     Json(json!({
@@ -393,21 +460,29 @@ pub async fn profile_health(State(state): State<Arc<AppState>>) -> Json<Value> {
     }))
 }
 
-/// `_assert_no_active_tasks`: profile changes wait for running tasks.
-async fn assert_no_active_tasks(state: &AppState) -> ApiResult<()> {
-    let mut c = state.pool().acquire().await?;
-    let running: Option<String> =
-        sqlx::query_scalar("SELECT id FROM processingtask WHERE status = 'running' LIMIT 1")
-            .fetch_optional(&mut *c)
-            .await?;
-    if running.is_some() {
-        return Err(ApiError::new(
+/// Exclusive against admissions and workers, including those finishing a cancellation.
+/// Paused rows remain in their own database and do not prevent a switch.
+pub(super) async fn begin_profile_update(
+    state: &AppState,
+) -> ApiResult<tokio::sync::OwnedRwLockWriteGuard<()>> {
+    let busy = || {
+        ApiError::new(
             StatusCode::CONFLICT,
-            "Profile changes are blocked while processing tasks are running. \
-             Please wait for tasks to finish.",
-        ));
+            "Configuration changes are blocked while tasks are queued or active, or another update is in progress. Wait for it to finish and retry.",
+        )
+    };
+    let gate = state
+        .profile_gate
+        .clone()
+        .try_write_owned()
+        .map_err(|_| busy())?;
+    let mut c = state.pool().acquire().await?;
+    let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM processingtask WHERE status IN ('pending', 'running', 'pausing'))")
+        .fetch_one(&mut *c).await?;
+    if active {
+        return Err(busy());
     }
-    Ok(())
+    Ok(gate)
 }
 
 /// `_sanitize_profile_path`: drops the first `.omoide` component, so a
@@ -431,25 +506,17 @@ fn file_name(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// `AppSettings().model_dump(mode="json")` without the runtime paths: the
-/// config.yaml a new profile starts with.
-fn default_profile_config(state: &AppState) -> String {
-    let mut defaults = AppSettings::default();
-    defaults.finalize(&state.env, &state.settings().general.data_dir);
-    let mut value = match omoide_config::yaml::to_value(&defaults) {
-        Ok(Yaml::Mapping(m)) => m,
-        _ => Mapping::new(),
-    };
-    if let Some(Yaml::Mapping(general)) = value.get_mut("general") {
-        general.shift_remove("data_dir");
-        general.shift_remove("static_dir");
+fn profile_name(path: &Path, name: Option<&str>) -> String {
+    if let Some(name) = name.map(py_strip).filter(|name| !name.is_empty()) {
+        return name.to_owned();
     }
-    omoide_config::yaml::to_string(&value).unwrap_or_default()
-}
-
-fn write_default_config(state: &AppState, dest: &Path) {
-    // Python ignores a failed write; the profile then starts from defaults.
-    let _ = std::fs::write(dest.join("config.yaml"), default_profile_config(state));
+    let folder = file_name(path);
+    let name = py_strip(&folder);
+    if name.is_empty() {
+        "Profile".to_owned()
+    } else {
+        name.to_owned()
+    }
 }
 
 fn profiles_of(bs: &Mapping) -> Vec<Yaml> {
@@ -478,7 +545,7 @@ fn profile_entry(name: &str, path: &str) -> Yaml {
 
 /// Lists `dest` (if it isn't yet) and makes it the active profile.
 fn activate_profile(state: &AppState, name: &str, dest: &str) -> ApiResult<()> {
-    let mut bs = read_bootstrap(&state.env);
+    let mut bs = read_bootstrap(&state.env).map_err(settings_load_error)?;
     let mut profiles = profiles_of(&bs);
     if !profiles
         .iter()
@@ -488,7 +555,26 @@ fn activate_profile(state: &AppState, name: &str, dest: &str) -> ApiResult<()> {
     }
     bs.insert("profiles".into(), Yaml::Sequence(profiles));
     bs.insert("active_profile".into(), dest.into());
-    write_bootstrap(&state.env, &bs).map_err(ApiError::internal)
+    write_bootstrap(&state.env, &bs)
+        .map_err(|error| config_write_error(&state.env.bootstrap_file(), error))
+}
+
+async fn prepare_and_activate_profile(
+    state: &Arc<AppState>,
+    name: &str,
+    dest: PathBuf,
+) -> ApiResult<()> {
+    let dest_path = path_str(&dest);
+    let env = state.env.clone();
+    let settings =
+        tokio::task::spawn_blocking(move || omoide_config::load_profile_settings(&env, &dest))
+            .await
+            .map_err(ApiError::internal)?
+            .map_err(settings_load_error)?;
+    let pool = prepare_settings_database(state, &settings).await?;
+    activate_profile(state, name, &dest_path)?;
+    apply_settings(state, settings, pool);
+    Ok(())
 }
 
 /// A `{path, name?}` profile request.
@@ -507,14 +593,15 @@ fn profile_request(
     };
     checks.finish()?;
     match (path, name) {
+        (Some(p), _) if py_strip(&p).is_empty() => {
+            Err(ApiError::bad_request("Choose a profile directory."))
+        }
         (Some(p), Some(n)) => Ok((p, n)),
         _ => Err(ApiError::internal("body not validated")),
     }
 }
 
-/// `POST /api/config/profiles/switch` (204): makes the directory the
-/// active profile (created with a default config.yaml when it has none)
-/// and reloads.
+/// `POST /api/config/profiles/switch` (204): prepare and activate an existing profile.
 pub async fn switch_profile(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -522,24 +609,19 @@ pub async fn switch_profile(
 ) -> ApiResult<Response> {
     let (path, _) = profile_request(&headers, &bytes, false)?;
     docker_guard(&state, "Switching profiles not supported in Docker.")?;
-    assert_no_active_tasks(&state).await?;
+    let _update = begin_profile_update(&state).await?;
     let dest = resolve_path_safe(&sanitize_profile_path(&expand_user(Path::new(&path))));
-    let dest_path = path_str(&dest);
-    if active_profile(&read_bootstrap(&state.env))
-        .is_some_and(|active| same_profile_path(&active, &dest_path))
-    {
-        user_data_path(&state.env).map_err(settings_load_error)?;
+    if !has_profile_files(&dest) {
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!(
+                "No profile configuration or database found at {}. Reconnect the drive or select an existing profile.",
+                dest.display()
+            ),
+        ));
     }
-    std::fs::create_dir_all(&dest).map_err(ApiError::internal)?;
-    if !dest.join("config.yaml").exists() {
-        write_default_config(&state, &dest);
-    }
-    let name = match file_name(&dest) {
-        n if n.is_empty() => "Profile".to_owned(),
-        n => n,
-    };
-    activate_profile(&state, &name, &dest_path)?;
-    reload_settings(&state).await?;
+    let name = profile_name(&dest, None);
+    prepare_and_activate_profile(&state, &name, dest).await?;
     Ok(no_content())
 }
 
@@ -552,20 +634,18 @@ pub async fn create_profile(
 ) -> ApiResult<Response> {
     let (path, name) = profile_request(&headers, &bytes, true)?;
     docker_guard(&state, "Creating profiles not supported in Docker.")?;
-    assert_no_active_tasks(&state).await?;
+    let _update = begin_profile_update(&state).await?;
     let base = sanitize_profile_path(&expand_user(Path::new(&path)));
-    let name = name.filter(|n| !n.is_empty());
+    let name = name.as_deref().map(py_strip).filter(|n| !n.is_empty());
     let base_name = file_name(&base);
-    let chosen = name.clone().unwrap_or_else(|| match base_name.as_str() {
-        "" => "Profile".to_owned(),
-        n => n.to_owned(),
-    });
-    let provided_name = match py_strip(&chosen) {
-        "" => "Profile".to_owned(),
-        n => n.to_owned(),
-    };
-    let dest = if name.is_some() && base_name.to_lowercase() != provided_name.to_lowercase() {
-        base.join(&provided_name)
+    let provided_name = profile_name(&base, name);
+    let dest = if let Some(name) = name.filter(|name| !base_name.eq_ignore_ascii_case(name)) {
+        if name.contains(['/', '\\', ':']) || matches!(name, "." | ".." | ".omoide") {
+            return Err(ApiError::bad_request(
+                "Use a single folder name for the new profile.",
+            ));
+        }
+        base.join(name)
     } else {
         base
     };
@@ -579,9 +659,7 @@ pub async fn create_profile(
         }
     }
     std::fs::create_dir_all(&dest).map_err(ApiError::internal)?;
-    write_default_config(&state, &dest);
-    activate_profile(&state, &provided_name, &path_str(&dest))?;
-    reload_settings(&state).await?;
+    prepare_and_activate_profile(&state, &provided_name, dest).await?;
     Ok(no_content())
 }
 
@@ -594,15 +672,12 @@ pub async fn remove_profile(
 ) -> ApiResult<Response> {
     let (path, _) = profile_request(&headers, &bytes, false)?;
     docker_guard(&state, "Removing profiles not supported in Docker.")?;
-    assert_no_active_tasks(&state).await?;
-    let mut bs = read_bootstrap(&state.env);
-    let target = path_str(&resolve_path_safe(Path::new(&path)));
-    let active = bs
-        .get("active_profile")
-        .and_then(Yaml::as_str)
-        .filter(|a| !a.is_empty())
-        .map(|a| path_str(&resolve_path_safe(Path::new(a))));
-    if active.as_deref() == Some(target.as_str()) {
+    let _update = begin_profile_update(&state).await?;
+    let mut bs = read_bootstrap(&state.env).map_err(settings_load_error)?;
+    let target = path_str(&resolve_path_safe(&expand_user(Path::new(&path))));
+    if same_profile_path(&path_str(&state.settings().general.data_dir), &target)
+        || active_profile(&bs).is_some_and(|active| same_profile_path(&active, &target))
+    {
         return Err(ApiError::bad_request(
             "Cannot remove the active profile. Switch to another profile first.",
         ));
@@ -612,7 +687,8 @@ pub async fn remove_profile(
         .filter(|p| !entry_path(p).is_some_and(|path| same_profile_path(path, &target)))
         .collect();
     bs.insert("profiles".into(), Yaml::Sequence(profiles));
-    write_bootstrap(&state.env, &bs).map_err(ApiError::internal)?;
+    write_bootstrap(&state.env, &bs)
+        .map_err(|error| config_write_error(&state.env.bootstrap_file(), error))?;
     Ok(no_content())
 }
 
@@ -625,30 +701,38 @@ pub async fn add_profile(
 ) -> ApiResult<Response> {
     let (path, name) = profile_request(&headers, &bytes, true)?;
     docker_guard(&state, "Profiles not supported in Docker.")?;
-    assert_no_active_tasks(&state).await?;
+    let _update = begin_profile_update(&state).await?;
     let p = resolve_path_safe(&sanitize_profile_path(&expand_user(Path::new(&path))));
     if !p.is_dir() {
         return Err(ApiError::bad_request(
             "Selected path does not exist or is not a directory.",
         ));
     }
-    let mut bs = read_bootstrap(&state.env);
+    let mut bs = read_bootstrap(&state.env).map_err(settings_load_error)?;
     let mut profiles = profiles_of(&bs);
     let shown = path_str(&p);
     if !profiles
         .iter()
         .any(|e| entry_path(e).is_some_and(|path| same_profile_path(path, &shown)))
     {
-        let chosen = name
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| file_name(&p));
-        let name = match py_strip(&chosen) {
-            "" => "Profile".to_owned(),
-            n => n.to_owned(),
-        };
+        if !has_profile_files(&p) {
+            if std::fs::read_dir(&p)
+                .map_err(ApiError::internal)?
+                .next()
+                .is_some()
+            {
+                return Err(ApiError::bad_request(
+                    "The selected directory does not contain a profile.",
+                ));
+            }
+            omoide_config::save_settings(&AppSettings::new_profile_defaults(), &p)
+                .map_err(settings_load_error)?;
+        }
+        let name = profile_name(&p, name.as_deref());
         profiles.push(profile_entry(&name, &shown));
         bs.insert("profiles".into(), Yaml::Sequence(profiles));
-        write_bootstrap(&state.env, &bs).map_err(ApiError::internal)?;
+        write_bootstrap(&state.env, &bs)
+            .map_err(|error| config_write_error(&state.env.bootstrap_file(), error))?;
     }
     Ok(no_content())
 }
@@ -670,5 +754,70 @@ mod tests {
             sanitize_profile_path(Path::new("a/b")),
             PathBuf::from("a/b")
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cancelled_worker_keeps_its_profile_until_it_exits() {
+        use omoide_db::repo::tasks;
+
+        let directory = tempfile::tempdir().unwrap();
+        let env = omoide_config::RuntimeEnv::isolated(directory.path());
+        let settings = omoide_config::load_settings(&env).unwrap();
+        let pool = prepare_profile_database(&settings, None).await.unwrap();
+        let state = AppState::new(
+            env,
+            settings,
+            pool.clone(),
+            tokio::runtime::Handle::current(),
+        );
+        let mut connection = pool.acquire().await.unwrap();
+        let id = tasks::create(&mut connection, "process_media")
+            .await
+            .unwrap();
+        drop(connection);
+        let (claimed, started) = tokio::sync::oneshot::channel();
+        let (release, stop) = std::sync::mpsc::channel();
+        spawn_job(
+            &state,
+            pool,
+            id.clone(),
+            Box::new(move |session, _, task_id| {
+                let task_id = task_id.to_owned();
+                let claimed_task = session.run(move |connection| {
+                    Box::pin(async move { tasks::start(connection, &task_id, false).await })
+                })?;
+                assert!(claimed_task);
+                claimed.send(()).unwrap();
+                let _ = stop.recv_timeout(std::time::Duration::from_secs(5));
+                Ok(())
+            }),
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), started)
+            .await
+            .unwrap()
+            .unwrap();
+        let response =
+            crate::routes::tasks::cancel_task(State(state.clone()), axum::extract::Path(id))
+                .await
+                .unwrap();
+        assert_eq!(response.0.status, "cancelled");
+        assert!(matches!(
+            begin_profile_update(&state).await,
+            Err(ApiError::Http {
+                status: StatusCode::CONFLICT,
+                ..
+            })
+        ));
+        release.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if begin_profile_update(&state).await.is_ok() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
     }
 }

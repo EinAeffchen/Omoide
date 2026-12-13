@@ -4607,6 +4607,7 @@ dependencies = [
  "chrono",
  "indexmap",
  "libsqlite3-sys",
+ "omoide-config",
  "serde_json",
  "sqlite-vec",
  "sqlx",

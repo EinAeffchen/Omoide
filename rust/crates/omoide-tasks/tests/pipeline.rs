@@ -212,7 +212,8 @@ fn cancelled_before_the_first_batch() {
 
 struct CheckpointProcessor {
     seen: Arc<Mutex<Vec<i64>>>,
-    pause_at: usize,
+    stop_at: usize,
+    stop_status: &'static str,
     task_id: String,
     active: bool,
 }
@@ -231,6 +232,7 @@ impl MediaProcessor for CheckpointProcessor {
         self.active = value;
     }
     fn load_model(&mut self, _: &Context, _: &mut Session) -> Result<(), ProcessorError> {
+        self.active = true;
         Ok(())
     }
     fn pending_condition(&self) -> Option<&'static str> {
@@ -262,11 +264,10 @@ impl MediaProcessor for CheckpointProcessor {
             seen.len()
         };
         m.laplacian_score = Some(m.id as f64);
-        if count == self.pause_at {
+        if count == self.stop_at {
             let id = self.task_id.clone();
-            s.run(move |c| {
-                Box::pin(async move { tasks::set_status(c, &id, status::PAUSING).await })
-            })?;
+            let status = self.stop_status;
+            s.run(move |c| Box::pin(async move { tasks::set_status(c, &id, status).await }))?;
         }
         Ok(true)
     }
@@ -288,11 +289,66 @@ fn saved_registry(id: &str, seen: Arc<Mutex<Vec<i64>>>, pause_at: usize) -> Regi
     let registry = Registry::new();
     registry.lock().push(Box::new(CheckpointProcessor {
         seen,
-        pause_at,
+        stop_at: pause_at,
+        stop_status: status::PAUSING,
         task_id: id.into(),
         active: false,
     }));
     registry
+}
+
+#[test]
+fn ordinary_cancel_preserves_processed_images_and_retry_only_processes_remaining_work() {
+    let lib = library();
+    lib.rt
+        .block_on(sqlx::query("DELETE FROM media WHERE id > 2").execute(&lib.pool))
+        .unwrap();
+    let cancelled_before_start = lib.task();
+    lib.set_status(&cancelled_before_start, status::CANCELLED);
+    lib.run(&Registry::new(), &cancelled_before_start);
+    let row = lib.row(&cancelled_before_start);
+    assert_eq!(
+        (row.status.as_str(), row.processed, row.started_at),
+        (status::CANCELLED, 0, None)
+    );
+    assert!(lib.media().iter().all(|media| media.2.is_none()));
+
+    let id = lib.task();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let registry = Registry::new();
+    registry.lock().push(Box::new(CheckpointProcessor {
+        seen: seen.clone(),
+        stop_at: 1,
+        stop_status: status::CANCELLED,
+        task_id: id.clone(),
+        active: false,
+    }));
+    lib.run(&registry, &id);
+    let cancelled = lib.row(&id);
+    assert_eq!(
+        (cancelled.status.as_str(), cancelled.processed),
+        (status::CANCELLED, 1)
+    );
+    let processed = seen.lock().unwrap()[0];
+    assert_eq!(
+        lib.media()[processed as usize - 1].2,
+        Some(processed as f64)
+    );
+    lib.run(&registry, &id);
+    assert_eq!(lib.row(&id), cancelled);
+
+    let next = lib.task();
+    lib.run(&registry, &next);
+    let next = lib.row(&next);
+    assert_eq!(
+        (next.status.as_str(), next.processed),
+        (status::COMPLETED, 1)
+    );
+    assert_eq!(*seen.lock().unwrap(), [processed, 3 - processed]);
+    assert_eq!(
+        lib.media().iter().map(|media| media.2).collect::<Vec<_>>(),
+        [Some(1.0), Some(2.0)]
+    );
 }
 
 fn run_saved(lib: &Lib, registry: &Registry, id: &str) {

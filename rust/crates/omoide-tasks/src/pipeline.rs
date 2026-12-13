@@ -40,6 +40,15 @@ fn new_task(s: &mut Session, task_type: &'static str) -> Result<String, TaskErro
     Ok(s.run(move |c| Box::pin(async move { tasks::create(c, task_type).await }))?)
 }
 
+fn completed(s: &mut Session, task_id: &str) -> Result<bool, TaskError> {
+    let id = task_id.to_string();
+    Ok(
+        s.run(move |c| Box::pin(async move { tasks::status(c, &id).await }))?
+            .as_deref()
+            == Some(status::COMPLETED),
+    )
+}
+
 /// `_run_task_guarded`'s failure handling: ordinary tasks fail; saved processor
 /// runs retain a paused continuation and expose the error in task failures.
 pub fn mark_crashed(s: &mut Session, task_id: &str, error: &TaskError) {
@@ -94,6 +103,9 @@ pub fn run_cleanup_and_chain(
             })
         })?;
     }
+    if !completed(s, task_id)? {
+        return Ok(());
+    }
     tracing::info!("Cleanup task finished, starting scan task.");
     let next = new_task(s, "scan")?;
     run_scan_and_chain(s, ctx, registry, followups, &next)
@@ -111,6 +123,9 @@ pub fn run_scan_and_chain(
         mark_crashed(s, task_id, &e);
         return Err(e);
     }
+    if !completed(s, task_id)? {
+        return Ok(());
+    }
     tracing::info!("Scan task finished, starting media processing task.");
     let next = new_task(s, "process_media")?;
     run_media_processing_and_chain(s, ctx, registry, followups, &next)
@@ -126,7 +141,9 @@ pub fn run_media_processing_and_chain(
     followups: Followups<'_>,
     task_id: &str,
 ) -> Result<(), TaskError> {
-    run_media_processing(s, ctx, registry, task_id);
+    if !run_media_processing(s, ctx, registry, task_id) {
+        return Ok(());
+    }
     tracing::info!("Media processing finished.");
     let st = &ctx.settings;
     if st.general.enable_people && st.scan.auto_cluster_on_scan {

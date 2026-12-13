@@ -61,33 +61,67 @@ pub async fn status(c: &mut SqliteConnection, id: &str) -> sqlx::Result<Option<S
         .await
 }
 
-/// The first running task of a type (`create_and_run_task` reuses it).
-pub async fn running_of_type(
-    c: &mut SqliteConnection,
-    task_type: &str,
-) -> sqlx::Result<Option<String>> {
-    sqlx::query_scalar("SELECT id FROM processingtask WHERE task_type = ? AND status = ? LIMIT 1")
-        .bind(task_type)
-        .bind(status::RUNNING)
-        .fetch_optional(c)
-        .await
+/// Additive launch metadata for ordinary tasks whose parameters affect the work.
+pub async fn ensure_launch_arguments(c: &mut SqliteConnection) -> sqlx::Result<()> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS task_launch_arguments (
+        task_id TEXT PRIMARY KEY REFERENCES processingtask(id) ON DELETE CASCADE,
+        arguments TEXT NOT NULL
+    )",
+    )
+    .execute(c)
+    .await?;
+    Ok(())
 }
 
-/// `status = running`, `started_at = now (UTC)`; `processed` reset when
-/// given.
-pub async fn start(c: &mut SqliteConnection, id: &str, reset_processed: bool) -> sqlx::Result<()> {
+pub async fn save_launch_arguments(
+    c: &mut SqliteConnection,
+    id: &str,
+    arguments: &str,
+) -> sqlx::Result<()> {
+    sqlx::query("INSERT INTO task_launch_arguments (task_id, arguments) VALUES (?, ?)")
+        .bind(id)
+        .bind(arguments)
+        .execute(c)
+        .await?;
+    Ok(())
+}
+
+/// All active jobs of a type, including legacy rows without launch arguments.
+pub async fn active_launches(
+    c: &mut SqliteConnection,
+    task_type: &str,
+) -> sqlx::Result<Vec<(String, Option<String>)>> {
+    sqlx::query_as(
+        "SELECT t.id, a.arguments FROM processingtask t
+        LEFT JOIN task_launch_arguments a ON a.task_id = t.id
+        WHERE t.task_type = ? AND t.status IN ('pending', 'running')
+        ORDER BY t.created_at, t.id",
+    )
+    .bind(task_type)
+    .fetch_all(c)
+    .await
+}
+
+/// Claim a pending task exactly once. A cancelled task cannot be claimed.
+pub async fn start(
+    c: &mut SqliteConnection,
+    id: &str,
+    reset_processed: bool,
+) -> sqlx::Result<bool> {
     let sql = if reset_processed {
-        "UPDATE processingtask SET status = ?, started_at = ?, processed = 0 WHERE id = ?"
+        "UPDATE processingtask SET status = ?, started_at = ?, processed = 0 WHERE id = ? AND status = 'pending'"
     } else {
-        "UPDATE processingtask SET status = ?, started_at = ? WHERE id = ?"
+        "UPDATE processingtask SET status = ?, started_at = ? WHERE id = ? AND status = 'pending'"
     };
-    sqlx::query(sql)
+    Ok(sqlx::query(sql)
         .bind(status::RUNNING)
         .bind(utc_now())
         .bind(id)
         .execute(c)
-        .await?;
-    Ok(())
+        .await?
+        .rows_affected()
+        == 1)
 }
 
 pub async fn set_counts(
@@ -116,12 +150,16 @@ pub async fn set_total(c: &mut SqliteConnection, id: &str, total: i64) -> sqlx::
 
 /// Final status and `finished_at = now (UTC)`.
 pub async fn finish(c: &mut SqliteConnection, id: &str, status: &str) -> sqlx::Result<()> {
-    sqlx::query("UPDATE processingtask SET status = ?, finished_at = ? WHERE id = ?")
-        .bind(status)
-        .bind(utc_now())
-        .bind(id)
-        .execute(c)
-        .await?;
+    sqlx::query(
+        "UPDATE processingtask SET status = ?, finished_at = ? WHERE id = ?
+        AND (status != 'cancelled' OR (finished_at IS NULL AND ? = 'cancelled'))",
+    )
+    .bind(status)
+    .bind(utc_now())
+    .bind(id)
+    .bind(status)
+    .execute(c)
+    .await?;
     Ok(())
 }
 
@@ -133,12 +171,23 @@ pub async fn finish_if(
     from: &[&str],
     status: &str,
 ) -> sqlx::Result<bool> {
-    let current = self::status(&mut *c, id).await?;
-    if current.as_deref().is_some_and(|s| from.contains(&s)) {
-        finish(c, id, status).await?;
-        return Ok(true);
+    if from.is_empty() {
+        return Ok(false);
     }
-    Ok(false)
+    let mut query = sqlx::QueryBuilder::new("UPDATE processingtask SET status = ");
+    query
+        .push_bind(status)
+        .push(", finished_at = ")
+        .push_bind(utc_now())
+        .push(" WHERE id = ")
+        .push_bind(id)
+        .push(" AND status IN (");
+    let mut conditions = query.separated(", ");
+    for state in from {
+        conditions.push_bind(*state);
+    }
+    conditions.push_unseparated(")");
+    Ok(query.build().execute(c).await?.rows_affected() == 1)
 }
 
 /// Sets `status` (e.g. cancelled by the API) without touching the times.
@@ -162,6 +211,15 @@ pub async fn cleanup_stale(c: &mut SqliteConnection) -> sqlx::Result<(u64, u64)>
     // They resume only on explicit user action, with their original queue.
     sqlx::query("UPDATE processingtask SET status = 'paused', finished_at = NULL WHERE status IN ('pending', 'running', 'pausing') AND id IN (SELECT task_id FROM processor_run)")
         .execute(&mut *c).await?;
+    if crate::clip_index::selection(c).await?.is_some() {
+        sqlx::query(
+            "UPDATE processingtask SET status='paused', finished_at=NULL
+                     WHERE status IN ('pending','running','pausing')
+                     AND id=(SELECT task_id FROM clip_selection)",
+        )
+        .execute(&mut *c)
+        .await?;
+    }
     let cancelled =
         sqlx::query("UPDATE processingtask SET status = ?, finished_at = ? WHERE status = ?")
             .bind(status::CANCELLED)

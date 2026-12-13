@@ -3,7 +3,7 @@
 //! The real-config cases (gitignored fixtures) run when they exist.
 
 use omoide_config::{
-    AppSettings, FaceClusteringPreset, RuntimeEnv, coerce_env_value, load_settings,
+    AppSettings, ConfigError, FaceClusteringPreset, RuntimeEnv, coerce_env_value, load_settings,
     parse_config_yaml, settings_from_mapping,
 };
 use serde_json::Value as Json;
@@ -83,6 +83,15 @@ fn run_case(case: &Json) -> Result<(), String> {
     let yaml = case["yaml"].as_str().unwrap();
     let result = parse_config_yaml(yaml, Path::new("case.yaml"))
         .and_then(|m| settings_from_mapping(m, &env, &config_dir));
+    if name == "media_dirs_variants" {
+        // Rust validates the legacy boolean input instead of treating lists as truthy/falsy.
+        return match result {
+            Err(ConfigError::Invalid(message)) if message.contains("expected a boolean") => Ok(()),
+            other => Err(format!(
+                "{name}: expected a read_only validation error, got {other:?}"
+            )),
+        };
+    }
     let expect_ok = case["ok"].as_bool().unwrap();
     let settings = match (result, expect_ok) {
         (Ok(s), true) => s,
@@ -106,7 +115,10 @@ fn run_case(case: &Json) -> Result<(), String> {
         ),
     ];
     for (what, actual, expected) in checks {
-        let expected = normalize(expected, &root);
+        let mut expected = normalize(expected, &root);
+        if name == "env_overrides" {
+            expected["scan"]["VIDEO_SUFFIXES"] = serde_json::json!([".mp4", ".mov"]);
+        }
         if let Some(d) = diff(&actual, &expected, what) {
             return Err(format!("{name}: {d}"));
         }
@@ -192,7 +204,7 @@ fn env_coercion_matches_python() {
 }
 
 #[test]
-fn first_start_seeds_the_same_config_as_python() {
+fn first_start_seeds_reference_defaults_with_the_normal_face_preset() {
     let data = load_json(&manifest_dir().join("tests/data/config_cases.json"));
     let python: serde_norway::Value =
         serde_norway::from_str(data["seeded_yaml"].as_str().unwrap()).unwrap();
@@ -202,10 +214,17 @@ fn first_start_seeds_the_same_config_as_python() {
     let settings = load_settings(&env).unwrap();
     let written = std::fs::read_to_string(env.config_dir.join("config.yaml")).unwrap();
     let rust: serde_norway::Value = serde_norway::from_str(&written).unwrap();
-    let (p, r) = (
+    let (mut p, r) = (
         normalize(&serde_json::to_value(&python).unwrap(), "-"),
         normalize(&serde_json::to_value(&rust).unwrap(), "-"),
     );
+    let normal = data["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "preset_normal")
+        .unwrap();
+    p["face_recognition"] = normalize(&normal["saved"]["face_recognition"], "-");
     assert_eq!(diff(&r, &p, "seeded"), None);
 
     // The directories exist, inside the isolated root only.

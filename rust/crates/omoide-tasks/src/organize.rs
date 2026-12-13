@@ -43,19 +43,7 @@ fn finish(s: &mut Session, task_id: &str, final_status: &'static str) -> Result<
 
 fn start(s: &mut Session, task_id: &str) -> Result<bool, TaskError> {
     let id = task_id.to_string();
-    let found = s.run(move |c| {
-        Box::pin(async move {
-            if tasks::get(&mut *c, &id).await?.is_none() {
-                return Ok(false);
-            }
-            tasks::start(c, &id, true).await?;
-            Ok(true)
-        })
-    })?;
-    if !found {
-        tracing::error!("Task {task_id} not found.");
-    }
-    Ok(found)
+    Ok(s.run(move |c| Box::pin(async move { tasks::start(c, &id, true).await }))?)
 }
 
 fn cancel_unlocked(s: &mut Session, task_id: &str) -> Result<(), TaskError> {

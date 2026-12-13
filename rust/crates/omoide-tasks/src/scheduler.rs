@@ -52,7 +52,7 @@ pub fn scheduled_scan_job(
     tracing::info!("Running scheduled cleanup and process chain...");
     let since =
         sa_datetime(chrono::Utc::now().naive_utc() - chrono::Duration::hours(ACTIVE_WINDOW_HOURS));
-    let started = s.run(move |c| {
+    let started = s.tx(move |c| {
         Box::pin(async move {
             if tasks::active_since(c, &since).await?.is_some() {
                 return Ok(None);

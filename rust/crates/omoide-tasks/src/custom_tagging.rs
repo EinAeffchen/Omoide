@@ -18,13 +18,16 @@ use serde_json::{Map, Value};
 /// The task type of the `processingtask` row.
 pub const TASK_TYPE: &str = "auto_tag_custom";
 
-const COUNT_SQL: &str =
-    "SELECT COUNT(*) FROM media m WHERE m.missing_since IS NULL AND m.embeddings_created=1";
 const BATCH: i64 = 100;
 
 /// `COUNT_CUSTOM_AUTOTAG_MEDIA_SQL`: the media the task would tag.
 pub async fn count_media(c: &mut sqlx::SqliteConnection) -> sqlx::Result<i64> {
-    sqlx::query_scalar(COUNT_SQL).fetch_one(c).await
+    let condition = omoide_db::clip_index::tagging_condition(c).await?;
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM media WHERE media.missing_since IS NULL AND {condition}"
+    )))
+    .fetch_one(c)
+    .await
 }
 
 /// `_is_cancelled`: a missing task counts as cancelled.
@@ -69,12 +72,17 @@ pub fn run_custom_auto_tagging(
     let id = task_id.to_string();
     let total = s.run(move |c| {
         Box::pin(async move {
-            tasks::start(&mut *c, &id, true).await?;
+            if !tasks::start(&mut *c, &id, true).await? {
+                return Ok(None);
+            }
             let total = count_media(&mut *c).await?;
             tasks::set_total(c, &id, total).await?;
-            Ok(total)
+            Ok(Some(total))
         })
     })?;
+    let Some(total) = total else {
+        return Ok(());
+    };
     let mut extras = Map::new();
     extras.insert("tags".into(), Value::from(tags.len()));
     set_task_progress_extras(task_id, None, Some("preparing"), extras);

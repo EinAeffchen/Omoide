@@ -1,8 +1,8 @@
 //! Loading and saving `config.yaml` (`app/config/__init__.py`).
 //!
-//! Priority: `OMOIDE_*` environment overrides > `config.yaml` > defaults. A
-//! missing file is seeded from the defaults (with the overrides applied, so in
-//! Docker the env values get persisted on first start, as in Python).
+//! Priority: `OMOIDE_*` environment overrides > `config.yaml` > defaults.
+//! A missing file is seeded with profile defaults. Deployment values are
+//! applied to the running settings on every load.
 //!
 //! Deliberate difference: Python's very first `load_settings()` takes
 //! `general.data_dir` from config.yaml when present (only reloads re-anchor it
@@ -11,9 +11,9 @@
 //! Python never writes `data_dir`, so only hand-edited/very old files differ.
 
 use crate::env::RuntimeEnv;
-use crate::overrides::apply_env_overrides;
+use crate::overrides::{apply_env_overrides, override_path};
 use crate::profiles::user_data_path;
-use crate::schema::{AppSettings, MediaDirectory};
+use crate::schema::{AppSettings, FaceRecognitionSettings, MediaDirectory};
 use serde_norway::{Mapping, Value};
 use std::path::{Path, PathBuf};
 
@@ -242,25 +242,149 @@ pub fn settings_from_mapping(
     Ok(settings)
 }
 
+/// Build the file to save from a submitted copy of the effective settings.
+/// Managed fields keep their original YAML values, including absent keys.
+pub fn file_settings_for_save(
+    incoming: &AppSettings,
+    current: &AppSettings,
+    stored: &Mapping,
+    env: &RuntimeEnv,
+) -> Mapping {
+    let mut file = incoming.to_saved_value();
+    let mut preserve = |path: &[&str]| restore_file_value(&mut file, Some(stored), path);
+    if env.is_docker {
+        preserve(&["general", "media_dirs"]);
+    } else {
+        preserve(&["general", "presentation_mode"]);
+    }
+    let mut managed_preset = false;
+    for (key, _) in &env.overrides {
+        let Some(path) = override_path(key) else {
+            continue;
+        };
+        let path: Vec<_> = path.iter().map(String::as_str).collect();
+        preserve(&path);
+
+        managed_preset |= path == ["face_recognition", "preset"];
+    }
+
+    let stored_preset_missing = stored
+        .get("face_recognition")
+        .and_then(Value::as_mapping)
+        .is_some_and(|face| !face.contains_key("preset"));
+    let preset = FaceRecognitionSettings::preset_values(current.face_recognition.preset);
+    let keep_inferred_preset = stored_preset_missing
+        && incoming.face_recognition.preset == current.face_recognition.preset
+        && (preset.is_some() || incoming.face_recognition == current.face_recognition);
+    // Inferred presets can include near-matching thresholds in older files.
+    // An unrelated save must keep those values and the omitted preset label.
+    if managed_preset || keep_inferred_preset {
+        preserve(&["face_recognition", "preset"]);
+        if let Some(preset) = preset {
+            let Value::Mapping(fields) =
+                serde_norway::to_value(preset).expect("preset fields serialize")
+            else {
+                unreachable!("preset fields serialize to a mapping");
+            };
+            for field in fields.keys().filter_map(Value::as_str) {
+                preserve(&["face_recognition", field]);
+            }
+        }
+    }
+    file
+}
+
+fn restore_file_value(file: &mut Mapping, stored: Option<&Mapping>, path: &[&str]) {
+    let Some((key, tail)) = path.split_first() else {
+        return;
+    };
+    let stored = stored.and_then(|map| map.get(*key));
+    if tail.is_empty() {
+        match stored {
+            Some(value) => {
+                file.insert((*key).into(), value.clone());
+            }
+            None => {
+                file.shift_remove(*key);
+            }
+        }
+    } else {
+        let stored = stored.and_then(Value::as_mapping);
+        if let Some(Value::Mapping(child)) = file.get_mut(*key) {
+            restore_file_value(child, stored, tail);
+        } else if stored.is_some() {
+            let mut child = Mapping::new();
+            restore_file_value(&mut child, stored, tail);
+            if !child.is_empty() {
+                file.insert((*key).into(), Value::Mapping(child));
+            }
+        }
+    }
+}
+
 /// `save_settings`: writes `<data_dir>/config.yaml`.
 pub fn save_settings(settings: &AppSettings, data_dir: &Path) -> Result<(), ConfigError> {
     let path = data_dir.join(CONFIG_FILE);
-    std::fs::write(&path, settings.to_saved_yaml()).map_err(io_err(&path))
+    write_settings_file(&path, settings.to_saved_yaml().as_bytes()).map_err(io_err(&path))
+}
+
+/// Replace a settings file atomically, preserving an existing symlink and permissions.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_settings_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::{ErrorKind, Write};
+
+    let (path, permissions) = match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_symlink() => {
+            let resolved = path.canonicalize()?;
+            let permissions = std::fs::metadata(&resolved)?.permissions();
+            (resolved, Some(permissions))
+        }
+        Ok(metadata) => (path.to_path_buf(), Some(metadata.permissions())),
+        Err(error) if error.kind() == ErrorKind::NotFound => (path.to_path_buf(), None),
+        Err(error) => return Err(error),
+    };
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    temporary.write_all(contents)?;
+    if let Some(permissions) = permissions {
+        temporary.as_file().set_permissions(permissions)?;
+    }
+    temporary.as_file().sync_all()?;
+    temporary.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn write_settings_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    std::fs::write(path, contents)
 }
 
 /// `load_settings`: resolve the active profile, seed config.yaml if missing,
 /// load it with the env overrides, then create the profile directories.
 pub fn load_settings(env: &RuntimeEnv) -> Result<AppSettings, ConfigError> {
     let data_dir = user_data_path(env)?;
+    load_profile_settings(env, &data_dir)
+}
+
+/// Load a resolved profile directory without changing the saved selection.
+pub fn load_profile_settings(
+    env: &RuntimeEnv,
+    data_dir: &Path,
+) -> Result<AppSettings, ConfigError> {
     let path = data_dir.join(CONFIG_FILE);
-    if !path.exists() {
-        let mut defaults = AppSettings::default();
-        defaults.finalize(env, &data_dir);
-        let seeded = settings_from_mapping(defaults.to_saved_value(), env, &data_dir)?;
-        save_settings(&seeded, &data_dir)?;
-    }
-    let text = std::fs::read_to_string(&path).map_err(io_err(&path))?;
-    let settings = settings_from_mapping(parse_config_yaml(&text, &path)?, env, &data_dir)?;
+    let settings = match std::fs::read_to_string(&path) {
+        Ok(text) => settings_from_mapping(parse_config_yaml(&text, &path)?, env, data_dir)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let defaults = AppSettings::new_profile_defaults();
+            let effective = settings_from_mapping(defaults.to_saved_value(), env, data_dir)?;
+            save_settings(&defaults, data_dir)?;
+            effective
+        }
+        Err(error) => return Err(io_err(&path)(error)),
+    };
     settings.ensure_dirs()?;
     Ok(settings)
 }

@@ -12,7 +12,7 @@ use omoide_tasks::processor::Context;
 use omoide_tasks::registry::Registry;
 use omoide_tasks::scheduler::{AutoScanScheduler, Job, scheduled_scan_job};
 use omoide_tasks::session::Session;
-use tokio::runtime::Handle;
+use tokio::{runtime::Handle, sync::RwLock as AsyncRwLock};
 
 /// The desktop event loop owns native dialogs; the HTTP worker only awaits
 /// its reply. Server/Docker builds never depend on a windowing toolkit.
@@ -27,12 +27,17 @@ pub fn app_version() -> String {
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
 }
 
+struct ProfileRuntime {
+    context: Context,
+    pool: SqlitePool,
+    generation: u64,
+}
+
 pub struct AppState {
     pub env: RuntimeEnv,
-    settings: RwLock<Arc<AppSettings>>,
-    pool: RwLock<SqlitePool>,
+    profile: RwLock<ProfileRuntime>,
+    pub(crate) profile_gate: Arc<AsyncRwLock<()>>,
     pub registry: Arc<Registry>,
-    ffmpeg: RwLock<Option<PathBuf>>,
     pub version: String,
     /// The runtime tasks drive the async repositories through.
     pub rt: Handle,
@@ -59,10 +64,16 @@ impl AppState {
         let static_dir = settings.general.static_dir.clone();
         Arc::new(AppState {
             env,
-            settings: RwLock::new(Arc::new(settings)),
-            pool: RwLock::new(pool),
+            profile: RwLock::new(ProfileRuntime {
+                context: Context {
+                    settings: Arc::new(settings),
+                    ffmpeg: None,
+                },
+                pool,
+                generation: 0,
+            }),
+            profile_gate: Arc::new(AsyncRwLock::new(())),
             registry: Arc::new(Registry::new()),
-            ffmpeg: RwLock::new(None),
             version: app_version(),
             rt,
             static_dir,
@@ -77,43 +88,84 @@ impl AppState {
 
     /// The current settings (a snapshot; reloads swap the whole value).
     pub fn settings(&self) -> Arc<AppSettings> {
-        self.settings
+        self.profile
             .read()
             .unwrap_or_else(|e| e.into_inner())
+            .context
+            .settings
             .clone()
     }
 
     pub fn set_settings(&self, settings: AppSettings) {
-        *self.settings.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(settings);
+        self.apply_profile(settings, None, None);
     }
 
     pub fn pool(&self) -> SqlitePool {
-        self.pool.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.profile
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .pool
+            .clone()
     }
 
-    pub fn set_pool(&self, pool: SqlitePool) {
-        *self.pool.write().unwrap_or_else(|e| e.into_inner()) = pool;
-        // another profile's persons (Python keeps them up to a minute)
-        self.person_names.invalidate();
+    pub(crate) fn apply_profile(
+        &self,
+        settings: AppSettings,
+        pool: Option<SqlitePool>,
+        ffmpeg: Option<Option<PathBuf>>,
+    ) {
+        let switched = pool.is_some();
+        let mut profile = self.profile.write().unwrap_or_else(|e| e.into_inner());
+        profile.context.settings = Arc::new(settings);
+        profile.generation += 1;
+        if let Some(ffmpeg) = ffmpeg {
+            profile.context.ffmpeg = ffmpeg;
+        }
+        if let Some(pool) = pool {
+            profile.pool = pool;
+        }
+        drop(profile);
+        if switched {
+            self.person_names.invalidate();
+        }
+    }
+
+    pub(crate) fn profile_generation(&self) -> u64 {
+        self.profile
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .generation
+    }
+
+    pub(crate) fn profile_snapshot(&self) -> (SqlitePool, Context) {
+        let profile = self.profile.read().unwrap_or_else(|e| e.into_inner());
+        (profile.pool.clone(), profile.context.clone())
     }
 
     pub fn ffmpeg(&self) -> Option<PathBuf> {
-        self.ffmpeg
+        self.profile
             .read()
             .unwrap_or_else(|e| e.into_inner())
+            .context
+            .ffmpeg
             .clone()
     }
 
     pub fn set_ffmpeg(&self, path: Option<PathBuf>) {
-        *self.ffmpeg.write().unwrap_or_else(|e| e.into_inner()) = path;
+        self.profile
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .context
+            .ffmpeg = path;
     }
 
     /// What a task gets: the current settings and ffmpeg.
     pub fn context(&self) -> Context {
-        Context {
-            settings: self.settings(),
-            ffmpeg: self.ffmpeg(),
-        }
+        self.profile
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .context
+            .clone()
     }
 
     /// A task session; blocking threads only.
@@ -131,14 +183,20 @@ impl AppState {
             let weak: Weak<AppState> = Arc::downgrade(self);
             let job: Job = Arc::new(move || {
                 let Some(state) = weak.upgrade() else { return };
-                let mut s = match state.session() {
+                let Ok(_lease) = state.profile_gate.try_read() else {
+                    return;
+                };
+                let (pool, ctx) = state.profile_snapshot();
+                if !ctx.settings.scan.auto_scan {
+                    return;
+                }
+                let mut s = match Session::open(state.rt.clone(), pool) {
                     Ok(s) => s,
                     Err(e) => {
                         tracing::error!("Job \"scheduled_scan_job\" raised an exception: {e}");
                         return;
                     }
                 };
-                let ctx = state.context();
                 scheduled_scan_job(&mut s, &ctx, &state.registry, Followups::ported());
             });
             AutoScanScheduler::new(job)

@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {createRequire} from 'node:module';
-import {mkdir, writeFile} from 'node:fs/promises';
+import {access, cp, mkdir, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
@@ -17,6 +17,20 @@ const {chromium}=require('playwright');
 const base='http://127.0.0.1:8157';
 const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.toUpperCase().startsWith('OMOIDE_') && key!=='IS_DOCKER'));
 env.APPDATA=path.join(demo,'appdata');env.XDG_CONFIG_HOME=env.APPDATA;
+const modelCache = process.env.OMOIDE_DEMO_CLIP_CACHE;
+const searchQuery = 'snowy mountains above a flower meadow';
+if (modelCache) {
+  const model = 'XLM-Roberta-Base-ViT-B-32__laion5b_s13b_b90k';
+  const source = path.join(modelCache, model);
+  for (const file of ['.complete', 'visual/model.onnx', 'textual/model.onnx', 'textual/tokenizer.json']) {
+    await access(path.join(source, file));
+  }
+  const destination = path.join(env.APPDATA, 'omoide/models/clip', model);
+  await cp(source, destination, {recursive: true, force: false});
+  env.OMOIDE_AI__CLIP_MODEL = 'xlm-roberta-base-ViT-B-32';
+  env.OMOIDE_PROCESSORS__IMAGE_EMBEDDING_PROCESSOR_ACTIVE = 'true';
+  env.OMOIDE_PROCESSORS__PREFER_GPU = 'false';
+}
 if(process.env.OMOIDE_DEMO_RUNTIME){env.PATH=process.env.OMOIDE_DEMO_RUNTIME+path.delimiter+env.PATH;env.ORT_DYLIB_PATH=path.join(process.env.OMOIDE_DEMO_RUNTIME,process.platform==='win32'?'onnxruntime.dll':'libonnxruntime.so');}
 const server=spawn(process.env.OMOIDE_DEMO_SERVER||path.join(root,'rust/target/debug',process.platform==='win32'?'omoide-server.exe':'omoide-server'),['--port','8157'],{cwd:root,env,windowsHide:true,stdio:['ignore','pipe','pipe']});
 let log='',browser;
@@ -98,9 +112,18 @@ try{
   await capture('tags','/tags');
   await capture('settings-profiles','/configuration',()=>page.getByRole('tab',{name:'Profiles',exact:true}).click());
   await capture('home','/');
+  if (modelCache) {
+    const query = new URLSearchParams({category: 'media', query: searchQuery});
+    const results = await api('/api/search/combined?' + query);
+    assert(results.media.some(item => item.id === landscape.id), 'Semantic search must find the demo mountain photo');
+    await capture('search-semantic', '/searchresults?' + query, async () => {
+      await page.getByRole('heading', {name: `Search Results for "${searchQuery}"`}).waitFor();
+      await page.locator(`.search-results [data-media-id="${landscape.id}"]`).waitFor();
+    });
+  }
   assert.deepEqual(errors,[]);
   await writeFile(path.join(demo,'capture-report.json'),JSON.stringify({media:media.length,images:images.length,videos:videos.length,checks,errors,expectedResponses},null,2));
-  console.log('PASS: real scans, processing, previews and seven screenshots');
+  console.log(`PASS: real scans, processing, previews and ${checks.length} screenshots`);
 }finally{
   await browser?.close();server.kill();
   await writeFile(path.join(demo,'server.log'),log);

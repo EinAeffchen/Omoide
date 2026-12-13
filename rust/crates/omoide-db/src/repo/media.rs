@@ -23,7 +23,7 @@ pub struct MediaRow {
     pub processing_error: Option<String>,
 }
 
-const COLUMNS: &str = "media.id, media.path, media.filename, media.duration, media.inserted_at, \
+pub(crate) const COLUMNS: &str = "media.id, media.path, media.filename, media.duration, media.inserted_at, \
      media.extracted_scenes, media.faces_extracted, media.embeddings_created, \
      media.ran_auto_tagging, media.laplacian_score, media.missing_since, \
      media.missing_confirmed, media.processing_error";
@@ -160,8 +160,10 @@ pub async fn fetch_embedded_after(
     after_id: i64,
     limit: i64,
 ) -> sqlx::Result<Vec<MediaRow>> {
+    let condition = crate::clip_index::tagging_condition(c).await?;
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLUMNS} FROM media WHERE media.id > ? AND media.missing_since IS NULL          AND media.embeddings_created = 1 ORDER BY media.id LIMIT ?"
+        "SELECT {COLUMNS} FROM media WHERE media.id > ? AND media.missing_since IS NULL
+         AND {condition} ORDER BY media.id LIMIT ?"
     )))
     .bind(after_id)
     .bind(limit)
@@ -238,9 +240,8 @@ pub async fn delete_record(
             .execute(&mut *c)
             .await?;
     }
+    crate::clip_index::invalidate(&mut *c, media_id, None).await?;
     for sql in [
-        "DELETE FROM media_embeddings WHERE media_id = ?",
-        "DELETE FROM scene_embeddings WHERE media_id = ?",
         "UPDATE person SET profile_face_id = NULL WHERE profile_face_id IN \
          (SELECT id FROM face WHERE media_id = ?)",
         "DELETE FROM face WHERE media_id = ?",

@@ -8,7 +8,6 @@ pub struct RuntimeConfig {
     pub meme_mode: bool,
     pub events_enabled: bool,
     pub video_convert_on_the_fly: bool,
-    pub group_faces_by_video: bool,
     pub person_relationship_max_nodes: f64,
     pub app_version: String,
 }
@@ -27,7 +26,6 @@ impl RuntimeConfig {
             meme_mode: flag("VITE_API_MEME_MODE"),
             events_enabled: enabled("VITE_API_EVENTS_ENABLED"),
             video_convert_on_the_fly: flag("VIDEO_CONVERT_ON_THE_FLY"),
-            group_faces_by_video: enabled("VITE_GROUP_FACES_BY_VIDEO"),
             person_relationship_max_nodes: string("PERSON_RELATIONSHIP_MAX_NODES")
                 .and_then(|s| s.parse::<f64>().ok())
                 .filter(|n| n.is_finite() && *n > 0.0)
@@ -88,7 +86,7 @@ mod tests {
     fn react_defaults_and_server_keys() {
         let defaults = RuntimeConfig::from_value(&json!({})).unwrap();
         assert!(!defaults.presentation_mode && !defaults.enable_people && !defaults.meme_mode);
-        assert!(defaults.events_enabled && defaults.group_faces_by_video);
+        assert!(defaults.events_enabled);
         assert!(!defaults.video_convert_on_the_fly);
         assert_eq!(defaults.person_relationship_max_nodes, 100.0);
         let flags = RuntimeConfig::from_value(&json!({

@@ -7,7 +7,8 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use axum::http::{HeaderMap, StatusCode};
-use omoide_db::repo::tasks;
+use omoide_db::SqlitePool;
+use omoide_db::repo::tasks::{self, TaskRow};
 use omoide_tasks::media_processing::TaskError;
 use omoide_tasks::pipeline::mark_crashed;
 use omoide_tasks::processor::Context;
@@ -25,6 +26,25 @@ pub const CONTRACT_TASKS_HEADER: &str = "x-omoide-contract-tasks";
 /// A task body: `fn(task_id)` in Python.
 pub type Job = Box<dyn FnOnce(&mut Session, &Context, &str) -> Result<(), TaskError> + Send>;
 
+pub(crate) struct TaskLaunch {
+    task_type: &'static str,
+    arguments: Option<String>,
+}
+
+impl TaskLaunch {
+    pub fn new(task_type: &'static str) -> Self {
+        Self {
+            task_type,
+            arguments: None,
+        }
+    }
+
+    pub fn with_arguments(mut self, arguments: serde_json::Value) -> Self {
+        self.arguments = Some(arguments.to_string());
+        self
+    }
+}
+
 pub(crate) fn skip_in_contract(state: &AppState, headers: &HeaderMap) -> bool {
     state.contract_mode()
         && headers
@@ -32,55 +52,70 @@ pub(crate) fn skip_in_contract(state: &AppState, headers: &HeaderMap) -> bool {
             .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"skip"))
 }
 
-/// `create_and_run_task(session, background_tasks, task_type, job)`: a
-/// running task of the type is returned instead of starting another.
-pub async fn create_and_run_task(
+/// Match and create tasks under the same SQLite write transaction.
+pub(crate) async fn create_and_run_task(
     state: &Arc<AppState>,
     headers: &HeaderMap,
-    task_type: &'static str,
+    request: TaskLaunch,
     job: Job,
 ) -> ApiResult<ProcessingTask> {
     ensure_writable(state)?;
-    let mut c = state.pool().acquire().await?;
-    let existing = match tasks::running_of_type(&mut c, task_type).await {
-        Ok(existing) => existing,
-        Err(e) => {
-            tracing::warn!("Database error while checking tasks: {e}");
-            return Err(ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Database is busy; try again shortly.",
-            ));
-        }
-    };
-    if let Some(id) = existing {
-        tracing::info!("{task_type} is already running. Reusing existing task.");
-        let row = tasks::get(&mut c, &id)
-            .await?
-            .ok_or_else(|| ApiError::internal("running task vanished"))?;
-        return Ok(row.into());
-    }
-    let id = tasks::create(&mut c, task_type).await?;
-    let row = tasks::get(&mut c, &id)
-        .await?
-        .ok_or_else(|| ApiError::internal("new task vanished"))?;
-    drop(c);
-    if !skip_in_contract(state, headers) {
-        spawn_job(state.clone(), id, job);
+    let pool = state.pool();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let (row, created) = enqueue(&mut tx, request).await?;
+    tx.commit().await?;
+    if created && !skip_in_contract(state, headers) {
+        spawn_job(state, pool, row.id.clone(), job);
     }
     Ok(row.into())
 }
 
+/// The caller holds a write transaction and dispatches only a newly created row.
+pub(crate) async fn enqueue(
+    connection: &mut sqlx::SqliteConnection,
+    request: TaskLaunch,
+) -> ApiResult<(TaskRow, bool)> {
+    tasks::ensure_launch_arguments(connection).await?;
+    let active = tasks::active_launches(connection, request.task_type).await?;
+    let (id, created) =
+        if let Some((id, _)) = active.iter().find(|(_, args)| *args == request.arguments) {
+            (id.clone(), false)
+        } else if active.is_empty() {
+            let id = tasks::create(connection, request.task_type).await?;
+            if let Some(arguments) = request.arguments {
+                tasks::save_launch_arguments(connection, &id, &arguments).await?;
+            }
+            (id, true)
+        } else {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "A task of this type is already queued or running with different parameters.",
+            ));
+        };
+    let row = tasks::get(connection, &id)
+        .await?
+        .ok_or_else(|| ApiError::internal("task vanished during launch"))?;
+    Ok((row, created))
+}
+
 /// `_run_task_guarded`: a crash (error or panic) marks the task failed.
-pub fn spawn_job(state: Arc<AppState>, task_id: String, job: Job) {
+pub(crate) fn spawn_job(state: &Arc<AppState>, pool: SqlitePool, task_id: String, job: Job) {
+    let state = state.clone();
+    let generation = state.profile_generation();
     tokio::task::spawn_blocking(move || {
-        let mut s = match state.session() {
+        let _lease = state.profile_gate.blocking_read();
+        if state.profile_generation() != generation {
+            return;
+        }
+        let rt = state.rt.clone();
+        let ctx = state.context();
+        let mut s = match Session::open(rt.clone(), pool.clone()) {
             Ok(s) => s,
             Err(e) => {
                 tracing::error!("Background task {task_id} could not open a session: {e}");
                 return;
             }
         };
-        let ctx = state.context();
         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| job(&mut s, &ctx, &task_id)));
         let error = match outcome {
             Ok(Ok(())) => return,
@@ -95,7 +130,8 @@ pub fn spawn_job(state: Arc<AppState>, task_id: String, job: Job) {
             }
         };
         // A fresh session: the job's may be mid-transaction.
-        match state.session() {
+        drop(s);
+        match Session::open(rt, pool) {
             Ok(mut fresh) => mark_crashed(&mut fresh, &task_id, &error),
             Err(e) => tracing::error!("Could not mark crashed task {task_id} as failed: {e}"),
         }

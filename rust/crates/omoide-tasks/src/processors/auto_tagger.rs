@@ -8,13 +8,14 @@ use chrono::{Local, TimeZone};
 use indexmap::IndexMap;
 use ndarray::Array2;
 use omoide_config::PhotoViews;
+use omoide_db::clip_index::{self, Index};
 use omoide_db::repo::embeddings;
 use omoide_db::repo::media::MediaRow;
 use omoide_db::repo::parse_sa_datetime;
 use omoide_db::repo::tagging::{self as repo, TaggingFeature};
 use omoide_media::frames::load_photo_scene;
 use omoide_media::pyfmt::py_json_dumps;
-use omoide_ml::clip::{ClipEncoder, get_clip_encoder};
+use omoide_ml::clip::{ClipEncoder, get_index_encoder};
 use omoide_ml::ram::{RamTagger, resolve_ram_model_path};
 use omoide_ml::tagging::{
     ClipFeedback, DEFAULT_TAGS, RamFeedback, TagDetector, TagPrediction, feature_recipe,
@@ -29,6 +30,7 @@ use std::time::UNIX_EPOCH;
 #[derive(Default)]
 pub struct AutoTagger {
     active: bool,
+    index: Option<Index>,
     detector: Option<TagDetector>,
     clip: Option<Arc<ClipEncoder>>,
 }
@@ -83,12 +85,13 @@ fn valid(v: &Option<Vec<f32>>) -> Option<&Vec<f32>> {
 /// `stored_vectors(media_id, session, video)`.
 fn stored_vectors(
     s: &mut Session,
+    index: Index,
     media_id: i64,
     video: bool,
 ) -> Result<Option<Array2<f32>>, ProcessorError> {
     if video {
         let rows = s.run(move |c| {
-            Box::pin(async move { embeddings::scene_embeddings_of_media(c, media_id).await })
+            Box::pin(async move { embeddings::scene_embeddings_of_media(c, index, media_id).await })
         })?;
         let good: Vec<&Vec<f32>> = rows.iter().filter_map(valid).collect();
         // np.stack needs equal lengths; mixed dimensions raise in Python.
@@ -106,8 +109,9 @@ fn stored_vectors(
             ));
         }
     }
-    let row =
-        s.run(move |c| Box::pin(async move { embeddings::media_embedding(c, media_id).await }))?;
+    let row = s.run(move |c| {
+        Box::pin(async move { embeddings::media_embedding(c, index, media_id).await })
+    })?;
     Ok(row
         .flatten()
         .filter(|v| valid(&Some(v.clone())).is_some())
@@ -143,15 +147,45 @@ struct Features {
 }
 
 impl AutoTagger {
+    fn bind_index(&mut self, ctx: &Context, s: &mut Session) -> Result<(), ProcessorError> {
+        let model = ctx.settings.ai.clip_model;
+        let index = s
+            .run(|c| Box::pin(clip_index::active(c, model)))?
+            .map(|(i, _)| i);
+        if self.index != index {
+            self.index = index;
+            self.clip = None;
+        }
+        Ok(())
+    }
+
+    fn index(&self) -> Result<Index, ProcessorError> {
+        self.index.ok_or_else(|| {
+            ProcessorError::Other("Select a CLIP index under Configuration ? AI.".into())
+        })
+    }
+
+    fn recipe_model(&self) -> Result<String, ProcessorError> {
+        let index = self.index()?;
+        let name = index.model.model_name();
+        Ok(if index.id() == 0 {
+            name.into()
+        } else {
+            format!("{name}/{}", index.id())
+        })
+    }
+
     fn encoder(&mut self, ctx: &Context) -> Result<Arc<ClipEncoder>, ProcessorError> {
         if let Some(clip) = &self.clip {
             return Ok(Arc::clone(clip));
         }
         let st = &ctx.settings;
-        let clip = get_clip_encoder(
-            st.ai.clip_model.hf_repo(),
+        let index = self.index()?;
+        let clip = get_index_encoder(
+            index.model,
             &ctx.models_dir(),
             st.processors.prefer_gpu,
+            index.id() != 0,
         )?;
         self.clip = Some(Arc::clone(&clip));
         Ok(clip)
@@ -166,21 +200,22 @@ impl AutoTagger {
         scenes: &Scenes,
     ) -> Result<Features, ProcessorError> {
         let id = media.id;
+        let index = self.index()?;
         if media.duration.is_some() {
             // Scene embeddings already exist; no need to re-decode the video.
-            let vectors = stored_vectors(s, id, true)?;
+            let vectors = stored_vectors(s, index, id, true)?;
             let cache = s.run(move |c| Box::pin(async move { repo::feature(c, id).await }))?;
             return Ok(Features { vectors, cache });
         }
         let path = Path::new(&media.path);
         let Ok((mtime_ns, size)) = stat(path) else {
-            let vectors = stored_vectors(s, id, false)?;
+            let vectors = stored_vectors(s, index, id, false)?;
             let cache = s.run(move |c| Box::pin(async move { repo::feature(c, id).await }))?;
             return Ok(Features { vectors, cache });
         };
         let st = &ctx.settings;
         let mode = st.tagging.photo_views;
-        let recipe = feature_recipe(st.ai.clip_model.model_name(), mode);
+        let recipe = feature_recipe(&self.recipe_model()?, mode);
         let cached = s.run(move |c| Box::pin(async move { repo::feature(c, id).await }))?;
         if let Some(f) = &cached
             && f.recipe == recipe
@@ -200,8 +235,8 @@ impl AutoTagger {
             && cached.is_none()
             && local_timestamp(&media.inserted_at)
                 .is_some_and(|ts| mtime_ns as f64 / 1e9 <= ts + 1.0)
-            && let Some(stored) = stored_vectors(s, id, false)?
-            && stored.ncols() == st.ai.clip_model.embedding_size()
+            && let Some(stored) = stored_vectors(s, index, id, false)?
+            && stored.ncols() == index.model.embedding_size()
         {
             vectors = Some(stored);
         }
@@ -323,17 +358,12 @@ impl AutoTagger {
         let st = Arc::clone(&ctx.settings);
         let clip = self.encoder(ctx)?;
         let models_dir = ctx.models_dir();
-        let mut detector = TagDetector::new(
-            tags,
-            &st.tagging,
-            st.ai.clip_model.model_name(),
-            &*clip,
-            || {
+        let mut detector =
+            TagDetector::new(tags, &st.tagging, &self.recipe_model()?, &*clip, || {
                 let path =
                     resolve_ram_model_path(st.tagging.ram_model_path.as_deref(), &models_dir)?;
                 RamTagger::new(&path, st.processors.prefer_gpu)
-            },
-        )?;
+            })?;
         if st.tagging.learn_from_feedback {
             let recipe = detector.recipe.clone();
             let rows =
@@ -374,6 +404,7 @@ impl AutoTagger {
         tags: &[String],
     ) -> Result<AutoTagger, ProcessorError> {
         let mut tagger = AutoTagger::default();
+        tagger.bind_index(ctx, s)?;
         tagger.detector = Some(tagger.build_detector(ctx, s, tags)?);
         tagger.active = true;
         Ok(tagger)
@@ -505,7 +536,8 @@ impl MediaProcessor for AutoTagger {
     fn load_model(&mut self, ctx: &Context, s: &mut Session) -> Result<(), ProcessorError> {
         self.detector = None;
         let st = Arc::clone(&ctx.settings);
-        self.active = st.tagging.auto_tagging;
+        self.bind_index(ctx, s)?;
+        self.active = st.tagging.auto_tagging && self.index.is_some();
         if !self.active {
             return Ok(());
         }
@@ -532,7 +564,14 @@ impl MediaProcessor for AutoTagger {
         if media.ran_auto_tagging {
             return Ok(true);
         }
-        if !media.embeddings_created {
+        let index = self.index()?;
+        let id = media.id;
+        let embedded = if index.id() == 0 {
+            media.embeddings_created
+        } else {
+            s.run(|c| Box::pin(clip_index::covered(c, index, id)))?
+        };
+        if !embedded {
             if !ctx.settings.processors.image_embedding_processor_active {
                 media.ran_auto_tagging = true;
                 s.save_media(media)?;
@@ -543,8 +582,10 @@ impl MediaProcessor for AutoTagger {
             let predictions = self.predict(ctx, media, s, scenes)?;
             if predictions.is_empty() {
                 tracing::warn!("AutoTagger: missing tag features for media {}", media.id);
-                media.embeddings_created = false;
-                s.save_media(media)?;
+                if index.id() == 0 {
+                    media.embeddings_created = false;
+                    s.save_media(media)?;
+                }
                 return Ok(true);
             }
             apply_tag_predictions(ctx, s, media.id, &predictions)?;

@@ -11,8 +11,8 @@
 //!
 //! Differences to Python (findings log): each revision runs in its own
 //! transaction, so a failing revision is rolled back instead of leaving a
-//! half-applied state. Like Python, a failure (or an unknown revision in
-//! `alembic_version`) is reported, not fatal: startup continues.
+//! half-applied state. Startup requires a supported, successfully migrated
+//! database before it initializes the runtime vector tables.
 
 use sqlx::{Connection, SqliteConnection, SqlitePool};
 use std::collections::HashSet;
@@ -58,14 +58,22 @@ pub struct MigrationReport {
 
 #[derive(Debug, thiserror::Error)]
 pub enum MigrationError {
-    #[error("database revision {0} is unknown to this build (newer Omoide?); not migrating")]
+    #[error(
+        "database revision {0} is unsupported by this build. Use an Omoide version that supports this revision"
+    )]
     UnknownRevision(String),
+    #[error(
+        "database has multiple Alembic revisions ({0:?}). Open a verified backup or contact support"
+    )]
+    MultipleRevisions(Vec<String>),
     #[error("migration {revision} failed: {source}")]
     Failed {
         revision: &'static str,
         #[source]
         source: sqlx::Error,
     },
+    #[error("could not initialize the vector tables: {0}")]
+    VectorTables(#[source] sqlx::Error),
     #[error(transparent)]
     Sql(#[from] sqlx::Error),
 }
@@ -98,9 +106,13 @@ pub async fn run_migrations_to(
     if !table_names(conn).await?.contains("alembic_version") {
         sqlx::raw_sql(VERSION_TABLE).execute(&mut *conn).await?;
     }
-    let from: Option<String> = sqlx::query_scalar("SELECT version_num FROM alembic_version")
-        .fetch_optional(&mut *conn)
+    let versions: Vec<String> = sqlx::query_scalar("SELECT version_num FROM alembic_version")
+        .fetch_all(&mut *conn)
         .await?;
+    if versions.len() > 1 {
+        return Err(MigrationError::MultipleRevisions(versions));
+    }
+    let from = versions.into_iter().next();
 
     let start = match &from {
         None => 0,
@@ -880,73 +892,148 @@ async fn add_xmp_interop(conn: &mut SqliteConnection) -> Result<(), sqlx::Error>
     Ok(())
 }
 
-/// Not conditional in Python: an existing `mediatagfeedback` table makes it fail.
 async fn add_tagging_feedback(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
-    exec(conn, &add_column("mediataglink", "auto_source VARCHAR")).await?;
-    exec(
-        conn,
-        &create_table(
+    let tables = table_names(conn).await?;
+    add_column_if_missing(conn, "mediataglink", "auto_source", "auto_source VARCHAR").await?;
+    if tables.contains("mediatagfeedback") {
+        validate_tagging_table(
+            conn,
             "mediatagfeedback",
+            &["media_id", "tag_id", "accepted", "updated_at"],
+            &["media_id", "tag_id"],
+        )
+        .await?;
+    } else {
+        exec(
+            conn,
+            &create_table(
+                "mediatagfeedback",
+                &[
+                    "media_id INTEGER NOT NULL",
+                    "tag_id INTEGER NOT NULL",
+                    "accepted BOOLEAN NOT NULL",
+                    "updated_at DATETIME NOT NULL",
+                    "PRIMARY KEY (media_id, tag_id)",
+                    "FOREIGN KEY(media_id) REFERENCES media (id)",
+                    "FOREIGN KEY(tag_id) REFERENCES tag (id)",
+                ],
+            ),
+        )
+        .await?;
+    }
+
+    const INDEX: &str = "ix_mediatagfeedback_tag_id";
+    let existing_index: Option<(bool, bool)> = sqlx::query_as(
+        "SELECT [unique], partial FROM pragma_index_list('mediatagfeedback') WHERE name = ?",
+    )
+    .bind(INDEX)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some((unique, partial)) = existing_index {
+        let indexed: Vec<Option<String>> =
+            sqlx::query_scalar("SELECT name FROM pragma_index_info(?) ORDER BY seqno")
+                .bind(INDEX)
+                .fetch_all(&mut *conn)
+                .await?;
+        if unique || partial || indexed != [Some("tag_id".to_owned())] {
+            return Err(sqlx::Error::Protocol(format!(
+                "existing index {INDEX} must be a non-unique index on mediatagfeedback.tag_id"
+            )));
+        }
+    } else {
+        exec(
+            conn,
+            &create_index(INDEX, "mediatagfeedback", "tag_id", false),
+        )
+        .await?;
+    }
+
+    if tables.contains("taggingfeature") {
+        validate_tagging_table(
+            conn,
+            "taggingfeature",
             &[
-                "media_id INTEGER NOT NULL",
-                "tag_id INTEGER NOT NULL",
-                "accepted BOOLEAN NOT NULL",
-                "updated_at DATETIME NOT NULL",
-                "PRIMARY KEY (media_id, tag_id)",
-                "FOREIGN KEY(media_id) REFERENCES media (id)",
-                "FOREIGN KEY(tag_id) REFERENCES tag (id)",
+                "media_id",
+                "recipe",
+                "source_mtime_ns",
+                "source_size",
+                "dimension",
+                "vectors",
+                "ram_model",
+                "ram_scores",
             ],
-        ),
-    )
-    .await?;
-    exec(
-        conn,
-        &create_index(
-            "ix_mediatagfeedback_tag_id",
-            "mediatagfeedback",
-            "tag_id",
-            false,
-        ),
-    )
-    .await?;
+            &["media_id"],
+        )
+        .await?;
+    } else {
+        exec(
+            conn,
+            &create_table(
+                "taggingfeature",
+                &[
+                    "media_id INTEGER NOT NULL",
+                    "recipe VARCHAR NOT NULL",
+                    "source_mtime_ns BIGINT NOT NULL",
+                    "source_size BIGINT NOT NULL",
+                    "dimension INTEGER NOT NULL",
+                    "vectors BLOB NOT NULL",
+                    "ram_model VARCHAR",
+                    "ram_scores JSON",
+                    "PRIMARY KEY (media_id)",
+                    "FOREIGN KEY(media_id) REFERENCES media (id)",
+                ],
+            ),
+        )
+        .await?;
+    }
+
     exec(
         conn,
         "
         INSERT INTO mediatagfeedback (media_id,tag_id,accepted,updated_at)
         SELECT media_id,tag_id,1,CURRENT_TIMESTAMP FROM mediataglink WHERE auto_score IS NULL
+        ON CONFLICT (media_id, tag_id) DO NOTHING
     ",
-    )
-    .await?;
-    exec(
-        conn,
-        &create_table(
-            "taggingfeature",
-            &[
-                "media_id INTEGER NOT NULL",
-                "recipe VARCHAR NOT NULL",
-                "source_mtime_ns BIGINT NOT NULL",
-                "source_size BIGINT NOT NULL",
-                "dimension INTEGER NOT NULL",
-                "vectors BLOB NOT NULL",
-                "ram_model VARCHAR",
-                "ram_scores JSON",
-                "PRIMARY KEY (media_id)",
-                "FOREIGN KEY(media_id) REFERENCES media (id)",
-            ],
-        ),
     )
     .await
 }
 
-/// Startup sequence of Python's `main.py`: `run_migrations()` (failures logged,
-/// startup continues) then `ensure_vec_tables()`.
-pub async fn prepare_database(pool: &SqlitePool, clip_dim: usize) -> Result<(), sqlx::Error> {
-    match run_migrations(pool, clip_dim).await {
-        Ok(report) if !report.applied.is_empty() => {
-            tracing::info!("Database migrations applied successfully.");
-        }
-        Ok(_) => {}
-        Err(e) => tracing::warn!("Database upgrade failed: {e}"),
+async fn validate_tagging_table(
+    conn: &mut SqliteConnection,
+    table: &str,
+    required_columns: &[&str],
+    primary_key: &[&str],
+) -> Result<(), sqlx::Error> {
+    let existing = columns(conn, table).await?;
+    if let Some(column) = required_columns
+        .iter()
+        .find(|name| !existing.contains(**name))
+    {
+        return Err(sqlx::Error::Protocol(format!(
+            "existing table {table} is missing column {column}"
+        )));
     }
-    crate::ensure_vec_tables(pool, clip_dim).await
+    let key: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk")
+            .bind(table)
+            .fetch_all(conn)
+            .await?;
+    if key != primary_key {
+        return Err(sqlx::Error::Protocol(format!(
+            "existing table {table} must have primary key ({})",
+            primary_key.join(", ")
+        )));
+    }
+    Ok(())
+}
+
+/// Apply supported migrations before creating the runtime vector tables.
+pub async fn prepare_database(pool: &SqlitePool, clip_dim: usize) -> Result<(), MigrationError> {
+    let report = run_migrations(pool, clip_dim).await?;
+    if !report.applied.is_empty() {
+        tracing::info!("Database migrations applied successfully.");
+    }
+    crate::ensure_vec_tables(pool, clip_dim)
+        .await
+        .map_err(MigrationError::VectorTables)
 }

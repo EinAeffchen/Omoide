@@ -11,12 +11,12 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::Uri;
-use axum::middleware::from_fn_with_state;
-use axum::response::Response;
+use axum::middleware::{Next, from_fn_with_state};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, any, delete, get, patch, post, put};
 
 use crate::cors::{Cors, cors};
-use crate::error::method_not_allowed;
+use crate::error::{ApiError, method_not_allowed};
 use crate::files;
 use crate::presentation;
 use crate::routes::media::{
@@ -25,7 +25,7 @@ use crate::routes::media::{
 use crate::routes::person::{appearances, merging, relationships, timeline};
 use crate::routes::review::{broken, duplicates, missing, simple};
 use crate::routes::{
-    albums, config, events, faces, memories, person, places, processors, search, stats, tags,
+    albums, clip, config, events, faces, memories, person, places, processors, search, stats, tags,
     tasks, version,
 };
 use crate::state::AppState;
@@ -40,10 +40,28 @@ pub fn guarded(
     route.route_layer(from_fn_with_state(state.clone(), presentation::guard))
 }
 
+async fn task_profile_lease(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Ok(_lease) = state.profile_gate.try_read() else {
+        return ApiError::new(
+            axum::http::StatusCode::CONFLICT,
+            "Configuration is changing. Retry after it finishes.",
+        )
+        .into_response();
+    };
+    next.run(request).await
+}
+
 /// Routes behind the presentation guard, in FastAPI's registration order
 /// (axum prefers static segments, which gives the same matches here).
 fn guarded_api(state: &Arc<AppState>) -> Router<Arc<AppState>> {
     let r = |route| guarded(route, state);
+    let task = |route: MethodRouter<Arc<AppState>>| {
+        route.route_layer(from_fn_with_state(state.clone(), task_profile_lease))
+    };
     Router::new()
         .route(
             "/api/media/{media_id}/preview",
@@ -56,7 +74,7 @@ fn guarded_api(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         )
         .route(
             "/api/media/{media_id}/converter",
-            r(post(processors::start_conversion)),
+            r(task(post(processors::start_conversion))),
         )
         // api/media: listing, geotagging, folders, desktop, core, scenes, playback
         .route("/api/media/", r(get(listing::list_media)))
@@ -112,7 +130,7 @@ fn guarded_api(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         )
         .route(
             "/api/media/{media_id}/scenes",
-            r(get(scenes::get_scenes).post(scenes::create_scene)),
+            r(get(scenes::get_scenes).merge(task(post(scenes::create_scene)))),
         )
         .route(
             "/api/media/{media_id}/scenes/{scene_id}",
@@ -178,7 +196,7 @@ fn guarded_api(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         )
         .route(
             "/api/person/{person_id}/export-media",
-            r(post(appearances::export_person_media)),
+            r(task(post(appearances::export_person_media))),
         )
         .route(
             "/api/person/{person_id}/media",
@@ -226,56 +244,65 @@ fn guarded_api(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         ) // api/tasks.py
         .route(
             "/api/tasks/process_media",
-            r(post(tasks::start_media_processing)),
+            r(task(post(tasks::start_media_processing))),
         )
         .route(
             "/api/tasks/cluster_persons",
-            r(post(tasks::start_person_clustering)),
+            r(task(post(tasks::start_person_clustering))),
         )
-        .route("/api/tasks/scan", r(post(tasks::start_scan)))
+        .route("/api/tasks/scan", r(task(post(tasks::start_scan))))
         .route(
             "/api/tasks/find_duplicates",
-            r(post(tasks::start_duplicate_detection)),
+            r(task(post(tasks::start_duplicate_detection))),
         )
         .route(
             "/api/tasks/clean_missing_files",
-            r(post(tasks::start_missing_files_cleanup)),
+            r(task(post(tasks::start_missing_files_cleanup))),
         )
         .route(
             "/api/tasks/compute_blur_scores",
-            r(post(tasks::start_blur_scoring)),
+            r(task(post(tasks::start_blur_scoring))),
         )
         .route(
             "/api/tasks/build_events",
-            r(post(tasks::start_build_events)),
+            r(task(post(tasks::start_build_events))),
         )
         .route(
             "/api/tasks/geocode_places",
-            r(post(tasks::start_geocode_places)),
+            r(task(post(tasks::start_geocode_places))),
         )
         .route(
             "/api/tasks/run_processor/{processor_name}",
-            r(post(tasks::start_single_processor)),
+            r(task(post(tasks::start_single_processor))),
         )
         .route(
             "/api/tasks/run_processors_for_media",
-            r(post(tasks::start_processors_for_media)),
+            r(task(post(tasks::start_processors_for_media))),
         )
         .route(
             "/api/tasks/convert_videos",
-            r(post(tasks::start_convert_videos)),
+            r(task(post(tasks::start_convert_videos))),
         )
         .route(
             "/api/tasks/backfill_face_timestamps",
-            r(post(tasks::start_backfill_face_timestamps)),
+            r(task(post(tasks::start_backfill_face_timestamps))),
         )
         .route(
             "/api/tasks/backfill_face_quality",
-            r(post(tasks::start_backfill_face_quality)),
+            r(task(post(tasks::start_backfill_face_quality))),
         )
-        .route("/api/tasks/{task_id}/cancel", r(post(tasks::cancel_task)))
-        .route("/api/tasks/{task_id}/pause", r(post(tasks::pause_task)))
-        .route("/api/tasks/{task_id}/resume", r(post(tasks::resume_task)))
+        .route(
+            "/api/tasks/{task_id}/cancel",
+            r(task(post(tasks::cancel_task))),
+        )
+        .route(
+            "/api/tasks/{task_id}/pause",
+            r(task(post(tasks::pause_task))),
+        )
+        .route(
+            "/api/tasks/{task_id}/resume",
+            r(task(post(tasks::resume_task))),
+        )
         .route("/api/tasks/active", r(get(tasks::list_active_tasks)))
         .route("/api/tasks/completed", r(get(tasks::list_completed_tasks)))
         .route(
@@ -392,6 +419,7 @@ fn config_api(state: &Arc<AppState>) -> Router<Arc<AppState>> {
             "/api/config/ram-model",
             w(get(config::get_ram_model_status)),
         )
+        .route("/api/config/clip", w(get(clip::status).post(clip::switch)))
         .route("/api/config/profiles", w(get(config::list_profiles)))
         .route("/api/config/profile-health", w(get(config::profile_health)))
         .route(

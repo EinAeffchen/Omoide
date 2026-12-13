@@ -29,6 +29,9 @@ CASES_OUT = REPO_ROOT / "rust" / "crates" / "omoide-config" / "tests" / "data" /
 REAL_OUT = REPO_ROOT / "docs" / "rust-port" / "fixtures" / "config" / "real_configs.json"
 
 # (name, yaml text, env overrides)
+# Keep the reference results as recorded. Rust's intentional differences for
+# media_dirs_variants, env_overrides and fresh profile seeding are asserted in
+# omoide-config/tests/python_parity.rs.
 CASES: list[tuple[str, str, dict[str, str]]] = [
     ("empty", "", {}),
     ("null_document", "null\n", {}),

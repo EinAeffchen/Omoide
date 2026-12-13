@@ -16,7 +16,7 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
 use crate::body::Body;
 use crate::error::{ApiError, ApiResult};
-use crate::launch::create_and_run_task;
+use crate::launch::{TaskLaunch, enqueue, skip_in_contract, spawn_job};
 use crate::models::{
     FaceRow, PERSON_COLUMNS, PersonInScene, PersonRow, SCENE_COLUMNS, SceneRead, SceneRow,
     faces_where,
@@ -234,6 +234,12 @@ pub async fn create_scene(
             "start_time must be less than end_time",
         ));
     }
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let (task, created) = enqueue(
+        &mut tx,
+        TaskLaunch::new("process_media").with_arguments(serde_json::json!("with_followups")),
+    )
+    .await?;
     let scene_id: i64 = sqlx::query_scalar(
         "INSERT INTO scene (media_id, start_time, end_time, description) \
          VALUES (?, ?, ?, ?) RETURNING id",
@@ -242,9 +248,29 @@ pub async fn create_scene(
     .bind(start_time)
     .bind(end_time)
     .bind(&description)
-    .fetch_one(&pool)
+    .fetch_one(&mut *tx)
     .await?;
+    omoide_db::clip_index::invalidate(&mut tx, media_id, Some(scene_id)).await?;
+    sqlx::query(
+        "UPDATE media SET faces_extracted = 0, embeddings_created = 0, ran_auto_tagging = 0 \
+         WHERE id = ?",
+    )
+    .bind(media_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
 
+    if created && !skip_in_contract(&state, &headers) {
+        let registry = state.registry.clone();
+        spawn_job(
+            &state,
+            pool.clone(),
+            task.id,
+            Box::new(move |s, ctx, task_id| {
+                run_media_processing_and_chain(s, ctx, &registry, Followups::ported(), task_id)
+            }),
+        );
+    }
     let settings = state.settings();
     let ffmpeg = state.ffmpeg();
     let thumb_dir = settings.general.thumb_dir();
@@ -262,33 +288,13 @@ pub async fn create_scene(
     })
     .await
     .map_err(ApiError::internal)?;
-    let mut tx = pool.begin().await?;
     if let Some(thumb) = &thumbnail_path {
         sqlx::query("UPDATE scene SET thumbnail_path = ? WHERE id = ?")
             .bind(thumb)
             .bind(scene_id)
-            .execute(&mut *tx)
+            .execute(&pool)
             .await?;
     }
-    sqlx::query(
-        "UPDATE media SET faces_extracted = 0, embeddings_created = 0, ran_auto_tagging = 0 \
-         WHERE id = ?",
-    )
-    .bind(media_id)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
-
-    let registry = state.registry.clone();
-    create_and_run_task(
-        &state,
-        &headers,
-        "process_media",
-        Box::new(move |s, ctx, task_id| {
-            run_media_processing_and_chain(s, ctx, &registry, Followups::ported(), task_id)
-        }),
-    )
-    .await?;
 
     let scene = SceneRead {
         id: scene_id,
@@ -310,14 +316,23 @@ pub async fn delete_scene(
     let media_id = checks.path_int("media_id", &media_id);
     let scene_id = checks.path_int("scene_id", &scene_id);
     checks.finish()?;
+    let (media_id, scene_id) = (media_id.unwrap_or_default(), scene_id.unwrap_or_default());
+    let pool = state.pool();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let deleted = sqlx::query("DELETE FROM scene WHERE id = ? AND media_id = ?")
-        .bind(scene_id.unwrap_or_default())
-        .bind(media_id.unwrap_or_default())
-        .execute(&state.pool())
+        .bind(scene_id)
+        .bind(media_id)
+        .execute(&mut *tx)
         .await?;
     if deleted.rows_affected() == 0 {
         return Err(ApiError::not_found("Scene not found"));
     }
+    omoide_db::clip_index::invalidate(&mut tx, media_id, Some(scene_id)).await?;
+    sqlx::query("UPDATE media SET embeddings_created=0, ran_auto_tagging=0 WHERE id=?")
+        .bind(media_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(no_content())
 }
 

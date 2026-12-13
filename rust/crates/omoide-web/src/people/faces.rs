@@ -134,7 +134,7 @@ pub fn FaceManager(
         );
     });
     let mut busy = use_signal(|| false);
-    let mut group = use_signal(|| config.group_faces_by_video);
+    let mut group = use_signal(|| true);
     let mut profile_busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let mutate_profile = use_callback(move |face: i64| {

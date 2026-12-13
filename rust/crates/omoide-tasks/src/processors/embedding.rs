@@ -6,28 +6,48 @@ use crate::processor::{Context, MediaProcessor, ProcessorError, Scenes};
 use crate::session::Session;
 use image::RgbImage;
 use ndarray::{Array4, Axis};
-use omoide_db::repo::embeddings;
+use omoide_db::clip_index::{self, Index};
 use omoide_db::repo::media::MediaRow;
-use omoide_media::decode::{open_image, pillow_convert_rgb};
-use omoide_ml::clip::{ClipEncoder, get_clip_encoder};
+use omoide_db::repo::{embeddings, media as media_repo, scenes as scene_repo};
+use omoide_media::{frames::load_photo_scene, video::grab_single_jpeg};
+use omoide_ml::clip::{ClipEncoder, get_index_encoder};
+use std::path::Path;
 use std::sync::Arc;
+use std::time::SystemTime;
+
+fn source_stamp(path: &Path) -> std::io::Result<(u64, SystemTime)> {
+    let file = std::fs::metadata(path)?;
+    Ok((file.len(), file.modified()?))
+}
 
 #[derive(Default)]
 pub struct EmbeddingExtractor {
     active: bool,
+    index: Option<Index>,
     clip: Option<Arc<ClipEncoder>>,
 }
 
 impl EmbeddingExtractor {
-    fn encoder(&mut self, ctx: &Context) -> Result<Arc<ClipEncoder>, ProcessorError> {
+    pub fn for_index(index: Index) -> Self {
+        Self {
+            index: Some(index),
+            ..Default::default()
+        }
+    }
+
+    pub fn encoder(&mut self, ctx: &Context) -> Result<Arc<ClipEncoder>, ProcessorError> {
         if let Some(clip) = &self.clip {
             return Ok(Arc::clone(clip));
         }
         let s = &ctx.settings;
-        let clip = get_clip_encoder(
-            s.ai.clip_model.hf_repo(),
+        let index = self.index.ok_or_else(|| {
+            ProcessorError::Other("Select a CLIP index under Configuration ? AI.".into())
+        })?;
+        let clip = get_index_encoder(
+            index.model,
             &ctx.models_dir(),
             s.processors.prefer_gpu,
+            index.id() != 0,
         )?;
         self.clip = Some(Arc::clone(&clip));
         Ok(clip)
@@ -97,11 +117,16 @@ impl MediaProcessor for EmbeddingExtractor {
 
     /// Loads (and keeps warm) the shared CLIP encoder when active. A run
     /// forced on while the setting is off loads it on first use (F107).
-    fn load_model(&mut self, ctx: &Context, _s: &mut Session) -> Result<(), ProcessorError> {
-        if ctx.settings.processors.image_embedding_processor_active {
-            self.active = true;
-            self.encoder(ctx)?;
+    fn load_model(&mut self, ctx: &Context, s: &mut Session) -> Result<(), ProcessorError> {
+        let model = ctx.settings.ai.clip_model;
+        let index = s
+            .run(|c| Box::pin(clip_index::active(c, model)))?
+            .map(|(index, _)| index);
+        if self.index != index {
+            self.index = index;
+            self.clip = None;
         }
+        self.active = index.is_some() && ctx.settings.processors.image_embedding_processor_active;
         Ok(())
     }
 
@@ -112,131 +137,156 @@ impl MediaProcessor for EmbeddingExtractor {
         s: &mut Session,
         scenes: &Scenes,
     ) -> Result<bool, ProcessorError> {
-        let id = media.id;
-        let done: Option<bool> = s.run(|c| {
-            Box::pin(async move {
-                sqlx::query_scalar("SELECT embeddings_created FROM media WHERE id = ?")
-                    .bind(id)
-                    .fetch_optional(c)
-                    .await
-            })
-        })?;
-        if done == Some(true) {
-            return Ok(true);
-        }
-        let mut found: Vec<Vec<f32>> = Vec::new();
-        match scenes {
-            Scenes::Stored(rows) => {
-                for scene in rows {
-                    let sid = scene.id;
-                    let stored = s.run(|c| Box::pin(embeddings::scene_embedding(c, sid)))?;
-                    match stored {
-                        None => {
-                            // No stored embedding (e.g. a scene made by hand):
-                            // computed from its thumbnail when CLIP is loaded.
-                            let Some(rel) = scene
-                                .thumbnail_path
-                                .as_deref()
-                                .filter(|_| self.clip.is_some())
-                            else {
-                                tracing::debug!(
-                                    "EmbeddingExtractor: no stored embedding for scene {sid}; skipping"
-                                );
-                                continue;
-                            };
-                            let path = ctx.thumb_dir().join(rel);
-                            let computed = open_image(&path)
-                                .and_then(|img| img.decode())
-                                .map_err(|e| ProcessorError::Other(e.to_string()))
-                                .and_then(|img| self.embed(ctx, &[&pillow_convert_rgb(&img)]));
-                            match computed {
-                                Ok(mut v) if !v.is_empty() => {
-                                    let vec = v.remove(0);
-                                    let row = vec.clone();
-                                    s.run(move |c| {
-                                        Box::pin(async move {
-                                            embeddings::put_scene_embedding(c, sid, id, &row).await
-                                        })
-                                    })?;
-                                    found.push(vec);
-                                }
-                                Ok(_) => {}
-                                Err(_) => tracing::warn!(
-                                    "EmbeddingExtractor: failed to compute embedding for scene {sid}"
-                                ),
-                            }
-                        }
-                        Some(None) => {
-                            tracing::debug!(
-                                "EmbeddingExtractor: invalid stored embedding for scene {sid}; skipping"
-                            );
-                        }
-                        Some(Some(v)) if v.is_empty() => {
-                            tracing::debug!(
-                                "EmbeddingExtractor: invalid stored embedding for scene {sid}; skipping"
-                            );
-                        }
-                        Some(Some(v)) => found.push(v),
-                    }
-                }
-            }
-            Scenes::Photo(photo) => {
-                found = self.embed(ctx, &[&photo.rgb])?;
-            }
-            Scenes::Video(frames) => {
-                let images: Vec<&RgbImage> = frames.iter().map(|f| &f.frame).collect();
-                let vectors = self.embed(ctx, &images)?;
-                let rows: Vec<(i64, Vec<f32>)> = frames
-                    .iter()
-                    .map(|f| f.scene.id)
-                    .zip(vectors.iter().cloned())
-                    .collect();
-                s.tx(move |c| {
-                    Box::pin(async move {
-                        for (sid, v) in &rows {
-                            embeddings::put_scene_embedding(&mut *c, *sid, id, v).await?;
-                        }
-                        Ok(())
-                    })
-                })?;
-                found = vectors;
-            }
-            Scenes::Empty => {}
-        }
-        if found.is_empty() {
-            tracing::warn!(
-                "EmbeddingExtractor: no embeddings produced for {}",
-                media.path
-            );
-            return Ok(true);
-        }
-        let vector = if media.duration.is_none() {
-            found.swap_remove(0)
-        } else {
-            mean_normalized(&found)
+        let Some(index) = self.index else {
+            return Err(ProcessorError::Other(
+                "Select a CLIP index under Configuration ? AI.".into(),
+            ));
         };
-        media.embeddings_created = true;
-        let row = media.clone();
-        s.tx(move |c| {
-            Box::pin(async move {
-                embeddings::put_media_embedding(&mut *c, id, &vector).await?;
-                omoide_db::repo::media::save_processing_state(&mut *c, &row).await
-            })
-        })?;
-        Ok(true)
+        let id = media.id;
+        let done = if index.id() == 0 {
+            media.embeddings_created
+        } else {
+            s.run(|c| Box::pin(clip_index::covered(c, index, id)))?
+        };
+        if done {
+            return Ok(true);
+        }
+        let saved = self.index_media(ctx, media, s, Some(scenes), false)?;
+        media.embeddings_created = saved;
+        Ok(saved)
     }
 
     fn pending_condition(&self) -> Option<&'static str> {
-        Some("media.embeddings_created = 0")
+        match self.index {
+            Some(index) if index.id() > 0 => Some(clip_index::PENDING_CONDITION),
+            Some(_) => Some("media.embeddings_created = 0"),
+            None => Some("0"),
+        }
     }
 
     fn reset_for_media(
         &mut self,
         _ctx: &Context,
         media: &mut MediaRow,
-        _s: &mut Session,
+        s: &mut Session,
     ) -> Result<(), ProcessorError> {
+        let id = media.id;
+        s.tx(|c| Box::pin(clip_index::invalidate(c, id, None)))?;
         media.embeddings_created = false;
         Ok(())
+    }
+}
+
+impl EmbeddingExtractor {
+    /// Decode outside the write transaction and publish one complete media unit.
+    /// Scene changes and source changes invalidate the snapshot before it is committed.
+    pub fn index_media(
+        &mut self,
+        ctx: &Context,
+        media: &MediaRow,
+        s: &mut Session,
+        prepared: Option<&Scenes>,
+        building: bool,
+    ) -> Result<bool, ProcessorError> {
+        let index = self.index.expect("index selected");
+        let id = media.id;
+        let path = Path::new(&media.path);
+        let stamp = source_stamp(path).map_err(|e| ProcessorError::Other(e.to_string()))?;
+        let boundaries = s.run(|c| Box::pin(scene_repo::for_media(c, id)))?;
+        let mut scene_vectors = Vec::new();
+        let vector = if ctx.is_image_path(path)
+            || media.duration.is_none() && boundaries.is_empty() && !ctx.is_video_path(path)
+        {
+            if let Some(Scenes::Photo(photo)) = prepared {
+                self.embed(ctx, &[&photo.rgb])?.remove(0)
+            } else {
+                let photo =
+                    load_photo_scene(path).map_err(|e| ProcessorError::Other(e.to_string()))?;
+                self.embed(ctx, &[&photo.rgb])?.remove(0)
+            }
+        } else {
+            let frames = match prepared {
+                Some(Scenes::Video(frames)) => Some(frames.as_slice()),
+                _ => None,
+            };
+            let ffmpeg = ctx.ffmpeg.as_deref();
+            let grab = |time| {
+                ffmpeg
+                    .and_then(|binary| grab_single_jpeg(binary, path, time))
+                    .ok_or_else(|| {
+                        ProcessorError::Other(format!("Could not read video frame at {time}s"))
+                    })
+            };
+            if boundaries.is_empty() {
+                self.embed(ctx, &[&grab(0.0)?])?.remove(0)
+            } else {
+                let mut vectors = Vec::new();
+                for chunk in boundaries.chunks(4) {
+                    let mut images = Vec::with_capacity(chunk.len());
+                    for boundary in chunk {
+                        let frame = frames.and_then(|frames| {
+                            frames.iter().find(|f| {
+                                f.scene.id == boundary.id
+                                    && f.scene.start_time == boundary.start_time
+                                    && f.scene.end_time == boundary.end_time
+                            })
+                        });
+                        let image = match frame {
+                            Some(frame) => frame.frame.clone(),
+                            None => grab(boundary.start_time)?,
+                        };
+                        images.push(image);
+                    }
+                    vectors.extend(self.embed(ctx, &images.iter().collect::<Vec<_>>())?);
+                }
+                let mean = mean_normalized(&vectors);
+                scene_vectors.extend(boundaries.iter().map(|s| s.id).zip(vectors));
+                mean
+            }
+        };
+        let path = media.path.clone();
+        let duration = media.duration;
+        s.tx(move |c| {
+            Box::pin(async move {
+                let Some(current) = media_repo::get(&mut *c, id).await? else {
+                    return Ok(false);
+                };
+                if current.path != path
+                    || current.duration != duration
+                    || current.missing_since.is_some()
+                    || current.processing_error.is_some()
+                {
+                    return Ok(false);
+                }
+                if source_stamp(Path::new(&path)).ok() != Some(stamp) {
+                    return Ok(false);
+                }
+                let current_scenes = scene_repo::for_media(&mut *c, id).await?;
+                let key =
+                    |s: &scene_repo::SceneRow| (s.id, s.start_time.to_bits(), s.end_time.to_bits());
+                if !boundaries
+                    .iter()
+                    .map(key)
+                    .eq(current_scenes.iter().map(key))
+                {
+                    return Ok(false);
+                }
+                for (scene, vector) in scene_vectors {
+                    embeddings::put_scene_embedding(&mut *c, index, scene, id, &vector).await?;
+                }
+                embeddings::put_media_embedding(&mut *c, index, id, &vector).await?;
+                if index.id() > 0 {
+                    clip_index::record_coverage(&mut *c, index, id).await?;
+                }
+                if !building {
+                    sqlx::query("UPDATE media SET embeddings_created=1 WHERE id=?")
+                        .bind(id)
+                        .execute(c)
+                        .await?;
+                }
+                Ok(true)
+            })
+        })
+        .map_err(Into::into)
     }
 }

@@ -26,8 +26,8 @@ mod schema;
 
 pub use env::{ENV_PREFIX, RuntimeEnv, env_flag, os_app_config_dir};
 pub use load::{
-    CONFIG_FILE, ConfigError, load_settings, parse_config_yaml, save_settings,
-    settings_from_mapping,
+    CONFIG_FILE, ConfigError, file_settings_for_save, load_profile_settings, load_settings,
+    parse_config_yaml, save_settings, settings_from_mapping, write_settings_file,
 };
 pub use media_dirs::MediaPathError;
 pub use overrides::{apply_env_overrides, coerce_env_value};

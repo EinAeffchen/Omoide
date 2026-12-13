@@ -59,12 +59,21 @@ pub fn use_search_store() -> SearchStore {
 }
 #[component]
 pub fn SearchProvider(children: Element) -> Element {
-    use_context_provider(|| SearchStore {
+    let mut store = use_context_provider(|| SearchStore {
         cache: Rc::new(RefCell::new(HashMap::new())),
         images: Signal::new(HashMap::new()),
         image_sequence: Signal::new(0),
         fresh: Signal::new((SearchCategory::Media, String::new(), 0)),
         person_favorites: Signal::new(HashMap::new()),
     });
+    let tasks = crate::tasks::use_task_events(false);
+    let revision = tasks.snapshot.read().version(&["rebuild_clip_index"]);
+    let mut seen = use_signal(|| revision);
+    use_effect(use_reactive((&revision,), move |(revision,)| {
+        if *seen.peek() != revision {
+            seen.set(revision);
+            store.invalidate_media();
+        }
+    }));
     rsx! {{children}}
 }

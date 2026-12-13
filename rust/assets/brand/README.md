@@ -3,6 +3,7 @@
 The web wordmarks in `crates/omoide-web/assets/brand` are unchanged copies of
 the owner's PNGs supplied in `frontend/public/brand`: ivory for dark mode,
 ink for light mode. The UI uses warm charcoal, ivory and terracotta to match.
+The repository README uses the same wordmarks with a theme-aware picture element.
 
 `app-icon-source.png` was created with the built-in imagegen tool on 2026-12-12,
 using both supplied logos as references. Prompt:

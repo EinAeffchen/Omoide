@@ -56,13 +56,19 @@ type Row = (i64, Option<String>, String);
 pub fn compute_blur_scores(s: &mut Session, ctx: &Context, task_id: &str) -> Result<(), TaskError> {
     let count = "SELECT COUNT(id) FROM media WHERE laplacian_score IS NULL";
     let id = task_id.to_string();
-    s.run(move |c| {
+    let started = s.run(move |c| {
         Box::pin(async move {
             let total: i64 = sqlx::query_scalar(count).fetch_one(&mut *c).await?;
-            tasks::start(&mut *c, &id, true).await?;
-            tasks::set_counts(c, &id, total, 0).await
+            if !tasks::start(&mut *c, &id, true).await? {
+                return Ok(false);
+            }
+            tasks::set_counts(c, &id, total, 0).await?;
+            Ok(true)
         })
     })?;
+    if !started {
+        return Ok(());
+    }
     let Some(_lock) = heavy_writer("compute_blur_scores", || is_task_cancelled(s, task_id)) else {
         let id = task_id.to_string();
         s.run(move |c| Box::pin(async move { tasks::finish(c, &id, status::CANCELLED).await }))?;

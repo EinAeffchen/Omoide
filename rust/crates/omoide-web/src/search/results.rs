@@ -68,6 +68,7 @@ fn SearchListing(spec: SearchSpec) -> Element {
             "scan",
             "process_media",
             "auto_tag_custom",
+            "rebuild_clip_index",
             "run_processor",
             "run_processor_for_media",
         ]);
@@ -75,7 +76,10 @@ fn SearchListing(spec: SearchSpec) -> Element {
     let mut initial = store.cache.borrow().get(&key).cloned().unwrap_or_default();
     if spec.image.is_none()
         && initial.revision != version
-        && matches!(spec.category, SearchCategory::Media | SearchCategory::Tag)
+        && matches!(
+            spec.category,
+            SearchCategory::Media | SearchCategory::Tag | SearchCategory::Scene
+        )
     {
         initial.reset();
     }
@@ -90,7 +94,7 @@ fn SearchListing(spec: SearchSpec) -> Element {
     let image_items = spec
         .image
         .as_ref()
-        .and_then(|token| store.images.peek().get(token).cloned());
+        .and_then(|token| store.images.read().get(token).cloned());
     let missing_image = is_image && image_items.is_none();
     let request_spec = spec.clone();
     let fetch = use_callback(move |reset: bool| {
@@ -171,7 +175,12 @@ fn SearchListing(spec: SearchSpec) -> Element {
     use_effect(use_reactive((&version,), move |(version,)| {
         if *last_version.peek() != version {
             last_version.set(version);
-            if !is_image && matches!(category, SearchCategory::Media | SearchCategory::Tag) {
+            if !is_image
+                && matches!(
+                    category,
+                    SearchCategory::Media | SearchCategory::Tag | SearchCategory::Scene
+                )
+            {
                 fetch.call(true);
             }
         }

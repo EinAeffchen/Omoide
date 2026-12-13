@@ -88,15 +88,18 @@ pub fn convert_media(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     s.borrow_mut()
-        .run(move |c| {
+        .tx(move |c| {
             Box::pin(async move {
-                sqlx::query("UPDATE media SET path = ?, filename = ?, size = ? WHERE id = ?")
-                    .bind(path)
-                    .bind(filename)
-                    .bind(size)
-                    .bind(id)
-                    .execute(c)
-                    .await
+                omoide_db::clip_index::invalidate(c, id, None).await?;
+                sqlx::query(
+                    "UPDATE media SET path=?, filename=?, size=?, embeddings_created=0 WHERE id=?",
+                )
+                .bind(path)
+                .bind(filename)
+                .bind(size)
+                .bind(id)
+                .execute(c)
+                .await
             })
         })
         .map_err(|e| ConversionError::Failed(format!("database: {e}")))?;
@@ -106,15 +109,17 @@ pub fn convert_media(
 }
 
 /// `_start`: running, start time, `total`, `processed = 0`.
-fn start(s: &mut Session, task_id: &str, total: i64) -> Result<(), TaskError> {
+fn start(s: &mut Session, task_id: &str, total: i64) -> Result<bool, TaskError> {
     let id = task_id.to_string();
-    s.run(move |c| {
+    Ok(s.run(move |c| {
         Box::pin(async move {
-            tasks::start(&mut *c, &id, true).await?;
-            tasks::set_total(c, &id, total).await
+            if !tasks::start(&mut *c, &id, true).await? {
+                return Ok(false);
+            }
+            tasks::set_total(c, &id, total).await?;
+            Ok(true)
         })
-    })?;
-    Ok(())
+    })?)
 }
 
 /// `_finish`: the status unless cancelled, the finish time either way.
@@ -178,7 +183,9 @@ pub fn run_convert_media(
         tracing::error!("Conversion task {task_id}: task or media missing");
         return Ok(());
     };
-    start(s, task_id, 100)?;
+    if !start(s, task_id, 100)? {
+        return Ok(());
+    }
     let shared = RefCell::new(&mut *s);
     let mut processed = 0i64;
     let mut db_error = None;
@@ -245,7 +252,9 @@ pub fn run_convert_unplayable_videos(
             .await
         })
     })?;
-    start(s, task_id, videos.len() as i64)?;
+    if !start(s, task_id, videos.len() as i64)? {
+        return Ok(());
+    }
     let omoide_dir = ctx.settings.general.omoide_dir();
     let (mut converted, mut processed) = (0usize, 0i64);
     for media in &videos {

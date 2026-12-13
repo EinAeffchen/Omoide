@@ -17,6 +17,9 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Fixed
 
+- Saving configuration applies it immediately. Profile changes wait for queued and active work, while paused runs stay with the profile that created them.
+- Repeated task requests reuse an equivalent queued or running job. Cancelling returns the saved task status and progress, and keeps results already written to the library.
+- Database upgrades preserve existing tag feedback and can resume after a partial upgrade. Startup and profile switching now report incompatible databases before using them.
 - An unavailable profile no longer resets the saved selection. Reconnect the drive and retry, or open an empty temporary profile with scanning and changes disabled.
 - Windows executables now embed the application icon for Explorer and shortcuts.
 - Person timelines no longer skip photos or events when a day spans multiple pages. Yearly events paginate once per occurrence, including dates between photos.

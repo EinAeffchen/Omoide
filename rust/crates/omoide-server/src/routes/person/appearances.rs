@@ -8,7 +8,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, RawQuery, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use omoide_config::pypath::{expand_user, resolve_path_safe};
 use omoide_db::repo::persons::{
     get_person_embedding, rebuild_person_embedding, recalculate_appearance_counts,
@@ -22,7 +22,7 @@ use sqlx::{QueryBuilder, Sqlite};
 use super::{person_exists, person_not_found};
 use crate::body::Body;
 use crate::error::{ApiError, ApiResult};
-use crate::launch::create_and_run_task;
+use crate::launch::{TaskLaunch, create_and_run_task};
 use crate::models::{
     CursorPage, FACE_COLUMNS, FaceRead, FaceRow, MEDIA_COLUMNS, MediaRow, PersonMedia,
     ProcessingTask, rows_by_ids,
@@ -340,25 +340,15 @@ pub async fn export_person_media(
     if !destination.is_dir() {
         return Err(ApiError::bad_request("Selected path is not a folder"));
     }
-    let running: Option<String> = sqlx::query_scalar(
-        "SELECT processingtask.id FROM processingtask \
-         WHERE processingtask.task_type = ? AND processingtask.status = ?",
-    )
-    .bind("export_person_media")
-    .bind("running")
-    .fetch_optional(&mut *c)
-    .await?;
     drop(c);
-    if running.is_some() {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "Another media export is still running.",
-        ));
-    }
     let task = create_and_run_task(
         &state,
         &headers,
-        "export_person_media",
+        TaskLaunch::new("export_person_media").with_arguments(json!([
+            person_id,
+            destination.as_os_str().as_encoded_bytes(),
+            mode.as_str()
+        ])),
         Box::new(move |s, ctx, task_id| {
             run_person_media_export(s, ctx, task_id, person_id, &destination, mode)
         }),

@@ -11,6 +11,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
 pub mod albums;
+pub mod clip;
 pub mod config;
 pub mod events;
 pub mod faces;
@@ -34,8 +35,8 @@ pub async fn with_session<T: Send + 'static>(
 ) -> ApiResult<T> {
     let state = state.clone();
     tokio::task::spawn_blocking(move || {
-        let mut s = state.session()?;
-        let ctx = state.context();
+        let (pool, ctx) = state.profile_snapshot();
+        let mut s = Session::open(state.rt.clone(), pool)?;
         f(&mut s, &ctx)
     })
     .await

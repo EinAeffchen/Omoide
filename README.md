@@ -1,54 +1,146 @@
-# Omoide — install and start here
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="rust/crates/omoide-web/assets/brand/logo-dark.png" />
+    <img src="rust/crates/omoide-web/assets/brand/logo-light.png" alt="Omoide" width="280" />
+  </picture>
+</div>
 
-**Download:** [Latest desktop release](https://github.com/EinAeffchen/Omoide/releases/latest) · **Server/NAS:** [Docker setup](#docker-windows-macos-linux-and-nas) · **First import:** [Add your library](#first-use-add-your-photos-and-videos)
+[![Buy Me a Coffee](https://img.shields.io/badge/buy%20me%20a%20coffee-donate-yellow?logo=buymeacoffee&style=flat-square)](https://buymeacoffee.com/einaeffchen)
 
-Choose a desktop package for a window on your computer, or Docker for a library you open in a browser. Packaged desktop apps do not require Rust, Python, Node.js or Docker. Keep verified backups of your originals and profile data.
+# Omoide
 
-## Windows binary (x64)
+**Offline-first Memory Organization & Intelligent Discovery Engine.** A self-hosted photo and video library that makes your folders searchable by meaning, people, places and dates. AI processing runs on your own computer or server.
+
+## Quick start
+
+| Where | Install and open |
+| --- | --- |
+| Windows x64 | Run the `.exe` installer, or extract the full ZIP and launch `omoide-desktop.exe`. [Windows details](#windows-binary-x64) |
+| macOS 14+ on Apple Silicon | Open the DMG and drag Omoide into Applications, or unzip the `.app.zip`. [macOS details](#macos-binary-apple-silicon-macos-14) |
+| Linux x64 | Install the `.deb` with `sudo apt install ./your-package.deb`, or make the AppImage executable and launch it. [Linux details](#linux-binary-x64) |
+| Docker on Windows, macOS, Linux or NAS | Clone this repo, copy `.env.template` to `.env` and `omoide.env.example` to `omoide.env`, then set your media and data paths in `.env`. Run `docker compose up --build -d` and open [localhost:8123](http://localhost:8123). [Docker steps and commands](#docker-windows-macos-linux-and-nas) |
+
+Get desktop packages from [GitHub Releases](https://github.com/EinAeffchen/Omoide/releases/latest).
+
+1. On desktop, add a photo or video folder under **Configuration → General → Media Directories** and save. Docker uses the media folder mounted at `/app/media`.
+2. Open **Activity → Scan for New Files**, then browse **Images** and **Videos**.
+3. For semantic search and other AI features, run **Activity → Process Unindexed Media**. The first run may download models. Run **Cluster Persons** afterward if you want to group detected faces.
+
+[Detailed installation and first-use guide](#detailed-installation-and-first-use)
+
+## What makes Omoide different
+
+Omoide brings several workflows together around a library you control:
+
+- **Keep a folder-based archive.** Point it at existing photo and video directories, including read-only mounts. Profiles hold the index and generated assets separately, so separate family archives or test libraries can have their own settings and database.
+- **Search the content of photos and videos.** Local embeddings support natural-language and image-based similarity search. Video scenes are searchable moments, rather than only a filename in a list. Named people can be combined with a description, such as “Sam playing baseball”.
+- **Explore people beyond a face label.** Face assignment, similar-person comparisons, timelines and co-appearance graphs help you work through who appears where and with whom. The relationship graph follows shared media; it does not infer a real-world family relationship.
+- **Use one library on a desktop or server.** The native shell and Docker deployment share the Rust backend and Dioxus interface. Desktop adds local folder picking and file-opening actions; a server gives other devices browser access.
+- **Review and repair the archive.** Duplicate review, missing-file review, blur scores, preview retries and visible background jobs sit alongside everyday browsing. These tools make processing state and cleanup decisions accessible within the library.
+
+The emphasis is a private, searchable personal archive with hands-on organization. Omoide does not provide a cloud storage service, built-in phone synchronization, or multi-user public sharing. Its code uses the **PolyForm Noncommercial** license; free personal use does not mean unrestricted commercial use.
+
+## Browse and rediscover
+
+Home combines configurable widgets for recent media, favorites, highlights, albums and “On this day”. Dedicated image and video grids offer filtering, sorting, favorites, ratings and bulk selection. **Comfortable** and **Compact** density settings adapt the layout to your screen. A grouped, collapsible sidebar keeps Library, Explore, Review and System within reach; narrower screens use a drawer. Light and dark themes and English, German, Japanese and Spanish interfaces are available.
+
+![Current library grid in dark mode, showing the CC0 landscape demo collection](docs/screenshots/library-grid.png)
+
+*The Images view shows the responsive grid, shared toolbar and grouped sidebar.*
+
+![Configurable home dashboard with recent media and favorites](docs/screenshots/home.png)
+
+## View photos and video scenes
+
+The viewer uses the full window, with previous/next navigation, favorites and a collapsible details panel. Inspect metadata, tags and people without leaving your results. Its **More** menu contains export, local file actions, conversion and removal controls; available actions depend on the deployment and folder permissions. If an original or preview is unavailable, the interface explains the problem and offers a retry where recovery is possible.
+
+Videos support playback, extracted scene previews and scene search. FFmpeg supplies decoding and conversion; optional playable copies let you retain an original in its existing format. Codec support depends on the playback environment and media format.
+
+![Full-window photo viewer with the details panel open](docs/screenshots/media-detail.png)
+
+![Video library containing real downloaded CC0 clips](docs/screenshots/videos.png)
+
+## Search by meaning, image, person or tag
+
+Describe a scene in natural language, search for named people or tags, or submit an image to find visually related media. Local OpenCLIP embeddings power semantic retrieval and similar-content suggestions. Scene results can take you to a moment inside a video. Optional automatic tagging provides a vocabulary you can extend with custom tags; manual tags let you organize media deliberately. AI results are suggestions you can review, and depend on the chosen model and completed processing.
+
+![Semantic search results for snowy mountains above a flower meadow](docs/screenshots/search-semantic.png)
+
+*The demo library returns a photo that matches the description.*
+
+## Organize albums, tags, events and places
+
+Build albums from selected media and choose covers. Browse and curate the photo collages on the Tags page. Event clustering groups dated media into occasions, and events can be converted into albums. Places group geotagged media, while the map lets you explore their locations. The location editor supports selecting multiple photos, placing a pin and reviewing the coordinates before saving; writable originals or XMP sidecars can receive the location when configured.
+
+![Albums created from the public-domain demo media](docs/screenshots/albums.png)
+
+![Tags page showing curated tag collages from the demo library](docs/screenshots/tags.png)
+
+## Find people and follow their stories
+
+Face detection and clustering create people you can name and refine. A full-width face grid and an assignment panel with recent people, portraits and search help with manual review. Assigning or detaching faces supports Undo; merging people remains a separate confirmed operation. Similar-person cards support comparison before merging.
+
+A person's page brings together their media, faces and timeline, including manually recorded events and yearly dates. The relationship graph starts with direct co-appearances, can expand up to five steps, and filters by minimum shared photos. Highlight a person to trace their neighbors, zoom or fit the graph, and choose whether edge counts are visible. Display-only changes preserve your graph positions and viewport.
+
+## Review quality and manage processing
+
+Review duplicate groups, blurry images, short videos, low-resolution media, missing dates, missing files and broken media. Distinguish removing a database record from deleting an original file. Read-only folders and presentation mode provide different controls: folder read-only protects those originals; Docker presentation mode hides write operations in the interface and guards interactive write routes. It is not a replacement for filesystem permissions or a backup.
+
+**Activity** shows background jobs, progress, failures and cancellation. Individual saved processor runs can be paused and resumed, letting you reprocess an archive in stages. Configuration controls processors, models, tagging, scanning, video behavior and home widgets. Desktop profiles let you switch between independent libraries; Docker uses the profile in its `/app/data` mount.
+
+![Profile configuration showing the isolated README Demo library](docs/screenshots/settings-profiles.png)
+
+All screenshots above were captured from the running app using a **new README Demo profile** with downloaded CC0 photos and videos. Albums, favorites and tags were curated for this demonstration. They contain no personal library media. See [media credits, provenance and reproduction instructions](docs/screenshots/README.md).
+
+## Detailed installation and first use
+
+Keep verified backups of your originals and profile data. Desktop packages contain the native app and web interface.
+
+### Windows binary (x64)
 
 1. Open the [release downloads](https://github.com/EinAeffchen/Omoide/releases/latest) and download the **Windows x64 installer (`.exe`)** or **complete Windows ZIP**.
 2. Run the installer and launch **Omoide** from the Start menu. For the ZIP, extract **all** files to a permanent folder and run `omoide-desktop.exe` inside it. Keep `dist/` and the bundled DLLs beside the executable.
 3. The app uses **Microsoft Edge WebView2**. If it is missing, install Microsoft's [Evergreen WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) and launch again.
 4. Follow [First use](#first-use-add-your-photos-and-videos) below. The desktop app starts its own local server; you do not need to enter a port.
 
-## macOS binary (Apple Silicon, macOS 14+)
+### macOS binary (Apple Silicon, macOS 14+)
 
 1. Download the **Apple Silicon DMG** or **`.app.zip`** from the [release downloads](https://github.com/EinAeffchen/Omoide/releases/latest).
 2. Open the DMG and drag the app to **Applications**, or unzip the app ZIP and move the `.app` there. Launch Omoide from Applications.
 3. Releases are ad-hoc signed, rather than notarized. If macOS blocks the first launch, attempt to open the app once, then go to **System Settings → Privacy & Security → Open Anyway** and confirm. See Apple's [instructions for opening a blocked app](https://support.apple.com/en-us/102445).
 4. Follow [First use](#first-use-add-your-photos-and-videos). Intel Mac desktop distribution is not currently part of the hosted release targets; use Docker on an Intel Mac.
 
-## Linux binary (x64)
+### Linux binary (x64)
 
 Download a **`.deb`**, **AppImage**, or **complete `.tar.gz` archive** from the [release downloads](https://github.com/EinAeffchen/Omoide/releases/latest). Linux desktop builds use GTK 3 and WebKitGTK 4.1. Ubuntu 24.04 is the hosted build/test baseline; other distributions need compatible runtime libraries.
 
-**Debian/Ubuntu package:** open a terminal in the download folder, replace the placeholder with the downloaded filename, then launch Omoide from your application menu:
+**Debian/Ubuntu package:** open a terminal in the download folder, replace the example filename with the downloaded filename, then launch Omoide from your application menu:
 
 ```sh
-sudo apt install ./<downloaded-package>.deb
+sudo apt install ./your-package.deb
 ```
 
-**AppImage:** replace the placeholder with the downloaded filename:
+**AppImage:** replace the example filename with the downloaded filename:
 
 ```sh
-chmod +x ./<downloaded-package>.AppImage
-./<downloaded-package>.AppImage
+chmod +x ./your-package.AppImage
+./your-package.AppImage
 ```
 
 On Ubuntu 24.04, an AppImage may also need `sudo apt install libfuse2t64`. If FUSE is unavailable, extract and run it:
 
 ```sh
-./<downloaded-package>.AppImage --appimage-extract
+./your-package.AppImage --appimage-extract
 ./squashfs-root/AppRun
 ```
 
 **Portable archive:** extract the complete `.tar.gz`, open a terminal in the extracted app folder, and run `./omoide-desktop`. Keep the bundled libraries and `dist/` together. Follow [First use](#first-use-add-your-photos-and-videos).
 
-## Docker (Windows, macOS, Linux and NAS)
+### Docker (Windows, macOS, Linux and NAS)
 
 Use Docker Desktop with **Linux containers** on Windows/macOS, or Docker Engine with the **Compose v2 plugin** on Linux/NAS. The image supports **amd64 and arm64**. Docker Desktop needs permission to share your media and data folders. On a NAS, use the equivalent bind mounts and port mapping in its container manager.
 
-### 1. Get the project and create the configuration
+#### 1. Get the project and create the configuration
 
 Install Git, then run these commands in PowerShell or a Linux/macOS terminal:
 
@@ -73,7 +165,7 @@ cp omoide.env.example omoide.env
 mkdir -p "$HOME/Omoide/data"
 ```
 
-### 2. Edit `.env`
+#### 2. Edit `.env`
 
 Replace both paths with **existing absolute folders** on your computer. Use forward slashes for Windows paths. The data folder stores the database, thumbnails, models and other generated files; an SSD is recommended. On Linux/NAS, make it writable by the container user (UID/GID 1000 by default).
 
@@ -94,13 +186,13 @@ volumes:
   - ${HOST_DATA_DIR}:/app/data
 ```
 
-### 3. Start Omoide and open it
+#### 3. Start Omoide and open it
 
 ```sh
 docker compose up --build -d
 ```
 
-The first start builds the current Rust server and web interface and needs internet access. Open **[http://localhost:8123](http://localhost:8123)** on this computer, or `http://<server-LAN-IP>:8123` from another device on the same network. In the app, use **`/app/media`** as the media folder, because paths inside Docker differ from host paths. Continue with [First use](#first-use-add-your-photos-and-videos).
+The first start builds the current Rust server and web interface and needs internet access. Open **[http://localhost:8123](http://localhost:8123)** on this computer, or `http://<server-LAN-IP>:8123` from another device on the same network. The container automatically scans its mounted **`/app/media`** folder when you run the scan. Continue with [First use](#first-use-add-your-photos-and-videos).
 
 Useful commands, run from the same project folder:
 
@@ -122,7 +214,7 @@ docker compose -f docker-compose.yml -f rust/compose.yaml -f rust/compose.gpu.ya
 
 The CPU image works without a GPU. Desktop inference can use DirectML on Windows and CoreML on macOS; Docker Desktop does not expose those desktop acceleration paths. Keep a server on a trusted network or behind a VPN; Omoide is not an internet-facing account/sharing service.
 
-## First use: add your photos and videos
+### First use: add your photos and videos
 
 These steps apply to every installation method above.
 
@@ -135,78 +227,6 @@ These steps apply to every installation method above.
 
 To pick up later additions automatically, enable **Auto Scan** in Configuration's **Scan** tab and choose an interval. To import phone photos, use a phone sync tool to copy them into a configured folder, then let Omoide scan it. Omoide does not supply a phone backup app; the folder sync tool controls transfers and deletion behavior.
 
----
-
-<div align="center">
-  <img src="rust/assets/brand/omoide_header_dark.png" alt="Omoide" width="240" />
-</div>
-
-## Your memories, searchable on your own hardware
-
-**Omoide** stands for **Offline-first Memory Organization & Intelligent Discovery Engine**. It is a self-hosted photo and video library for personal, non-commercial use. Browse an existing folder archive, find a moment by what it depicts, follow the people in it, or rediscover a trip through dates, places and albums. Local AI runs on your computer or server, with no cloud AI account or subscription.
-
-This README shows the current Rust/Dioxus interface described in the [product and design plan](docs/rust-port/PLAN.md). A downloaded release contains the features available at its tag; unreleased changes shown here become available in a later release or a build from this checkout.
-
-## What makes Omoide different
-
-Omoide brings several workflows together around a library you control:
-
-- **Keep a folder-based archive.** Point it at existing photo and video directories, including read-only mounts. Profiles hold the index and generated assets separately, so separate family archives or test libraries can have their own settings and database.
-- **Search the content of photos and videos.** Local embeddings support natural-language and image-based similarity search. Video scenes are searchable moments, rather than only a filename in a list. Named people can be combined with a description, such as “Sam playing baseball”.
-- **Explore people beyond a face label.** Face assignment, similar-person comparisons, timelines and co-appearance graphs help you work through who appears where and with whom. The relationship graph follows shared media; it does not infer a real-world family relationship.
-- **Use one library on a desktop or server.** The native shell and Docker deployment share the Rust backend and Dioxus interface. Desktop adds local folder picking and file-opening actions; a server gives other devices browser access.
-- **Review and repair the archive.** Duplicate review, missing-file review, blur scores, preview retries and visible background jobs sit alongside everyday browsing. These tools make processing state and cleanup decisions accessible within the library.
-
-The emphasis is a private, searchable personal archive with hands-on organization. Omoide does not provide a cloud storage service, built-in phone synchronization, or multi-user public sharing. Its code uses the **PolyForm Noncommercial** license; free personal use does not mean unrestricted commercial use.
-
-## Browse and rediscover
-
-Home combines configurable widgets for recent media, favorites, highlights, albums and “On this day”. Dedicated image and video grids offer filtering, sorting, favorites, ratings and bulk selection. **Comfortable** and **Compact** density settings adapt the layout to your screen. A grouped, collapsible sidebar keeps Library, Explore, Review and System within reach; narrower screens use a drawer. Light and dark themes and English, German, Japanese and Spanish interfaces are available.
-
-![Current library grid in dark mode, showing the CC0 landscape demo collection](docs/screenshots/library-grid.png)
-
-*Images view: responsive cards, a shared grid toolbar and the new grouped navigation.*
-
-![Configurable home dashboard with recent media and favorites](docs/screenshots/home.png)
-
-## View photos and video scenes
-
-The viewer uses the full window, with previous/next navigation, favorites and a collapsible details panel. Inspect metadata, tags and people without leaving your results. Its **More** menu contains export, local file actions, conversion and removal controls; available actions depend on the deployment and folder permissions. If an original or preview is unavailable, the interface explains the problem and offers a retry where recovery is possible.
-
-Videos support playback, extracted scene previews and scene search. FFmpeg supplies decoding and conversion; optional playable copies let you retain an original in its existing format. Codec support depends on the playback environment and media format.
-
-![Full-window photo viewer with the details panel open](docs/screenshots/media-detail.png)
-
-![Video library containing real downloaded CC0 clips](docs/screenshots/videos.png)
-
-## Search by meaning, image, person or tag
-
-Describe a scene in natural language, search for named people or tags, or submit an image to find visually related media. Local OpenCLIP embeddings power semantic retrieval and similar-content suggestions. Scene results can take you to a moment inside a video. Optional automatic tagging provides a vocabulary you can extend with custom tags; manual tags let you organize media deliberately. AI results are suggestions you can review, and depend on the chosen model and completed processing.
-
-![Tags with photo collages from the demo collection](docs/screenshots/tags.png)
-
-## Organize albums, events and places
-
-Build albums from selected media and choose covers. Event clustering groups dated media into occasions, and events can be converted into albums. Places group geotagged media, while the map lets you explore their locations. The location editor supports selecting multiple photos, placing a pin and reviewing the coordinates before saving; writable originals or XMP sidecars can receive the location when configured.
-
-![Albums created from the public-domain demo media](docs/screenshots/albums.png)
-
-## Find people and follow their stories
-
-Face detection and clustering create people you can name and refine. A full-width face grid and an assignment panel with recent people, portraits and search help with manual review. Assigning or detaching faces supports Undo; merging people remains a separate confirmed operation. Similar-person cards support comparison before merging.
-
-A person's page brings together their media, faces and timeline, including manually recorded events and yearly dates. The relationship graph starts with direct co-appearances, can expand up to five steps, and filters by minimum shared photos. Highlight a person to trace their neighbors, zoom or fit the graph, and choose whether edge counts are visible. Display-only changes preserve your graph positions and viewport.
-
-## Review quality and manage processing
-
-Review duplicate groups, blurry images, short videos, low-resolution media, missing dates, missing files and broken media. Distinguish removing a database record from deleting an original file. Read-only folders and presentation mode provide different controls: folder read-only protects those originals; Docker presentation mode hides write operations in the interface and guards interactive write routes. It is not a replacement for filesystem permissions or a backup.
-
-**Activity** shows background jobs, progress, failures and cancellation. Individual saved processor runs can be paused and resumed, letting you reprocess an archive in stages. Configuration controls processors, models, tagging, scanning, video behavior and home widgets. Desktop profiles let you switch between independent libraries; Docker uses the profile in its `/app/data` mount.
-
-![Profile configuration showing the isolated README Demo library](docs/screenshots/settings-profiles.png)
-
-All screenshots above were captured from the running app using a **new README Demo profile** with downloaded CC0 photos and videos. Albums, favorites and tags were curated for this demonstration. They contain no personal library media. See [media credits, provenance and reproduction instructions](docs/screenshots/README.md).
-
 ## Data, upgrades and technical details
 
 The application is written in Rust: **axum** serves the API, **SQLx/SQLite** stores the index, **sqlite-vec** provides vector search, and **Dioxus/WebAssembly** renders the interface. **ONNX Runtime** runs local image/text and face models; **FFmpeg** handles video. Models and bundled native components have their own terms; see [third-party notices](THIRD_PARTY_NOTICES.md).
@@ -217,8 +237,6 @@ Existing profiles can reuse databases, thumbnails, models and configuration with
 
 For building from source and platform prerequisites, see the [native build guide](rust/desktop/README.md), [web build guide](rust/crates/omoide-web/README.md) and [implementation plan](docs/rust-port/PLAN.md). Native validation across macOS, Linux X11/Wayland and inference hardware remains tracked in the plan; local Windows checks do not establish support on every machine.
 
-## License and support
+## License
 
 [PolyForm Noncommercial License 1.0.0](LICENSE.md): free for personal, non-commercial use.
-
-Omoide is maintained in spare time. If it helps you rediscover your memories, you can [support development on Buy Me a Coffee](https://buymeacoffee.com/einaeffchen).

@@ -33,8 +33,7 @@ pub fn Profiles(mut selected: Signal<Option<String>>, mut active: Signal<String>
     let mut error = use_signal(|| None::<String>);
     let mut message = use_signal(|| None::<String>);
     let snapshot = events.snapshot.read();
-    let blocked =
-        !snapshot.initialized() || snapshot.error.is_some() || !snapshot.active.is_empty();
+    let blocked = snapshot.blocks_profile_changes();
     drop(snapshot);
     let action = use_callback(move |(kind, path): (String, String)| {
         if blocked || *busy.peek() || path.trim().is_empty() {
@@ -61,9 +60,7 @@ pub fn Profiles(mut selected: Signal<Option<String>>, mut active: Signal<String>
                     if kind == "create" {
                         super::reload_interface(crate::i18n::text("Profile created."));
                     } else {
-                        if kind == "add" {
-                            selected.set(Some(path));
-                        } else {
+                        if kind == "remove" {
                             selected.set(Some(active()));
                         }
                         revision += 1;
@@ -71,7 +68,9 @@ pub fn Profiles(mut selected: Signal<Option<String>>, mut active: Signal<String>
                             if kind == "add" {
                                 crate::i18n::text("Profile added. Select it and Save to switch.")
                             } else {
-                                crate::i18n::text("Profile removed from the list. Its files are kept.")
+                                crate::i18n::text(
+                                    "Profile removed from the list. Its files are kept.",
+                                )
                             }
                             .into(),
                         ));
@@ -88,6 +87,6 @@ pub fn Profiles(mut selected: Signal<Option<String>>, mut active: Signal<String>
         if let Some(Err(e))=profiles(){p{role:"alert","{e}"}Button{variant:ButtonVariant::Secondary,onclick:move |_|profiles.restart(),{crate::i18n::t("Retry profiles")}}}
         if let Some(Ok(profiles))=profiles(){h2{{crate::i18n::t("All Profiles")}}for profile in profiles.profiles{div{class:"profile-entry",key:"{profile.path}",label{input{r#type:"radio",name:"settings-profile",aria_label:crate::i18n::tr("Select profile {0}", &[("0", profile.name.to_string())]),checked:selected.read().as_deref()==Some(profile.path.as_str()),disabled:blocked || busy(),onchange:{let path=profile.path.clone();move |_|selected.set(Some(path.clone()))}}strong{"{profile.name}"}span{class:"setting-path","{profile.path}"}}Button{variant:ButtonVariant::Quiet,disabled:blocked || busy() || profile.path==profiles.active_path,onclick:{let path=profile.path.clone();move |_|action.call(("remove".into(),path.clone()))},{crate::i18n::tr("Remove profile {0}", &[("0", profile.name.to_string())])}}}}}
         if selected.read().as_ref().is_some_and(|path|path!=&active()){p{role:"status",{crate::i18n::t("The selected profile becomes active when you Save.")}}}
-        fieldset{disabled:blocked || busy(),class:"action-fields",h2{{crate::i18n::t("Add or create a profile")}}TextField{id:"new-profile-name",label:crate::i18n::t("Profile name"),value:name(),oninput:move |v|name.set(v)}TextField{id:"new-profile-path",label:crate::i18n::t("Profile directory"),value:path(),oninput:move |v|path.set(v),hint:crate::i18n::t("Enter an absolute path, or browse in the desktop app.")}DirectoryPickerButton{disabled:blocked || busy(),onselect:move |v|path.set(v)}div{class:"library-toolbar",Button{disabled:path.read().trim().is_empty(),onclick:move |_|action.call(("add".into(),path())),{crate::i18n::t("Add Existing")}}Button{disabled:path.read().trim().is_empty() || name.read().trim().is_empty(),onclick:move |_|action.call(("create".into(),path())),{crate::i18n::t("Create profile")}}Button{variant:ButtonVariant::Secondary,disabled:path.read().trim().is_empty(),onclick:move |_|selected.set(Some(path().trim().to_owned())),{crate::i18n::t("Select relocated profile")}}}}
+        fieldset{disabled:blocked || busy(),class:"action-fields",h2{{crate::i18n::t("Add or create a profile")}}TextField{id:"new-profile-name",label:crate::i18n::t("Profile name"),value:name(),oninput:move |v|name.set(v)}TextField{id:"new-profile-path",label:crate::i18n::t("Profile directory"),value:path(),oninput:move |v|path.set(v),hint:crate::i18n::t("Enter an absolute path, or browse in the desktop app.")}DirectoryPickerButton{disabled:blocked || busy(),onselect:move |v|path.set(v)}div{class:"library-toolbar",Button{disabled:path.read().trim().is_empty(),onclick:move |_|action.call(("add".into(),path())),{crate::i18n::t("Add Existing")}}Button{disabled:path.read().trim().is_empty(),onclick:move |_|action.call(("create".into(),path())),{crate::i18n::t("Create profile")}}Button{variant:ButtonVariant::Secondary,disabled:path.read().trim().is_empty(),onclick:move |_|selected.set(Some(path().trim().to_owned())),{crate::i18n::t("Select relocated profile")}}}}
     }}
 }

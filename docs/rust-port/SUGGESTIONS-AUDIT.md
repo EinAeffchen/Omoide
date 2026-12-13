@@ -8,10 +8,10 @@ The master plan's main task board is complete except P6-3, but its findings' **L
 
 | Work package | Findings | Current evidence and scope |
 | --- | --- | --- |
-| Fail safely on profile/schema/index problems | F5, F18, F24, F25, F167 | SAFE-1 fixed the startup fallback and added profile recovery. `omoide-db/src/migrations.rs::prepare_database` still warns; `startup.rs` continues; `vec_tables.rs` leaves dimensions unchanged; config reload has no model/index identity guard. Preserve databases, selected profiles and existing embeddings; no automatic re-embedding. Backend profile changes must also account for pending/pausing work. |
+| Fail safely on profile/schema/index problems | F5, F18, F24, F25, F167 | SAFE-1 added profile recovery. SAFE-2 made upgrades resumable and requires a supported database before startup or switching. SAFE-4 coordinates profile changes with tasks and retains paused queues in their original database. F18 adds a per-profile model registry and switches the active index only after a compatible build covers eligible media. |
 | Repair downloads and caches | F51, F52, F59 | `omoide-ml/src/download.rs` has no shared read timeout/retries; CLIP trusts `.complete`; faces trust the pack directory. Atomic extraction is already fixed. Verify required files, fail clearly and repair incomplete downloads. |
-| Finish task/API correctness | F39/F162, F40/F145, F140, F150, F152, F154, F161 | Saved processor runs are safe, ordinary task launches are not fully serialized. Correct the embedding processor response, duplicate person-tag links, unknown API response, upload bounds and search pagination. Keep successful current UI flows working. F154 also retains a null name in create-person replies, missing parent validation on some mutations, and cleanup errors after committed face deletion; those are adjacent API-hardening items even though their Later cell is blank. |
-| Make configuration consistent | F4, F7, F9, F10, F12, F167 | Case-insensitive suffix overrides, explicit boolean/path parsing, intentional new-profile preset defaults, env/file separation and consistent profile naming. UI grouping and Save/reload already work; do not implement them twice. |
+| Finish task/API correctness | F39/F162, F40/F145, F140, F150, F152, F154, F161 | SAFE-3 serializes ordinary launch admission and returns the persisted cancelled task. Correct the embedding processor response, duplicate person-tag links, unknown API response, upload bounds and search pagination. Keep successful current UI flows working. F154 also retains a null name in create-person replies, missing parent validation on some mutations, and cleanup errors after committed face deletion; those are adjacent API-hardening items even though their Later cell is blank. |
+| Make configuration consistent | F4, F7, F9, F10, F12, F167 | SAFE-4 made Save apply settings immediately and aligned profile naming. CONFIG-1 through CONFIG-4 fixed suffix overrides, media directory validation, deployment override persistence and fresh profile defaults. |
 | Make cleanup/reporting precise | F163, F165, F169 | Fix folder boundaries before bulk cleanup; report files actually kept/deleted; preserve unresolved duplicate members; allow explicit description clearing and consistent usable covers. Show total and browsable stats separately if changed. |
 | Finish media/XMP correctness | F92, F100, F119 | Preserve an old thumbnail until replacement succeeds; avoid pointless unchanged XMP writes. Rating round trips are fixed; XMP wrapper/comments and location ownership semantics are distinct remaining interoperability work. |
 | Finish clustering bookkeeping | F120, F124 | Invalid vectors must not stop later seed batches; rebuild centroids for people changed during leftover matching and retain accurate progress. These are separate from changing clustering algorithms. |
@@ -45,7 +45,7 @@ Suggested order: schema/profile/index protection and deterministic regression ha
 - F100: favorite/star-rating XMP loss is fixed, but its other XMP questions are not.
 - F156/F344: timeline same-day and recurring-event pagination is fixed.
 - F298/F318/F319: preview diagnosis/retry and preservation of unrelated processor errors are fixed.
-- F336-F338: saved single-processor continuation and launch/resume concurrency are fixed. This does not fix the generic launcher in F162.
+- F336-F338: saved single-processor continuation and launch/resume concurrency are fixed. SAFE-3 addresses the generic launcher in F162.
 - F27/F55/F79/F120's dead Python branch: do not maintain removed Python runtime code. The frozen reference remains historical.
 - F321/F324/F326: the old failed throughput rounds are superseded by accepted F328/F329 results, not additional blockers.
 
@@ -78,19 +78,19 @@ Statuses are dispositions of findings, not a count of independent tasks: several
 | Finding | Disposition | Current interpretation |
 | --- | --- | --- |
 | F2 | Deferred | Schema normalization remains optional; explicit writes/deletes already handle legacy drift. Avoid an unnecessary 1.0 database rebuild. |
-| F4 | Partial | Runtime flag is still omitted, but the face workspace now has a Group by video control. Remaining work is configuration/default-flag cleanup, not missing grouping. |
+| F4 | Fixed | Removed the unused runtime flag. The face workspace starts grouped and lets users change grouping with the **Group video faces** control. |
 | F5 | Fixed | SAFE-1 keeps the selected profile in the bootstrap. Startup reports the unavailable path and offers recovery. The explicit temporary profile uses a separate database and disables scans. |
 | F6 | Deferred | HDBSCAN still scores attempts with the fallback, not DBCV. Keep current clustering selection for 1.0 unless separately evaluated. |
-| F7 | Open | Environment paths are lowercased while suffix fields serialize as VIDEO_SUFFIXES/IMAGE_SUFFIXES. Documented overrides remain ineffective. |
-| F9 | Open | Unset presets are inferred from legacy field defaults; fresh defaults can resolve to Custom. Make fresh-profile labeling/defaults intentional without rewriting existing thresholds. |
-| F10 | Open | de_media_dirs still uses truthy() for read_only and normalizes empty strings. Parse booleans and reject empty folder paths explicitly. |
-| F12 | Open | load_settings seeds from overridden settings; save persists the effective configuration. Keep env overrides separate from stored file settings. |
-| F18 | Open | ensure_vec_tables uses CREATE IF NOT EXISTS and leaves existing dimensions untouched. Config reload resets the encoder without a model/index compatibility guard. Same-dimension model changes also need protection. |
-| F24 | Open | prepare_database and startup still warn and continue after migration errors. Stop before normal processing on an unknown/failed schema. |
-| F25 | Open | add_tagging_feedback still unconditionally adds auto_source and creates its objects. Make the revision safe for partially upgraded/drifted databases. |
+| F7 | Fixed | Both documented environment overrides target the serialized suffix keys and accept a single suffix, a comma-separated list or an empty value. |
+| F9 | Fixed | New profiles use Normal. Existing profile loads and unrelated saves preserve stored thresholds. |
+| F10 | Fixed | Directory paths accept the legacy string and object forms and reject blank values. The boolean parser accepts `read_only: 'false'` as false. |
+| F12 | Fixed | Startup seeds file defaults and applies deployment overrides at runtime. Save preserves the original file values and omissions for managed settings. |
+| F18 | Closed | Each canonical CLIP identity has its own index. Configuration → AI queues a resumable replacement build and activates it after coverage checks. Real search passed across both equal- and different-dimension switches. See [CLIP switching](OPEN-WORK.md#clip-switching-and-model-specific-embeddings-f18). |
+| F24 | Fixed | SAFE-2 propagates migration failures and unknown revisions before vector setup, startup or profile activation. |
+| F25 | Fixed | SAFE-2 checks the tagging objects, resumes compatible partial upgrades and preserves existing feedback and features. |
 | F27 | Obsolete | Old Alembic filename cleanup belongs to the removed Python application; Rust dispatches by revision ID. |
 | F28 | Closed | P5-13 provides actual scene-vector/search coverage; the README demo also scans real videos. No personal dev-profile import is required. |
-| F39 | Open | cancel_task still returns {}. Cancellation itself works; return the updated task as an API cleanup (same issue as F162). |
+| F39 | Fixed | SAFE-3 returns the persisted cancelled task, including counts and the finish time. |
 | F40 | Open | get_processor(embedding_extractor) still queries the first tag. Correct that response without removing processor endpoints used elsewhere. |
 | F41 | Closed | Superseded by F136 and Q6: new writes and cleanup use utc_now; legacy values deliberately remain unchanged. |
 | F42 | Closed | Live routes use Body/Checks with Python-style coercion. The early strict generated-request DTO difference no longer describes the server request path. |
@@ -129,10 +129,10 @@ Statuses are dispositions of findings, not a count of independent tasks: several
 | F152 | Open | Tag and exact-filename search still have unbounded paths and unchecked limits. Add bounded, stable pagination and consistent validation. |
 | F156 | Closed | Q7/F344 fixes same-day and recurring-event paging; exact API and browser regressions are present. |
 | F161 | Open | add_tag_to_person still issues a bare INSERT. A repeated person-tag association can still return a database 500; make it idempotent. |
-| F162 | Partial | U12 serializes saved single-processor create/resume, but generic create_and_run_task still checks only running tasks. Cancel still returns {}. Do not mark all task races fixed. |
+| F162 | Fixed for launch and cancel | SAFE-3 serializes ordinary launch admission, matches effective arguments, guards the worker claim and returns the persisted cancelled row. The `/active` database retry and progress response behavior are separate. |
 | F163 | Open | Album PATCH still flattens optional description, preventing explicit null clearing. Album/event/place cover rules still differ. |
 | F165 | Open | Missing-file path_prefix still uses prefix%, so folder a can match ab. Read-only skips need accurate action summaries and duplicate-group retention; never count kept files as deleted. |
-| F167 | Partial | UI Save already calls reload and profile aliases are fixed (F313). API save/reload separation and naming inconsistencies remain; backend profile mutation guard still checks running only, unlike the stronger UI gating. |
+| F167 | Fixed | SAFE-4 guards profile changes against task admission and workers, applies settings on Save, and preserves paused queues in their original profile. Blank names now use the profile directory name. |
 | F169 | Deferred | Stats still count all records, including missing/broken. Prefer explicit total vs browsable counts rather than silently redefining the existing total. |
 | F171 | Deferred | Keep the verified query parser adapter until an upstream fix is actually checked; no Dioxus upgrade is required for optimization work. |
 | F173 | Deferred | Pinned Dioxus versions and explicit --package remain intentional. Dependency upgrades require their own validation, not automatic cleanup. |

@@ -4,6 +4,7 @@
 //! sqlite-vec is compiled into the binary and registered as an auto extension,
 //! so every connection has `vec0` without loading a `.dll/.so/.dylib`.
 
+pub mod clip_index;
 mod migrations;
 mod pool;
 pub mod repo;

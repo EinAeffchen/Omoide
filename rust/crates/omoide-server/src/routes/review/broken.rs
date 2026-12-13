@@ -171,10 +171,7 @@ pub async fn retry_broken(
                             .bind(id)
                             .execute(&mut *c)
                             .await?;
-                            sqlx::query("DELETE FROM scene_embeddings WHERE media_id = ?")
-                                .bind(id)
-                                .execute(&mut *c)
-                                .await?;
+                            omoide_db::clip_index::invalidate(&mut *c, id, None).await?;
                             sqlx::query("DELETE FROM scene WHERE scene.media_id = ?")
                                 .bind(id)
                                 .execute(&mut *c)

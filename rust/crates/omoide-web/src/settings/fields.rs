@@ -43,7 +43,6 @@ pub fn SettingField(
     rsx! {div{class:"setting-field",
         if field.kind=="bool"{Switch{label:crate::i18n::t(&field.label),checked:current.as_bool().unwrap_or_default(),disabled,onchange:move |value|set_value(&mut draft.write(),&section,&name,Value::Bool(value))}}
         else if field.kind=="select"{Select{id:id.clone(),label:crate::i18n::t(&field.label),value:current.as_str().unwrap_or_default(),options:field.options.iter().map(|v|Choice::new(&v.value,crate::i18n::t(&v.label))).collect(),onchange:move |value:String|set_value(&mut draft.write(),&section,&name,Value::String(value))}}
-        else if field.kind=="readonly"{TextField{id:id.clone(),label:crate::i18n::t(&field.label),value:format!("{} ({}-d)",current.as_str().unwrap_or_default(),draft.read()["ai"]["clip_model_embedding_size"]),readonly:true,oninput:move |_|{}}}
         else{TextField{id:id.clone(),label:crate::i18n::t(&field.label),value:raw(),error:error.as_deref().map(crate::i18n::t),oninput:move |text:String|{raw.set(text.clone());match parse_input(&input_field,&text){Ok(value)=>{errors.write().remove(&text_id);set_value(&mut draft.write(),&section,&name,value);},Err(e)=>{errors.write().insert(text_id.clone(),e);}}}}}
         if !field.help.is_empty(){p{class:"setting-help",{crate::i18n::t(&field.help)}}}
         if disabled{p{class:"setting-help",{crate::i18n::t("Enable the required feature or processor first.")}}}

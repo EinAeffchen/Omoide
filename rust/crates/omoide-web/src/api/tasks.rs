@@ -86,6 +86,7 @@ impl Processor {
 
 pub fn task_label(key: &str) -> &str {
     match key {
+        "rebuild_clip_index" => crate::i18n::text("Build CLIP index"),
         "scan" => crate::i18n::text("Scan for New Files"),
         "process_media" => crate::i18n::text("Process Unindexed Media"),
         "clean_missing_files" => crate::i18n::text("Remove Missing Records"),
@@ -107,6 +108,7 @@ pub fn task_label(key: &str) -> &str {
 }
 pub fn step_label(key: &str) -> &str {
     match key {
+        "rebuild_clip_index" => crate::i18n::text("Embedding media and scenes"),
         "clustering_batches" => crate::i18n::text("Preparing clustering batches"),
         "clustering_batch" | "clustering_unassigned" => crate::i18n::text("Clustering faces"),
         "merging_similar_persons" => crate::i18n::text("Merging similar people"),

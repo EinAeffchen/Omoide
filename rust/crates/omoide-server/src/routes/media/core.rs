@@ -216,20 +216,25 @@ pub async fn get_similar_media(
     let k = checks.query_int(&q, "k");
     checks.finish()?;
     let (media_id, k) = (media_id.unwrap_or_default(), k.unwrap_or(8));
-    let mut c = state.pool().acquire().await?;
-    let has: Option<i64> = sqlx::query_scalar("SELECT 1 FROM media_embeddings WHERE media_id = ?")
-        .bind(media_id)
-        .fetch_optional(&mut *c)
-        .await?;
+    let _profile = state.profile_gate.read().await;
+    let mut c = state.pool().begin().await?;
+    let (index, _) = crate::routes::search::active_index(&state, &mut c).await?;
+    let media_table = index.media();
+    let has: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT 1 FROM {media_table} WHERE media_id = ?"
+    )))
+    .bind(media_id)
+    .fetch_optional(&mut *c)
+    .await?;
     if has.is_none() {
         return Err(ApiError::not_found("No embedding found for this media"));
     }
     let max_dist = 2.0 - state.settings().ai.min_similarity_dist;
-    let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT media_id FROM media_embeddings WHERE embedding MATCH \
-         (SELECT embedding FROM media_embeddings WHERE media_id = ?) \
-         AND media_id != ? AND k = ? AND distance < ? ORDER BY distance",
-    )
+    let ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT media_id FROM {media_table} WHERE embedding MATCH \
+         (SELECT embedding FROM {media_table} WHERE media_id = ?) \
+         AND media_id != ? AND k = ? AND distance < ? ORDER BY distance"
+    )))
     .bind(media_id)
     .bind(media_id)
     .bind(k + 1)

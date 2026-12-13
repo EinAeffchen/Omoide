@@ -170,18 +170,20 @@ fn keys(v: &Value) -> Vec<&str> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn launches_reuse_a_running_task_of_the_type() {
+async fn launches_reuse_equivalent_pending_and_running_tasks() {
     let f = fixture().await;
-    let (status, a) = launch(&f, "/api/tasks/compute_blur_scores").await;
+    let ((status, a), (other_status, b)) = tokio::join!(
+        launch(&f, "/api/tasks/compute_blur_scores"),
+        launch(&f, "/api/tasks/compute_blur_scores")
+    );
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(other_status, StatusCode::OK);
     assert_eq!(
         (a["status"].as_str(), a["total"].as_i64()),
         (Some("pending"), Some(0))
     );
     assert!(a["created_at"].as_str().unwrap().ends_with('Z'));
-    // only a running task is reused (a pending one gets a sibling)
-    let (_, b) = launch(&f, "/api/tasks/compute_blur_scores").await;
-    assert_ne!(a["id"], b["id"]);
+    assert_eq!(a["id"], b["id"]);
     f.exec(&format!(
         "UPDATE processingtask SET status = 'running' WHERE id = '{}'",
         a["id"].as_str().unwrap()
@@ -223,8 +225,91 @@ async fn launches_reuse_a_running_task_of_the_type() {
 
     // active: every pending task, with the transient fields
     let (_, _, active) = f.get("/api/tasks/active").await;
-    assert_eq!(active.as_array().unwrap().len(), 13);
+    assert_eq!(active.as_array().unwrap().len(), 12);
     assert_eq!(active[0]["failure_count"], 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_targets_conflict_and_equivalent_requests_reuse() {
+    let f = fixture().await;
+    let (first, second) = tokio::join!(
+        f.json(
+            "POST",
+            "/api/tasks/run_processors_for_media",
+            json!({"media_ids": [1], "processor_names": ["blur"]})
+        ),
+        f.json(
+            "POST",
+            "/api/tasks/run_processors_for_media",
+            json!({"media_ids": [2], "processor_names": ["blur"]})
+        ),
+    );
+    let (target, task, conflict) = if first.0 == StatusCode::OK {
+        (1, first.2, second)
+    } else {
+        assert_eq!(second.0, StatusCode::OK);
+        (2, second.2, first)
+    };
+    assert_eq!(conflict.0, StatusCode::CONFLICT);
+    let (status, _, same) = f
+        .json(
+            "POST",
+            "/api/tasks/run_processors_for_media",
+            json!({"media_ids": [target], "processor_names": ["blur", "blur"]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(same["id"], task["id"]);
+
+    let (_, first) = launch(&f, "/api/tasks/find_duplicates").await;
+    let (status, same) = launch(&f, "/api/tasks/find_duplicates?threshold=2").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(same["id"], first["id"]);
+    assert_eq!(
+        launch(&f, "/api/tasks/find_duplicates?threshold=4").await.0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conversion_matches_the_video_and_scene_conflicts_leave_no_partial_scene() {
+    let f = fixture().await;
+    let mode = json!({"mode": "keep_original"});
+    let (status, _, conversion) = f.json("POST", "/api/media/4/converter", mode.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, repeated) = f.json("POST", "/api/media/4/converter", mode.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(conversion["id"], repeated["id"]);
+    assert_eq!(
+        f.json("POST", "/api/media/3/converter", mode).await.0,
+        StatusCode::CONFLICT
+    );
+
+    assert_eq!(
+        launch(&f, "/api/tasks/process_media").await.0,
+        StatusCode::OK
+    );
+    let pool = f.state.pool();
+    let scene_count = || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM scene WHERE media_id = 4")
+            .fetch_one(&pool)
+    };
+    let before = scene_count().await.unwrap();
+    let (status, _, _) = f
+        .json(
+            "POST",
+            "/api/media/4/scenes",
+            json!({"start_time": 0.5, "end_time": 1.5}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(scene_count().await.unwrap(), before);
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT embeddings_created FROM media WHERE id = 4")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -335,14 +420,24 @@ async fn cancel_progress_and_failures() {
     let (_, _, r) = f.get(&format!("/api/tasks/{id}/failures")).await;
     assert_eq!(r, json!([{"path": "b.jpg", "reason": "broken"}]));
 
-    // cancelling answers {} like Python's expired row
+    f.exec(&format!(
+        "UPDATE processingtask SET total = 2000, processed = 1000 WHERE id = '{id}'"
+    ))
+    .await;
     let (status, _, r) = f
         .json("POST", &format!("/api/tasks/{id}/cancel"), Value::Null)
         .await;
-    assert_eq!((status, r), (StatusCode::OK, json!({})));
-    let (_, _, r) = f.get(&format!("/api/tasks/{id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(r["id"], id);
     assert_eq!(r["status"], "cancelled");
+    assert_eq!(
+        (r["processed"].as_i64(), r["total"].as_i64()),
+        (Some(1000), Some(2000))
+    );
     assert!(r["finished_at"].as_str().unwrap().ends_with('Z'));
+    let (_, _, persisted) = f.get(&format!("/api/tasks/{id}")).await;
+    assert_eq!(persisted["finished_at"], r["finished_at"]);
+    assert_eq!(persisted["processed"], r["processed"]);
     let (status, _, r) = f
         .json("POST", &format!("/api/tasks/{id}/cancel"), Value::Null)
         .await;

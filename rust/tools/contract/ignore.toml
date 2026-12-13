@@ -27,6 +27,13 @@ capture = ["/id"]
 ignore = ["/id", "/created_at", "/started_at", "/finished_at"]
 
 [[rule]]
+reason = "F39: the frozen Python recording returns an expired row as an empty object. Rust returns the persisted task; the cancel response is asserted in the task API regression tests."
+routes = ["POST /api/tasks/{task_id}/cancel"]
+ids = [160]
+targets = ["rust"]
+ignore = ["/task_type", "/status", "/total", "/processed"]
+
+[[rule]]
 reason = "Task rows carry the times of this run (Python: created_at local, started/finished UTC, F136; Rust: all UTC)"
 routes = ["GET /api/tasks/*"]
 ignore = ["/**/created_at", "/**/started_at", "/**/finished_at"]

@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use image::RgbImage;
 use ndarray::{Array2, Array3, Array4, ArrayView2, Axis, s};
+use omoide_config::ClipModel;
 use ort::value::{TensorElementType, TensorRef};
 use tokenizers::{
     PaddingDirection, PaddingParams, PaddingStrategy, Tokenizer, TruncationDirection,
@@ -50,7 +51,14 @@ pub fn model_dir(hf_repo: &str, models_dir: &Path) -> PathBuf {
 /// `_list_model_files(hf_repo)`: every file of the ONNX export, including
 /// external weight files (ViT-H-14 keeps hundreds next to `model.onnx`).
 pub fn list_model_files(hf_repo: &str) -> Result<Vec<String>, MlError> {
-    let listing = get_json(&format!("{HF_BASE_URL}/api/models/{hf_repo}"))?;
+    list_files(hf_repo, None)
+}
+
+fn list_files(hf_repo: &str, revision: Option<&str>) -> Result<Vec<String>, MlError> {
+    let revision_url = revision
+        .map(|rev| format!("/revision/{rev}"))
+        .unwrap_or_default();
+    let listing = get_json(&format!("{HF_BASE_URL}/api/models/{hf_repo}{revision_url}"))?;
     let mut files: Vec<String> = listing
         .get("siblings")
         .and_then(serde_json::Value::as_array)
@@ -61,6 +69,7 @@ pub fn list_model_files(hf_repo: &str) -> Result<Vec<String>, MlError> {
             let parts: Vec<&str> = name.split('/').collect();
             matches!(parts[0], "visual" | "textual")
                 && !parts.iter().any(|p| SKIPPED_PATH_PARTS.contains(p))
+                && (revision.is_none() || !name.ends_with(".armnn"))
         })
         .map(str::to_owned)
         .chain(REQUIRED_FILES.iter().map(|s| (*s).to_owned()))
@@ -73,22 +82,39 @@ pub fn list_model_files(hf_repo: &str) -> Result<Vec<String>, MlError> {
 /// `ensure_model_files(hf_repo, models_dir)`: downloads the export unless it
 /// is cached (8 files in parallel), then writes the `.complete` marker.
 pub fn ensure_model_files(hf_repo: &str, models_dir: &Path) -> Result<PathBuf, MlError> {
-    let dir = model_dir(hf_repo, models_dir);
-    if dir.join(COMPLETE_MARKER).exists() {
+    ensure_export(hf_repo, None, model_dir(hf_repo, models_dir))
+}
+
+pub fn index_model_dir(model: ClipModel, models_dir: &Path) -> PathBuf {
+    model_dir(model.hf_repo(), models_dir).join(model.hf_revision())
+}
+
+pub fn index_model_cached(model: ClipModel, models_dir: &Path) -> bool {
+    export_cached(&index_model_dir(model, models_dir))
+}
+
+fn export_cached(dir: &Path) -> bool {
+    dir.join(COMPLETE_MARKER).is_file()
+        && REQUIRED_FILES.iter().all(|file| dir.join(file).is_file())
+}
+
+fn ensure_export(hf_repo: &str, revision: Option<&str>, dir: PathBuf) -> Result<PathBuf, MlError> {
+    if export_cached(&dir) {
         return Ok(dir);
     }
-    let missing: Vec<String> = list_model_files(hf_repo)?
+    let missing: Vec<String> = list_files(hf_repo, revision)?
         .into_iter()
         .filter(|rel| !dir.join(rel).exists())
         .collect();
     if !missing.is_empty() {
+        let revision = revision.unwrap_or("main");
         tracing::info!(
             "Downloading {} CLIP model files for {hf_repo}",
             missing.len()
         );
         run_parallel(&missing, 8, |rel| {
             download_file(
-                &format!("{HF_BASE_URL}/{hf_repo}/resolve/main/{rel}"),
+                &format!("{HF_BASE_URL}/{hf_repo}/resolve/{revision}/{rel}"),
                 &dir.join(rel),
             )
         })?;
@@ -427,7 +453,8 @@ fn concat(rows: Vec<Array2<f32>>) -> Result<Array2<f32>, MlError> {
     ndarray::concatenate(Axis(0), &views).map_err(|e| MlError::Model(e.to_string()))
 }
 
-static SHARED: Mutex<Option<Arc<ClipEncoder>>> = Mutex::new(None);
+type EncoderKey = (String, Option<&'static str>, PathBuf, bool);
+static SHARED: Mutex<Option<(EncoderKey, Arc<ClipEncoder>)>> = Mutex::new(None);
 
 /// `get_clip_encoder()`: the shared encoder for the configured model, loaded
 /// (and downloaded) on first use. The caller passes the settings
@@ -437,14 +464,82 @@ pub fn get_clip_encoder(
     models_dir: &Path,
     prefer_gpu: bool,
 ) -> Result<Arc<ClipEncoder>, MlError> {
-    let mut slot = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(encoder) = slot.as_ref() {
+    get_encoder(hf_repo, None, model_dir(hf_repo, models_dir), prefer_gpu)
+}
+
+/// Gets the pinned encoder used by a registered index or the legacy harness.
+pub fn get_index_encoder(
+    model: ClipModel,
+    models_dir: &Path,
+    prefer_gpu: bool,
+    registered: bool,
+) -> Result<Arc<ClipEncoder>, MlError> {
+    if !registered {
+        return get_clip_encoder(model.hf_repo(), models_dir, prefer_gpu);
+    }
+    let encoder = get_encoder(
+        model.hf_repo(),
+        Some(model.hf_revision()),
+        index_model_dir(model, models_dir),
+        prefer_gpu,
+    )?;
+    if encoder.embedding_size != model.embedding_size() {
+        return Err(MlError::Model(
+            "CLIP export dimension does not match the index".into(),
+        ));
+    }
+    Ok(encoder)
+}
+
+fn get_encoder(
+    hf_repo: &str,
+    revision: Option<&'static str>,
+    dir: PathBuf,
+    prefer_gpu: bool,
+) -> Result<Arc<ClipEncoder>, MlError> {
+    use std::collections::HashMap;
+    type LoadState = Mutex<Option<Arc<ClipEncoder>>>;
+    type Slot = Arc<LoadState>;
+    static LOADERS: std::sync::LazyLock<Mutex<HashMap<EncoderKey, std::sync::Weak<LoadState>>>> =
+        std::sync::LazyLock::new(Default::default);
+    let key = (hf_repo.to_owned(), revision, dir.clone(), prefer_gpu);
+    if let Some((loaded, encoder)) = SHARED.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        && *loaded == key
+    {
         return Ok(Arc::clone(encoder));
     }
-    tracing::info!("Loading CLIP encoder (lazy)...");
-    let dir = ensure_model_files(hf_repo, models_dir)?;
-    let encoder = Arc::new(ClipEncoder::new(&dir, prefer_gpu)?);
-    *slot = Some(Arc::clone(&encoder));
+    let loader: Slot = {
+        let mut loaders = LOADERS.lock().unwrap_or_else(|e| e.into_inner());
+        loaders.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(existing) = loaders.get(&key).and_then(std::sync::Weak::upgrade) {
+            existing
+        } else {
+            let slot = Arc::new(Mutex::new(None));
+            loaders.insert(key.clone(), Arc::downgrade(&slot));
+            slot
+        }
+    };
+    let mut loading = loader.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(encoder) = loading.as_ref() {
+        return Ok(Arc::clone(encoder));
+    }
+    // Recheck after joining the key-specific loader. Other models can load independently.
+    let cached = SHARED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|(loaded, _)| *loaded == key)
+        .map(|(_, encoder)| Arc::clone(encoder));
+    let encoder = match cached {
+        Some(encoder) => encoder,
+        None => {
+            tracing::info!("Loading CLIP encoder for {hf_repo}");
+            let dir = ensure_export(hf_repo, revision, dir)?;
+            Arc::new(ClipEncoder::new(&dir, prefer_gpu)?)
+        }
+    };
+    *loading = Some(Arc::clone(&encoder));
+    *SHARED.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, Arc::clone(&encoder)));
     Ok(encoder)
 }
 

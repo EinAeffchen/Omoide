@@ -165,6 +165,16 @@ impl ClipModel {
         }
     }
 
+    /// Immutable revision of the FP32 export used by model-specific indexes.
+    pub fn hf_revision(self) -> &'static str {
+        match self {
+            Self::RobertaLargeVitH14 => "2e0aad11b2cb3ebe2a4475a393d57793cd7e85ac",
+            Self::RobertaBaseVitB32 => "111f6ddca817bb6cd8343c3e3dc5ce39d9ba54b0",
+            Self::VitL14 => "e5110eda8c77f29d31f35237287eb7fe0b4508a0",
+            Self::VitB32 => "19a057a0fb927cf239541300e74237cd56c7ffe2",
+        }
+    }
+
     /// `ClipModel._missing_`: case-insensitive name; the retired `convnext_base_w`
     /// maps to `xlm-roberta-base-ViT-B-32`. Anything else is an error.
     pub fn parse(value: &str) -> Option<ClipModel> {
@@ -231,16 +241,15 @@ fn ser_opt_path<S: Serializer>(p: &Option<PathBuf>, s: S) -> Result<S::Ok, S::Er
     }
 }
 
-/// Python truthiness of a JSON-ish value (`bool(x)`).
-fn truthy(v: &serde_json::Value) -> bool {
-    match v {
-        serde_json::Value::Null => false,
-        serde_json::Value::Bool(b) => *b,
-        serde_json::Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
-        serde_json::Value::String(s) => !s.is_empty(),
-        serde_json::Value::Array(a) => !a.is_empty(),
-        serde_json::Value::Object(o) => !o.is_empty(),
+fn media_directory_path<E: serde::de::Error>(path: &str) -> Result<PathBuf, E> {
+    if path.trim().is_empty() {
+        return Err(E::custom("media directory path must not be blank"));
     }
+    Ok(pypath::normalize(path))
+}
+
+fn de_media_path<'de, D: Deserializer<'de>>(d: D) -> Result<PathBuf, D::Error> {
+    media_directory_path(&String::deserialize(d)?)
 }
 
 /// `GeneralSettings._coerce_media_dirs` followed by `list[MediaDirectory]` validation.
@@ -259,33 +268,24 @@ fn de_media_dirs<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<MediaDirectory>,
     let mut out = Vec::new();
     for item in items {
         match item {
-            Value::Object(map) => {
-                // `item.get("path") or item.get("dir") or item.get("value")`
-                let get = |k: &str| map.get(k).cloned().unwrap_or(Value::Null);
-                let (path, dir, value) = (get("path"), get("dir"), get("value"));
-                let path_value = if truthy(&path) {
-                    path
-                } else if truthy(&dir) {
-                    dir
-                } else {
-                    value
-                };
-                let path_value = match path_value {
-                    Value::Null => continue,
-                    Value::String(s) => s,
-                    other => {
-                        return Err(D::Error::custom(format!(
-                            "media_dirs path must be a string, got {other}"
-                        )));
-                    }
-                };
-                out.push(MediaDirectory {
-                    path: pypath::normalize(&path_value),
-                    read_only: map.get("read_only").is_some_and(truthy),
-                });
+            Value::Object(mut map) => {
+                let mut paths = ["path", "dir", "value"]
+                    .into_iter()
+                    .filter_map(|key| map.remove(key))
+                    .filter(|value| !value.is_null())
+                    .peekable();
+                let first = paths.peek().cloned();
+                let path = paths.find(|v| !v.as_str().is_some_and(|s| s.trim().is_empty()));
+                if let Some(path) = path.or(first) {
+                    map.insert("path".to_owned(), path);
+                    out.push(
+                        MediaDirectory::deserialize(Value::Object(map))
+                            .map_err(D::Error::custom)?,
+                    );
+                }
             }
             Value::String(s) => out.push(MediaDirectory {
-                path: pypath::normalize(&s),
+                path: media_directory_path(&s)?,
                 read_only: false,
             }),
             _ => {}
@@ -319,7 +319,7 @@ fn de_cutoffs<'de, D: Deserializer<'de>>(d: D) -> Result<Cutoffs, D::Error> {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MediaDirectory {
-    #[serde(serialize_with = "ser_path", deserialize_with = "de_path")]
+    #[serde(serialize_with = "ser_path", deserialize_with = "de_media_path")]
     pub path: PathBuf,
     #[serde(default, deserialize_with = "lax::bool")]
     pub read_only: bool,
@@ -639,10 +639,10 @@ pub struct FaceRecognitionSettings {
 }
 
 impl Default for FaceRecognitionSettings {
-    /// Field defaults; their preset is inferred like pydantic's (it is `custom`).
+    /// Legacy defaults used when an existing file omits face settings.
     fn default() -> Self {
-        let mut s = FaceRecognitionSettings {
-            preset: FaceClusteringPreset::Unset,
+        FaceRecognitionSettings {
+            preset: FaceClusteringPreset::Custom,
             face_detection_model: FaceDetectionModel::BuffaloL,
             face_recognition_min_confidence: 0.5,
             existing_person_cosine_threshold: 0.62,
@@ -670,14 +670,12 @@ impl Default for FaceRecognitionSettings {
             hdbscan_cluster_selection_method: "eom".to_owned(),
             hdbscan_cluster_selection_epsilon: 0.10,
             hdbscan_min_membership_probability: 0.20,
-        };
-        s.resolve_preset();
-        s
+        }
     }
 }
 
 /// One entry of `FACE_RECOGNITION_PRESETS`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize)]
 pub struct PresetValues {
     pub face_recognition_min_confidence: f64,
     pub existing_person_cosine_threshold: f64,
@@ -689,6 +687,7 @@ pub struct PresetValues {
     pub person_merge_search_k: i64,
     pub person_cluster_max_l2_radius: f64,
     /// Python stores NORMAL's radius as the int `1`, so it is compared exactly.
+    #[serde(skip)]
     radius_is_int: bool,
     pub person_merge_percent_similarity: i64,
     pub cluster_batch_size: i64,
@@ -1024,6 +1023,17 @@ pub struct AppSettings {
     pub processors: ContentProcessorSettings,
 }
 
+impl AppSettings {
+    /// New profiles start with the named, balanced preset. Existing profiles
+    /// still use the legacy field defaults when deserializing missing settings.
+    pub fn new_profile_defaults() -> Self {
+        let mut settings = Self::default();
+        settings.face_recognition.preset = FaceClusteringPreset::Normal;
+        settings.face_recognition.resolve_preset();
+        settings
+    }
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct RawAppSettings {
@@ -1177,7 +1187,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_infer_custom_preset() {
+    fn legacy_defaults_keep_custom_preset() {
         assert_eq!(
             FaceRecognitionSettings::default().preset,
             FaceClusteringPreset::Custom

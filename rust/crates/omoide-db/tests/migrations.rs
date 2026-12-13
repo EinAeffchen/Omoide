@@ -8,7 +8,8 @@
 //!    the copy upgraded by Python; Rust reads Python's DB with identical KNN results.
 
 use omoide_db::{
-    ALEMBIC_HEAD, REVISIONS, connect, prepare_database, run_migrations, run_migrations_to,
+    ALEMBIC_HEAD, MigrationError, REVISIONS, connect, prepare_database, run_migrations,
+    run_migrations_to,
 };
 use sqlx::{Row, SqlitePool};
 use std::path::{Path, PathBuf};
@@ -176,10 +177,119 @@ async fn unknown_revision_is_reported_and_left_alone() {
         .execute(&pool)
         .await
         .unwrap();
-    let err = run_migrations(&pool, 512).await.unwrap_err();
-    assert!(err.to_string().contains("ffffffffffff"));
-    // prepare_database logs it and still ensures the vec0 tables.
+    let before = schema_dump(&pool).await;
+    assert!(!before.contains("scene_embeddings"));
+    assert!(
+        matches!(prepare_database(&pool, 512).await, Err(MigrationError::UnknownRevision(revision)) if revision == "ffffffffffff")
+    );
+    assert_eq!(schema_dump(&pool).await, before);
+    let version: String = sqlx::query_scalar("SELECT version_num FROM alembic_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, "ffffffffffff");
+
+    sqlx::query("INSERT INTO alembic_version VALUES (?)")
+        .bind(ALEMBIC_HEAD)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        prepare_database(&pool, 512).await,
+        Err(MigrationError::MultipleRevisions(_))
+    ));
+    assert_eq!(schema_dump(&pool).await, before);
+}
+
+const BEFORE_TAGGING: &str = "e8f9a0b1c2d3";
+const PARTIAL_FEEDBACK: &str = "CREATE TABLE mediatagfeedback (
+    media_id INTEGER NOT NULL, tag_id INTEGER NOT NULL, accepted BOOLEAN NOT NULL,
+    updated_at DATETIME NOT NULL, PRIMARY KEY (media_id, tag_id),
+    FOREIGN KEY(media_id) REFERENCES media (id), FOREIGN KEY(tag_id) REFERENCES tag (id)
+)";
+
+#[tokio::test]
+async fn partial_tagging_upgrade_preserves_feedback_and_backfills_only_missing_manual_tags() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = fresh_pool(dir.path()).await;
+    run_migrations_to(&pool, BEFORE_TAGGING, 512).await.unwrap();
+    seed(&pool).await;
+    for sql in [
+        "ALTER TABLE mediataglink ADD COLUMN auto_source VARCHAR",
+        "UPDATE mediataglink SET auto_source = 'clip' WHERE auto_score IS NOT NULL",
+        PARTIAL_FEEDBACK,
+        "INSERT INTO mediatagfeedback VALUES (1, 1, 0, '2026-01-02 00:00:00')",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+
     prepare_database(&pool, 512).await.unwrap();
+    let feedback = || {
+        sqlx::query_as::<_, (i64, i64, bool, String)>(
+        "SELECT media_id, tag_id, accepted, updated_at FROM mediatagfeedback ORDER BY media_id, tag_id",
+    ).fetch_all(&pool)
+    };
+    let rows = feedback().await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], (1, 1, false, "2026-01-02 00:00:00".to_owned()));
+    assert!(matches!(rows[1], (2, 2, true, _)));
+    let auto_source: String =
+        sqlx::query_scalar("SELECT auto_source FROM mediataglink WHERE auto_score IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(auto_source, "clip");
+
+    sqlx::query("INSERT INTO taggingfeature (media_id, recipe, source_mtime_ns, source_size, dimension, vectors) VALUES (1, 'stored', 100, 10, 1, x'0000803F')")
+        .execute(&pool).await.unwrap();
+    assert!(run_migrations(&pool, 512).await.unwrap().applied.is_empty());
+
+    // Simulate all schema steps and the backfill completing before the stamp did.
+    let schema = schema_dump(&pool).await;
+    sqlx::query("UPDATE alembic_version SET version_num = ?")
+        .bind(BEFORE_TAGGING)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let report = run_migrations(&pool, 512).await.unwrap();
+    assert_eq!(report.applied, [ALEMBIC_HEAD]);
+    assert_eq!(feedback().await.unwrap(), rows);
+    assert_eq!(schema_dump(&pool).await, schema);
+    let feature: (String, Vec<u8>) =
+        sqlx::query_as("SELECT recipe, vectors FROM taggingfeature WHERE media_id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(feature, ("stored".to_owned(), 1_f32.to_le_bytes().to_vec()));
+}
+
+#[tokio::test]
+async fn incompatible_tagging_index_rolls_back_and_skips_vector_setup() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = fresh_pool(dir.path()).await;
+    run_migrations_to(&pool, BEFORE_TAGGING, 512).await.unwrap();
+    for sql in [
+        PARTIAL_FEEDBACK,
+        "CREATE INDEX ix_mediatagfeedback_tag_id ON mediatagfeedback (media_id)",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    let before = schema_dump(&pool).await;
+    let error = prepare_database(&pool, 512).await.unwrap_err();
+    assert!(matches!(
+        error,
+        MigrationError::Failed {
+            revision: ALEMBIC_HEAD,
+            ..
+        }
+    ));
+    assert!(error.to_string().contains("ix_mediatagfeedback_tag_id"));
+    assert_eq!(schema_dump(&pool).await, before);
+    let version: String = sqlx::query_scalar("SELECT version_num FROM alembic_version")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, BEFORE_TAGGING);
 }
 
 // ---------------------------------------------------------------------------

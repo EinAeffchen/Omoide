@@ -13,7 +13,7 @@ use axum::http::HeaderMap;
 use omoide_db::vectors::vector_to_blob;
 use omoide_media::decode::{open_bytes, pillow_convert_rgb};
 use omoide_media::pyfmt::py_repr_f64;
-use omoide_ml::clip::get_clip_encoder;
+use omoide_ml::clip::get_index_encoder;
 use omoide_ml::clip::text::py_is_space;
 use serde::Serialize;
 use sqlx::{AssertSqlSafe, QueryBuilder, Sqlite, SqliteConnection};
@@ -82,14 +82,61 @@ fn parse_distance_cursor(cursor: &str) -> ApiResult<(f64, i64)> {
     ))
 }
 
+pub(super) async fn active_index(
+    state: &AppState,
+    c: &mut SqliteConnection,
+) -> ApiResult<(omoide_db::clip_index::Index, String)> {
+    omoide_db::clip_index::active(c, state.settings().ai.clip_model)
+        .await?
+        .ok_or_else(|| {
+            ApiError::new(
+                axum::http::StatusCode::CONFLICT,
+                "Choose a CLIP recovery option in Configuration ? AI to enable semantic search.",
+            )
+        })
+}
+
+fn index_cursor(cursor: Option<String>, generation: &str) -> ApiResult<Option<String>> {
+    if generation.is_empty() {
+        return Ok(cursor);
+    }
+    let prefix = format!("{generation}:");
+    cursor
+        .filter(|v| !v.is_empty())
+        .map(|value| {
+            value
+                .strip_prefix(&prefix)
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    ApiError::new(
+                        axum::http::StatusCode::CONFLICT,
+                        "The CLIP index changed. Restart this search from the first page.",
+                    )
+                })
+        })
+        .transpose()
+}
+
+fn scope_cursor(cursor: Option<String>, generation: &str) -> Option<String> {
+    if generation.is_empty() {
+        return cursor;
+    }
+    cursor.map(|cursor| format!("{generation}:{cursor}"))
+}
+
 /// `encode_text_query` as the stored vector bytes.
-async fn encode_text(state: &AppState, text: String) -> ApiResult<Vec<u8>> {
+async fn encode_text(
+    state: &AppState,
+    index: omoide_db::clip_index::Index,
+    text: String,
+) -> ApiResult<Vec<u8>> {
     let settings = state.settings();
     tokio::task::spawn_blocking(move || {
-        let clip = get_clip_encoder(
-            settings.ai.clip_model.hf_repo(),
+        let clip = get_index_encoder(
+            index.model,
             &settings.general.models_dir(),
             settings.processors.prefer_gpu,
+            index.id() != 0,
         )
         .map_err(ApiError::internal)?;
         let features = clip
@@ -103,7 +150,11 @@ async fn encode_text(state: &AppState, text: String) -> ApiResult<Vec<u8>> {
 
 /// `encode_uploaded_image`: `Image.open(...).convert("RGB")` (no
 /// orientation, no draft), then the CLIP image encoder.
-async fn encode_image(state: &AppState, data: Vec<u8>) -> ApiResult<Vec<u8>> {
+async fn encode_image(
+    state: &AppState,
+    index: omoide_db::clip_index::Index,
+    data: Vec<u8>,
+) -> ApiResult<Vec<u8>> {
     let settings = state.settings();
     tokio::task::spawn_blocking(move || {
         let image = open_bytes(Path::new("<upload>"), data)
@@ -113,10 +164,11 @@ async fn encode_image(state: &AppState, data: Vec<u8>) -> ApiResult<Vec<u8>> {
                 ApiError::bad_request("Invalid or corrupt image file.")
             })?;
         let rgb = pillow_convert_rgb(&image);
-        let clip = get_clip_encoder(
-            settings.ai.clip_model.hf_repo(),
+        let clip = get_index_encoder(
+            index.model,
             &settings.general.models_dir(),
             settings.processors.prefer_gpu,
+            index.id() != 0,
         )
         .map_err(ApiError::internal)?;
         let features = clip.encode_images(&[rgb]).map_err(ApiError::internal)?;
@@ -237,14 +289,16 @@ pub async fn search_by_image(
     let limit = checks.query_int(&q, "limit").unwrap_or(20);
     let data = form.file("file", &mut checks).map(<[u8]>::to_vec);
     checks.finish()?;
-    let vec_blob = encode_image(&state, data.unwrap_or_default()).await?;
-
+    let _profile = state.profile_gate.read().await;
+    let mut c = state.pool().begin().await?;
+    let (index, _) = active_index(&state, &mut c).await?;
+    let media_table = index.media();
+    let vec_blob = encode_image(&state, index, data.unwrap_or_default()).await?;
     let max_dist = 2.0 - state.settings().ai.min_similarity_dist;
-    let mut c = state.pool().acquire().await?;
-    let rows: Vec<(i64, f64)> = sqlx::query_as(
-        "SELECT media_id, distance FROM media_embeddings \
-         WHERE embedding MATCH ? AND k = ? AND distance < ? ORDER BY distance",
-    )
+    let rows: Vec<(i64, f64)> = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT media_id, distance FROM {media_table} \
+         WHERE embedding MATCH ? AND k = ? AND distance < ? ORDER BY distance"
+    )))
     .bind(&vec_blob)
     .bind(limit)
     .bind(max_dist)
@@ -277,7 +331,8 @@ pub async fn search_combined(
     if query.is_empty() {
         return Ok(Json(CombinedMediaSearchResult::default()));
     }
-    let mut c = state.pool().acquire().await?;
+    let _profile = state.profile_gate.read().await;
+    let mut c = state.pool().begin().await?;
 
     // an exact filename match takes priority over vector search
     let filename_hits = find_by_filename(&mut c, query.trim()).await?;
@@ -329,7 +384,10 @@ pub async fn search_combined(
             ..Default::default()
         }));
     }
-    let vec_blob = encode_text(&state, search_text).await?;
+    let (index, generation) = active_index(&state, &mut c).await?;
+    let media_table = index.media();
+    let cursor = index_cursor(cursor, &generation)?;
+    let vec_blob = encode_text(&state, index, search_text).await?;
 
     if order_by == "relevance" {
         // paginated by the (distance, media_id) composite cursor
@@ -343,7 +401,7 @@ pub async fn search_combined(
             tracing::debug!("{media_filter}");
             sqlx::query_as(AssertSqlSafe(format!(
                 "SELECT media_id, distance FROM ( SELECT me.media_id, \
-                 vec_distance_cosine(me.embedding, ?) AS distance FROM media_embeddings me \
+                 vec_distance_cosine(me.embedding, ?) AS distance FROM {media_table} me \
                  WHERE me.media_id IN ( {media_filter} ) ) ranked \
                  WHERE distance < ? AND (distance > ? OR (distance = ? AND media_id > ?)) \
                  ORDER BY distance, media_id LIMIT ?"
@@ -358,11 +416,11 @@ pub async fn search_combined(
             .await?
         } else {
             // the global KNN index; the media_id tiebreak applied here
-            let rows: Vec<(i64, f64)> = sqlx::query_as(
-                "SELECT media_id, distance FROM media_embeddings \
+            let rows: Vec<(i64, f64)> = sqlx::query_as(AssertSqlSafe(format!(
+                "SELECT media_id, distance FROM {media_table} \
                  WHERE embedding MATCH ? AND k = ? AND distance < ? AND distance > ? \
-                 ORDER BY distance",
-            )
+                 ORDER BY distance"
+            )))
             .bind(&vec_blob)
             .bind(MAX_KNN_RESULTS)
             .bind(max_dist)
@@ -390,7 +448,7 @@ pub async fn search_combined(
         return Ok(Json(CombinedMediaSearchResult {
             persons,
             media,
-            next_cursor,
+            next_cursor: scope_cursor(next_cursor, &generation),
         }));
     }
 
@@ -399,7 +457,7 @@ pub async fn search_combined(
     let candidates: Vec<i64> = if !person_ids.is_empty() {
         let media_filter = person_media_filter_sql(&person_ids);
         sqlx::query_scalar(AssertSqlSafe(format!(
-            "SELECT me.media_id FROM media_embeddings me \
+            "SELECT me.media_id FROM {media_table} me \
              WHERE me.media_id IN ( {media_filter} ) \
              AND vec_distance_cosine(me.embedding, ?) < ?"
         )))
@@ -408,10 +466,10 @@ pub async fn search_combined(
         .fetch_all(&mut *c)
         .await?
     } else {
-        sqlx::query_scalar(
-            "SELECT media_id FROM media_embeddings \
-             WHERE embedding MATCH ? AND k = ? AND distance < ? ORDER BY distance",
-        )
+        sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT media_id FROM {media_table} \
+             WHERE embedding MATCH ? AND k = ? AND distance < ? ORDER BY distance"
+        )))
         .bind(&vec_blob)
         .bind(MAX_KNN_RESULTS)
         .bind(max_dist)
@@ -450,7 +508,7 @@ pub async fn search_combined(
     Ok(Json(CombinedMediaSearchResult {
         persons,
         media: rows.into_iter().map(MediaPreview::from).collect(),
-        next_cursor,
+        next_cursor: scope_cursor(next_cursor, &generation),
     }))
 }
 
@@ -487,25 +545,29 @@ pub async fn search_scenes(
     if query.is_empty() {
         return empty();
     }
-    let mut c = state.pool().acquire().await?;
+    let _profile = state.profile_gate.read().await;
+    let mut c = state.pool().begin().await?;
     let names = state.person_names.get(&mut c).await?;
     let (person_ids, search_text) = names.match_persons(&query);
     if search_text.is_empty() {
         return empty();
     }
     let max_dist = 2.0 - state.settings().ai.min_search_dist;
+    let (index, generation) = active_index(&state, &mut c).await?;
+    let scene_table = index.scenes();
+    let cursor = index_cursor(cursor, &generation)?;
     // "<distance>_<scene_id>"
     let (min_dist, cursor_id) = match cursor.as_deref().filter(|c| !c.is_empty()) {
         Some(cursor) => parse_distance_cursor(cursor)?,
         None => (0.0, 0),
     };
-    let vec_blob = encode_text(&state, search_text).await?;
+    let vec_blob = encode_text(&state, index, search_text).await?;
 
     let rows: Vec<(i64, i64, f64)> = if !person_ids.is_empty() {
         let media_filter = person_media_filter_sql(&person_ids);
         sqlx::query_as(AssertSqlSafe(format!(
             "SELECT scene_id, media_id, distance FROM ( SELECT se.scene_id, se.media_id, \
-             vec_distance_cosine(se.embedding, ?) AS distance FROM scene_embeddings se \
+             vec_distance_cosine(se.embedding, ?) AS distance FROM {scene_table} se \
              WHERE se.media_id IN ( {media_filter} ) ) ranked \
              WHERE distance < ? AND (distance > ? OR (distance = ? AND scene_id > ?)) \
              ORDER BY distance, scene_id LIMIT ?"
@@ -519,11 +581,11 @@ pub async fn search_scenes(
         .fetch_all(&mut *c)
         .await?
     } else {
-        let rows: Vec<(i64, i64, f64)> = sqlx::query_as(
-            "SELECT scene_id, media_id, distance FROM scene_embeddings \
+        let rows: Vec<(i64, i64, f64)> = sqlx::query_as(AssertSqlSafe(format!(
+            "SELECT scene_id, media_id, distance FROM {scene_table} \
              WHERE embedding MATCH ? AND k = ? AND distance < ? AND distance > ? \
-             ORDER BY distance",
-        )
+             ORDER BY distance"
+        )))
         .bind(&vec_blob)
         .bind(MAX_KNN_RESULTS)
         .bind(max_dist)
@@ -582,7 +644,10 @@ pub async fn search_scenes(
         Some(last) if has_more => Some(format!("{}_{}", py_repr_f64(last.distance), last.scene_id)),
         _ => None,
     };
-    Ok(Json(CursorPage { items, next_cursor }))
+    Ok(Json(CursorPage {
+        items,
+        next_cursor: scope_cursor(next_cursor, &generation),
+    }))
 }
 
 /// `name_contains_all_terms`: every whitespace-separated term somewhere in

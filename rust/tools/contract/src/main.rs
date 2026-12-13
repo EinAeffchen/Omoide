@@ -27,7 +27,7 @@
 mod compare;
 mod rules;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -364,6 +364,7 @@ fn replay(
     let root_native = profile.root.to_string_lossy().to_string();
     let root_forward = root_native.replace('\\', "/");
     let mut ids: BTreeMap<String, String> = BTreeMap::new();
+    let mut skipped_launches = BTreeSet::<String>::new();
     let mut outcomes = Vec::new();
     let recordings = index["recordings"]
         .as_array()
@@ -380,6 +381,21 @@ fn replay(
         let template = req["template"].as_str().unwrap_or_default().to_string();
         let route = format!("{method} {template}");
         let call_rules = rules.for_call(&o.target, id, &method, &template);
+        if o.target == "rust" && id == 164 && route == "POST /api/config/reload" {
+            // The frozen recording leaves simulated pending jobs open after
+            // /active. End only the jobs this replay deliberately suppressed.
+            for task_id in &skipped_launches {
+                if task_status(&rt, &profile.database, task_id).as_deref() == Some("pending") {
+                    client
+                        .post(format!("{base}/api/tasks/{task_id}/cancel"))
+                        .send()
+                        .and_then(reqwest::blocking::Response::error_for_status)
+                        .map_err(|error| {
+                            format!("Could not cancel recorded fixture task {task_id}: {error}")
+                        })?;
+                }
+            }
+        }
 
         let path = substitute_str(
             &req["path"]
@@ -463,6 +479,14 @@ fn replay(
         let mut comparison = compare(&expected, &actual, &call_rules);
         ids.extend(captures(&rec["response"], &actual, &call_rules));
 
+        if method == "POST"
+            && template.starts_with("/api/tasks/")
+            && !run_tasks
+            && actual["body"]["json"]["status"] == "pending"
+            && let Some(task_id) = actual["body"]["json"]["id"].as_str()
+        {
+            skipped_launches.insert(task_id.to_owned());
+        }
         if run_tasks && let Some(task) = actual["body"]["json"]["id"].as_str() {
             match wait_for_task(&rt, &profile.database, task) {
                 Ok(final_status) => println!("    task {task} {final_status}"),

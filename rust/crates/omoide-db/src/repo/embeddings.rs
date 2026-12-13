@@ -1,6 +1,7 @@
 //! The vec0 embedding tables: `media_embeddings`, `scene_embeddings`,
 //! `face_embeddings` (raw little-endian f32 blobs, constraint C2).
 
+use crate::clip_index::Index;
 use crate::vectors::{StoredVector, vector_from_stored, vector_to_blob};
 use sqlx::SqliteConnection;
 
@@ -20,10 +21,11 @@ const SPLIT: &str = "CASE WHEN typeof(embedding) = 'blob' THEN embedding END, \
 /// there is no row, `Some(None)` when the stored value can't be decoded.
 pub async fn scene_embedding(
     c: &mut SqliteConnection,
+    index: Index,
     scene_id: i64,
 ) -> sqlx::Result<Option<Option<Vec<f32>>>> {
     let row: Option<(Option<Vec<u8>>, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(
-        format!("SELECT {SPLIT} FROM scene_embeddings WHERE scene_id = ?"),
+        format!("SELECT {SPLIT} FROM {} WHERE scene_id = ?", index.scenes()),
     ))
     .bind(scene_id)
     .fetch_optional(c)
@@ -34,14 +36,17 @@ pub async fn scene_embedding(
 /// The media's scene embeddings ordered by scene id (`stored_vectors(video=True)`).
 pub async fn scene_embeddings_of_media(
     c: &mut SqliteConnection,
+    index: Index,
     media_id: i64,
 ) -> sqlx::Result<Vec<Option<Vec<f32>>>> {
-    let rows: Vec<(Option<Vec<u8>>, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(
-        format!("SELECT {SPLIT} FROM scene_embeddings WHERE media_id = ? ORDER BY scene_id"),
-    ))
-    .bind(media_id)
-    .fetch_all(c)
-    .await?;
+    let rows: Vec<(Option<Vec<u8>>, Option<String>)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {SPLIT} FROM {} WHERE media_id = ? ORDER BY scene_id",
+            index.scenes()
+        )))
+        .bind(media_id)
+        .fetch_all(c)
+        .await?;
     Ok(rows.into_iter().map(|(b, t)| decode(b, t)).collect())
 }
 
@@ -50,30 +55,38 @@ pub async fn scene_embeddings_of_media(
 /// first (Python's statement fails then; scenes are new rows in practice).
 pub async fn put_scene_embedding(
     c: &mut SqliteConnection,
+    index: Index,
     scene_id: i64,
     media_id: i64,
     v: &[f32],
 ) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM scene_embeddings WHERE scene_id = ?")
-        .bind(scene_id)
-        .execute(&mut *c)
-        .await?;
-    sqlx::query("INSERT INTO scene_embeddings(scene_id, media_id, embedding) VALUES (?, ?, ?)")
-        .bind(scene_id)
-        .bind(media_id)
-        .bind(vector_to_blob(v))
-        .execute(c)
-        .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DELETE FROM {} WHERE scene_id = ?",
+        index.scenes()
+    )))
+    .bind(scene_id)
+    .execute(&mut *c)
+    .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO {}(scene_id, media_id, embedding) VALUES (?, ?, ?)",
+        index.scenes()
+    )))
+    .bind(scene_id)
+    .bind(media_id)
+    .bind(vector_to_blob(v))
+    .execute(c)
+    .await?;
     Ok(())
 }
 
 /// `SELECT embedding FROM media_embeddings WHERE media_id = ?`.
 pub async fn media_embedding(
     c: &mut SqliteConnection,
+    index: Index,
     media_id: i64,
 ) -> sqlx::Result<Option<Option<Vec<f32>>>> {
     let row: Option<(Option<Vec<u8>>, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(
-        format!("SELECT {SPLIT} FROM media_embeddings WHERE media_id = ?"),
+        format!("SELECT {SPLIT} FROM {} WHERE media_id = ?", index.media()),
     ))
     .bind(media_id)
     .fetch_optional(c)
@@ -85,18 +98,25 @@ pub async fn media_embedding(
 /// `INSERT OR REPLACE` for an existing key).
 pub async fn put_media_embedding(
     c: &mut SqliteConnection,
+    index: Index,
     media_id: i64,
     v: &[f32],
 ) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM media_embeddings WHERE media_id = ?")
-        .bind(media_id)
-        .execute(&mut *c)
-        .await?;
-    sqlx::query("INSERT INTO media_embeddings(media_id, embedding) VALUES (?, ?)")
-        .bind(media_id)
-        .bind(vector_to_blob(v))
-        .execute(c)
-        .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DELETE FROM {} WHERE media_id = ?",
+        index.media()
+    )))
+    .bind(media_id)
+    .execute(&mut *c)
+    .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO {}(media_id, embedding) VALUES (?, ?)",
+        index.media()
+    )))
+    .bind(media_id)
+    .bind(vector_to_blob(v))
+    .execute(c)
+    .await?;
     Ok(())
 }
 

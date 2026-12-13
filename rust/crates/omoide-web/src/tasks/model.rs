@@ -16,6 +16,16 @@ impl TaskSnapshot {
     pub fn initialized(&self) -> bool {
         self.baseline.is_some()
     }
+    pub fn blocks_profile_changes(&self) -> bool {
+        !self.initialized()
+            || self.error.is_some()
+            || self.active.iter().any(|task| {
+                matches!(
+                    task.status,
+                    TaskStatus::Pending | TaskStatus::Running | TaskStatus::Pausing
+                )
+            })
+    }
     pub fn apply(
         &mut self,
         active: Vec<ProcessingTaskRead>,

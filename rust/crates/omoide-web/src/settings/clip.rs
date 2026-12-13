@@ -1,0 +1,204 @@
+use crate::api::{ApiClient, Method, Query};
+use crate::data::use_read;
+use crate::i18n::{t, tr};
+use crate::tasks::use_task_events;
+use crate::ui::{Button, ButtonVariant, Choice, Select};
+use dioxus::prelude::*;
+use serde::Deserialize;
+use serde_json::json;
+
+#[derive(Clone, Deserialize)]
+struct Catalog {
+    profile: String,
+    active: Option<String>,
+    pending: Option<Pending>,
+    legacy: Option<Legacy>,
+    models: Vec<Model>,
+    deployment_override: Option<String>,
+    freed_pages: Option<i64>,
+}
+
+#[derive(Clone, Deserialize)]
+struct Pending {
+    model: String,
+    status: String,
+}
+
+#[derive(Clone, Deserialize)]
+struct Legacy {
+    media_count: i64,
+    scene_count: i64,
+}
+
+#[derive(Clone, Deserialize)]
+struct Model {
+    model: String,
+    dimension: usize,
+    cached: bool,
+    retained: bool,
+    coverage: Option<i64>,
+    download_bytes: i64,
+    vector_bytes: i64,
+    can_adopt: bool,
+}
+
+fn estimate(bytes: i64) -> String {
+    if bytes >= 1_000_000_000 {
+        format!("{:.1} GB", bytes as f64 / 1_000_000_000.0)
+    } else {
+        format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+    }
+}
+
+#[component]
+pub(super) fn ClipSettings(blocked: bool) -> Element {
+    let api = use_context::<ApiClient>();
+    let events = use_task_events(true);
+    let snapshot = events.snapshot.read();
+    let revision = snapshot.version(&["rebuild_clip_index"]);
+    let active_build = snapshot
+        .active
+        .iter()
+        .find(|item| item.task_type == "rebuild_clip_index")
+        .map(|item| item.status);
+    drop(snapshot);
+    let mut remote = use_read::<Catalog>("/api/config/clip".into(), Query::default(), revision);
+    use_effect(use_reactive((&active_build,), move |_| remote.restart()));
+    let mut selected = use_signal(String::new);
+    let mut confirmation = use_signal(|| None::<bool>);
+    let mut free = use_signal(|| false);
+    let mut busy = use_signal(|| false);
+    let mut message = use_signal(|| None::<String>);
+    let mut error = use_signal(|| None::<String>);
+    let Some(catalog) = remote() else {
+        return rsx! {p{role:"status",{t("Loading CLIP models…")}}};
+    };
+    let catalog = match catalog {
+        Ok(value) => value,
+        Err(err) => {
+            return rsx! {
+                p{role:"alert","{err}"}
+                Button{variant:ButtonVariant::Quiet,onclick:move |_|remote.restart(),{t("Retry CLIP status")}}
+            };
+        }
+    };
+    let choices: Vec<_> = catalog
+        .models
+        .iter()
+        .filter(|m| {
+            catalog
+                .deployment_override
+                .as_ref()
+                .is_none_or(|name| &m.model == name)
+        })
+        .collect();
+    let model = choices
+        .iter()
+        .copied()
+        .find(|m| m.model == selected())
+        .or_else(|| {
+            choices
+                .iter()
+                .copied()
+                .find(|m| Some(&m.model) == catalog.active.as_ref())
+        })
+        .or_else(|| choices.first().copied());
+    let Some(model) = model else {
+        return rsx! {};
+    };
+    let name = model.model.clone();
+    let profile = catalog.profile;
+    let send = move |_| {
+        let Some(identify) = confirmation() else {
+            return;
+        };
+        let body = json!({"profile": profile, "model": name, "confirmed": true,
+            "identify_legacy": identify, "free_previous": free()});
+        busy.set(true);
+        error.set(None);
+        message.set(None);
+        spawn(async move {
+            match api
+                .action(Method::Post, "/api/config/clip", Some(body))
+                .await
+            {
+                Ok(result) => {
+                    confirmation.set(None);
+                    let text = if result.get("task_id").is_some() {
+                        "CLIP build queued. Follow its progress in Activity."
+                    } else {
+                        "CLIP index selected."
+                    };
+                    message.set(Some(t(text)));
+                    remote.restart();
+                    events.refresh();
+                }
+                Err(err) => error.set(Some(err.message)),
+            }
+            busy.set(false);
+        });
+    };
+    let has_prior_vectors = catalog.active.is_some() || catalog.legacy.is_some();
+    let paused = catalog
+        .pending
+        .as_ref()
+        .is_some_and(|job| job.status == "paused");
+    let can_switch =
+        !blocked && !busy() && !paused && Some(&model.model) != catalog.active.as_ref();
+    rsx! {
+        section{class:"settings-fields",aria_label:t("CLIP model"),
+            h2{{t("CLIP model")}}
+            if let Some(active)=catalog.active.as_deref() {
+                p{{tr("Active model: {0}", &[("0",active.to_owned())])}}
+            }
+            if let Some(legacy)=catalog.legacy {
+                p{role:"status",{tr("Found {0} media vectors and {1} scene vectors without a verified model. Identify the model if you know it, or build a new index to enable semantic search.", &[("0",legacy.media_count.to_string()),("1",legacy.scene_count.to_string())])}}
+            }
+            if let Some(name)=catalog.deployment_override {
+                p{class:"setting-help",{tr("OMOIDE_AI__CLIP_MODEL selects {0} for this deployment. A build must finish before the model can become active.", &[("0",name)])}}
+            }
+            if let Some(job)=catalog.pending {
+                p{role:"status",{tr("CLIP build for {0}: {1}. See Activity for progress and controls.", &[("0",job.model),("1",t(&job.status))])}}
+            }
+            if let Some(pages)=catalog.freed_pages {
+                p{role:"status",{tr("SQLite freed {0} pages for reuse inside the profile database. The database file may stay the same size.", &[("0",pages.to_string())])}}
+            }
+            Select{id:"clip-model",label:t("Model"),value:model.model.clone(),
+                options:choices.iter().map(|m|Choice::new(m.model.clone(),format!("{} ({}-d)",m.model,m.dimension))).collect(),
+                onchange:move |value|{selected.set(value);confirmation.set(None);message.set(None);error.set(None);}
+            }
+            if model.cached {p{class:"setting-help",{t("Model weights cached")}}}
+            else {p{class:"setting-help",{tr("Estimated model download: {0}", &[("0",estimate(model.download_bytes))])}}}
+            p{class:"setting-help",{tr("Estimated vector storage: {0}, plus database overhead", &[("0",estimate(model.vector_bytes))])}}
+            if model.retained {
+                p{class:"setting-help",{tr("Retained index with {0} eligible media already embedded.", &[("0",model.coverage.unwrap_or_default().to_string())])}}
+            }
+            if let Some(error)=error(){p{role:"alert","{error}"}}
+            if let Some(message)=message(){p{role:"status","{message}"}}
+            if let Some(identify)=confirmation() {
+                fieldset{disabled:busy(),
+                    legend{if identify{{t("Identify legacy model")}}else{{t("Confirm CLIP index build")}}}
+                    if identify {
+                        p{{t("Confirm only if you know this model generated the old vectors. Different models can have the same dimension.")}}
+                    } else {
+                        p{{t("Building the index can take a long time. Search keeps using the current index until the new index is ready.")}}
+                        if has_prior_vectors {
+                            label{input{r#type:"radio",name:"clip-storage",checked:!free(),onchange:move |_|free.set(false)}{t("Keep previous embeddings")}}
+                            label{input{r#type:"radio",name:"clip-storage",checked:free(),onchange:move |_|free.set(true)}{t("Free previous embedding storage after the new index is ready")}}
+                            p{class:"setting-help",{t("Downloaded model weights are kept in the model cache.")}}
+                        }
+                    }
+                    Button{disabled:!can_switch,loading:busy(),onclick:send,if identify{{t("Confirm legacy model")}}else{{t("Start build")}}}
+                    Button{variant:ButtonVariant::Quiet,onclick:move |_|confirmation.set(None),{t("Cancel")}}
+                }
+            } else {
+                div{class:"settings-save",
+                    Button{disabled:!can_switch,onclick:move |_|{free.set(false);confirmation.set(Some(false));},{t("Build or switch index")}}
+                    if model.can_adopt {
+                        Button{variant:ButtonVariant::Secondary,disabled:!can_switch,onclick:move |_|{free.set(false);confirmation.set(Some(true));},{t("Identify legacy model")}}
+                    }
+                }
+            }
+        }
+    }
+}

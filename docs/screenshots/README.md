@@ -4,7 +4,7 @@ The root README gallery shows the current Rust/Dioxus application running agains
 
 The demo contains 13 downloaded photographs and three downloaded videos from Wikimedia Commons. Every source file was checked through the Commons `imageinfo` API for **CC0**, a public-domain dedication. No payment or attribution is required by CC0; authors and source links are retained here for provenance. The downloaded files include original photographs and Commons-generated 1280px previews; videos use smaller WebM renditions. Files whose live metadata was not CC0 were excluded.
 
-See [the source manifest](sources.json) for individual file descriptions, authors, original download URLs, license links and SHA-256 checksums of the actual downloaded files. All media retain their source filenames. Albums, tags and favorites were manually curated through the application's API for the demo. These are not automatic tagging or semantic search results. Face processing and embeddings are disabled in this small screenshot profile, so reproducing the gallery does not require AI model downloads. Scanning, metadata processing and thumbnail generation run through the real backend; video thumbnails are decoded from the downloaded clips by FFmpeg.
+The [source manifest](sources.json) records each file's author, download URL, license and SHA-256 checksum. Albums, tags and favorites were curated through Omoide's API. The semantic search capture uses real CLIP inference against the same demo library. The remaining captures can be reproduced with face processing and embeddings disabled. FFmpeg decodes the downloaded videos for their previews.
 
 | Screenshot | View |
 | --- | --- |
@@ -12,6 +12,7 @@ See [the source manifest](sources.json) for individual file descriptions, author
 | `home.png` | Home dashboard |
 | `media-detail.png` | Full-window landscape viewer and details |
 | `videos.png` | Three real CC0 video clips |
+| `search-semantic.png` | Media search results for “snowy mountains above a flower meadow” |
 | `albums.png` | Curated mountain, water and video albums |
 | `tags.png` | Curated tags with photo collages |
 | `settings-profiles.png` | Isolated README Demo profile configuration |
@@ -37,6 +38,8 @@ $env:OMOIDE_DEMO_RUNTIME = 'C:/path/to/staged/app'
 node scripts/readme_screens.mjs
 ```
 
-`OMOIDE_DEMO_SERVER` can select another current server executable. The capture script clears inherited `OMOIDE_*` settings, isolates APPDATA/XDG_CONFIG_HOME, verifies the active profile path before any mutations, and runs only on `127.0.0.1:8157`. It fails if that port belongs to another profile. It checks real task completion, media previews, browser exceptions, unexpected HTTP errors, broken images and horizontal overflow. The default Similar tab's expected missing-embeddings 404 is recorded separately; the viewer screenshot shows the populated Tags tab. It writes `out/readme-demo/capture-report.json` and `server.log`, overwrites only the seven gallery PNGs, and stops its own server/browser when finished. The downloaded media, profile and database stay under `out/` for local inspection.
+To also reproduce the semantic search capture, set `OMOIDE_DEMO_CLIP_CACHE` to an existing `models/clip` directory containing the complete default `XLM-Roberta-Base-ViT-B-32__laion5b_s13b_b90k` model. The script copies it into the demo's isolated model cache, enables CPU embeddings, processes the library, and checks that the matching photo appears in both the API response and the browser results. Without that variable, it captures the seven other views.
+
+`OMOIDE_DEMO_SERVER` can select another current server executable. The capture script isolates APPDATA/XDG_CONFIG_HOME, verifies the active profile path before writing, and runs on `127.0.0.1:8157`. It checks task completion, media previews, browser errors and horizontal overflow. It writes `out/readme-demo/capture-report.json` and `server.log` and stops its server and browser when finished.
 
 License reference: [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/). The application code and UI retain the project's own license.

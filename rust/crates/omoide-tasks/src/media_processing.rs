@@ -62,12 +62,17 @@ pub fn processing_conditions(procs: &[Box<dyn MediaProcessor>]) -> Vec<&'static 
     for (name, cond) in [
         ("faces", "media.faces_extracted IS 0"),
         ("auto_tagger", "media.ran_auto_tagging IS 0"),
-        ("embedding_extractor", "media.embeddings_created IS 0"),
     ] {
         if active(name) {
             out.push(cond);
         }
     }
+    out.extend(
+        procs
+            .iter()
+            .filter(|p| p.name() == "embedding_extractor" && p.active())
+            .filter_map(|p| p.pending_condition()),
+    );
     if active("blur") {
         out.push("media.laplacian_score IS NULL");
     }
@@ -249,6 +254,7 @@ fn get_or_extract_scenes(
                     for (start, end, thumb) in &specs {
                         ids.push(scene_repo::insert(&mut *c, id, *start, *end, Some(thumb)).await?);
                     }
+                    omoide_db::clip_index::invalidate(&mut *c, id, None).await?;
                     media::save_processing_state(&mut *c, &row).await?;
                     Ok(ids)
                 })
@@ -285,7 +291,13 @@ pub fn delete_record(ctx: &Context, s: &mut Session, media_id: i64) -> Result<bo
         Box::pin(async move { media::delete_record(c, media_id, &thumb_dir, &converted).await })
     })?;
     let Some(files) = files else { return Ok(false) };
-    for path in files.paths {
+    cleanup_deleted_files(files.paths);
+    Ok(true)
+}
+
+/// Remove derived files only after the transaction that deleted their records committed.
+pub fn cleanup_deleted_files(paths: Vec<PathBuf>) {
+    for path in paths {
         if let Err(e) = std::fs::remove_file(&path)
             && e.kind() != std::io::ErrorKind::NotFound
         {
@@ -293,7 +305,6 @@ pub fn delete_record(ctx: &Context, s: &mut Session, media_id: i64) -> Result<bo
             tracing::warn!("Could not delete {}: {e}", path.display());
         }
     }
-    Ok(true)
 }
 
 /// Marks a media as processed by every processor (no scenes, or a
@@ -371,19 +382,7 @@ fn exists(path: &str) -> bool {
 /// doesn't exist.
 fn start_task(s: &mut Session, task_id: &str, reset_processed: bool) -> Result<bool, TaskError> {
     let id = task_id.to_string();
-    let found = s.run(move |c| {
-        Box::pin(async move {
-            if tasks::get(&mut *c, &id).await?.is_none() {
-                return Ok(false);
-            }
-            tasks::start(c, &id, reset_processed).await?;
-            Ok(true)
-        })
-    })?;
-    if !found {
-        tracing::error!("Task with id {task_id} not found!");
-    }
-    Ok(found)
+    Ok(s.run(move |c| Box::pin(async move { tasks::start(c, &id, reset_processed).await }))?)
 }
 
 fn set_counts(s: &mut Session, task_id: &str, total: i64, processed: i64) -> Result<(), TaskError> {
@@ -408,12 +407,21 @@ fn count_pending(s: &mut Session, conditions: &[&'static str]) -> Result<i64, Ta
     Ok(s.run(move |c| Box::pin(async move { media::count_pending(c, &conds).await }))?)
 }
 
-/// `run_media_processing(task_id)`: any error marks a running task failed.
-pub fn run_media_processing(s: &mut Session, ctx: &Context, registry: &Registry, task_id: &str) {
-    if let Err(e) = run_media_processing_inner(s, ctx, registry, task_id) {
-        tracing::error!("Unhandled error in run_media_processing (task {task_id}): {e}");
-        mark_failed_if_running(s, task_id);
-        clear_task_progress(task_id);
+/// Returns true only if this worker claimed and completed the task.
+pub fn run_media_processing(
+    s: &mut Session,
+    ctx: &Context,
+    registry: &Registry,
+    task_id: &str,
+) -> bool {
+    match run_media_processing_inner(s, ctx, registry, task_id) {
+        Ok(completed) => completed,
+        Err(error) => {
+            tracing::error!("Unhandled error in run_media_processing (task {task_id}): {error}");
+            mark_failed_if_running(s, task_id);
+            clear_task_progress(task_id);
+            false
+        }
     }
 }
 
@@ -432,19 +440,19 @@ fn run_media_processing_inner(
     ctx: &Context,
     registry: &Registry,
     task_id: &str,
-) -> Result<(), TaskError> {
+) -> Result<bool, TaskError> {
     let batch_size = match ctx.settings.processors.media_batch_size {
         n if n > 0 => n,
         _ => 100,
     };
     if !start_task(s, task_id, false)? {
-        return Ok(());
+        return Ok(false);
     }
     set_task_progress(task_id, None, Some("preparing"));
     let Some(_lock) = heavy_writer("process_media", || is_task_cancelled(s, task_id)) else {
         finish(s, task_id, status::CANCELLED)?;
         clear_task_progress(task_id);
-        return Ok(());
+        return Ok(false);
     };
     let mut procs = registry.lock();
     if procs.is_empty() {
@@ -561,14 +569,17 @@ fn run_media_processing_inner(
     }
     total = processed + count_pending(s, &conditions)?;
     set_counts(s, task_id, total, processed)?;
-    let final_status = if current_status(s, task_id)?.as_deref() == Some(status::CANCELLED) {
-        status::CANCELLED
-    } else {
-        status::COMPLETED
-    };
-    finish(s, task_id, final_status)?;
+    let id = task_id.to_string();
+    let completed = s.run(move |c| {
+        Box::pin(
+            async move { tasks::finish_if(c, &id, &[status::RUNNING], status::COMPLETED).await },
+        )
+    })?;
+    if !completed && current_status(s, task_id)?.as_deref() == Some(status::CANCELLED) {
+        finish(s, task_id, status::CANCELLED)?;
+    }
     clear_task_progress(task_id);
-    Ok(())
+    Ok(completed)
 }
 
 /// `run_single_processor(task_id, name, force)`: one processor over all

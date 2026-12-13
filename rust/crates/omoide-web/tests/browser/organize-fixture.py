@@ -67,7 +67,7 @@ if mode=='seed':
         snapshot={table:[dict(r) for r in con.execute('SELECT * FROM '+table)] for table in tables}
     (repo/'out/web-smoke/p5-9/snapshot.json').write_text(json.dumps(snapshot),encoding='utf-8')
     upload=files/'query 旅行.png'
-    shutil.copyfile(repo/'rust/crates/omoide-web/assets/omoide_header_light.png',upload)
+    shutil.copyfile(repo/'rust/crates/omoide-web/assets/brand/logo-light.png',upload)
     (repo/'out/web-smoke/p5-9/fixture.json').write_text(json.dumps({'upload':str(upload)}),encoding='utf-8')
 elif mode=='reset':
     snapshot=json.loads((repo/'out/web-smoke/p5-9/snapshot.json').read_text(encoding='utf-8'))

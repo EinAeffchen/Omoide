@@ -1,5 +1,6 @@
 //! Configuration stays in AppSettings/config.yaml. Browser storage holds only
 //! the one-shot success notification shown after reloading runtime contexts.
+mod clip;
 mod fields;
 mod model;
 mod profiles;
@@ -92,17 +93,14 @@ fn ConfigurationForm() -> Element {
         .read()
         .as_ref()
         .is_some_and(|path| !active_profile.read().is_empty() && path != &active_profile());
-    let tasks_unknown = {
-        let snapshot = events.snapshot.read();
-        !snapshot.initialized() || snapshot.error.is_some() || !snapshot.active.is_empty()
-    };
+    let tasks_blocked = events.snapshot.read().blocks_profile_changes();
     let save = use_callback(move |_| {
         if *busy.peek() || !errors.peek().is_empty() {
             return;
         }
-        if switching && tasks_unknown {
+        if tasks_blocked {
             error.set(Some(
-                crate::i18n::text("Wait for active tasks to finish before switching profiles.").into(),
+                crate::i18n::text("Profile changes are unavailable while processing is active or task status is unknown.").into(),
             ));
             return;
         }
@@ -118,50 +116,55 @@ fn ConfigurationForm() -> Element {
             return;
         }
         if let Err(e) = serde_json::from_value::<AppSettings>(snapshot.clone()) {
-            error.set(Some(crate::i18n::tr("Check your settings: {0}", &[("0", format!("{:}", e))])));
+            error.set(Some(crate::i18n::tr(
+                "Check your settings: {0}",
+                &[("0", format!("{:}", e))],
+            )));
             return;
         }
         let target = selected_profile().filter(|_| switching);
+        let switch_only = target.is_some() && draft() == saved();
+        let expected_profile = saved.read()["general"]["data_dir"]
+            .as_str()
+            .map(str::to_owned);
         busy.set(true);
         error.set(None);
         spawn(async move {
-            let saved_result=api.action(Method::Post,"/api/config/",Some(json!({"settings":snapshot,"acknowledge_media_dir_removals":!removed.is_empty()}))).await;
-            let result = match saved_result {
-                Err(e) => Err(e.message),
-                Ok(value) => {
+            let result = async {
+                if !switch_only {
+                    let value = api.action(Method::Post, "/api/config/", Some(json!({
+                        "settings": snapshot, "acknowledge_media_dir_removals": !removed.is_empty(),
+                        "expected_profile": expected_profile
+                    }))).await.map_err(|error| error.message)?;
                     saved.set(value.clone());
                     draft.set(value);
-                    let switch = if let Some(path) = target {
-                        api.action(
-                            Method::Post,
-                            "/api/config/profiles/switch",
-                            Some(json!({"path":path})),
-                        )
-                        .await
-                        .map(|_| ())
-                    } else {
-                        Ok(())
-                    };
-                    match switch {
-                        Err(e) => Err(crate::i18n::tr("Configuration saved. Profile switch failed: {0}", &[("0", e.message.to_string())])),
-                        Ok(()) => {
-                            match api.action(Method::Post, "/api/config/reload", None).await {
-                                Err(e) => Err(crate::i18n::tr("Configuration saved. Reload failed: {0}", &[("0", e.message.to_string())])),
-                                Ok(_) => api
-                                    .get::<AppSettings>("/api/config/", Query::default(), None)
-                                    .await
-                                    .map(|_| ())
-                                    .map_err(|e| {
-                                        crate::i18n::tr("Configuration saved. Refresh failed: {0}", &[("0", e.message.to_string())])
-                                    }),
-                            }
-                        }
-                    }
                 }
-            };
+                if let Some(path) = target {
+                    api.action(
+                        Method::Post,
+                        "/api/config/profiles/switch",
+                        Some(json!({"path": path})),
+                    )
+                    .await
+                    .map_err(|error| {
+                        if switch_only {
+                            error.message
+                        } else {
+                            crate::i18n::tr(
+                                "Configuration saved. Profile switch failed: {0}",
+                                &[("0", error.message.to_string())],
+                            )
+                        }
+                    })?;
+                }
+                Ok(())
+            }
+            .await;
             busy.set(false);
             match result {
-                Ok(()) => reload_interface(crate::i18n::text("Configuration saved and reloaded successfully!")),
+                Ok(()) => reload_interface(crate::i18n::text(
+                    "Configuration saved and reloaded successfully!",
+                )),
                 Err(e) => error.set(Some(e)),
             }
         });
@@ -202,13 +205,14 @@ fn ConfigurationForm() -> Element {
                     "face_recognition"=>rsx!{sections::FaceSettings{draft,errors,definitions:definitions.iter().filter(|f|f.section=="face_recognition").cloned().collect(),mode:face_mode,revision:revision()}},
                     "processors"=>rsx!{sections::Processors{draft,errors,definitions:definitions.iter().filter(|f|f.processor).cloned().collect()}},
                     _=>rsx!{if tab()=="general"{p{{crate::i18n::tr("Read Only (Presentation Mode) is controlled by the server environment. Current: {0}.", &[("0", presentation.to_string())])}}if !docker{sections::MediaDirectories{draft,acknowledged}}}
+                        if tab()=="ai"{clip::ClipSettings{blocked:tasks_blocked}}
                         div{class:"settings-fields",for field in definitions.iter().filter(|f|!f.processor && f.section==tab() && model::show_field(f,&config,&face_mode())){fields::SettingField{key:"{field.key}-{revision()}",field:field.clone(),draft,errors}}}
                         if tab()=="video"{sections::VideoOptions{draft}}
                         if tab()=="tagging" && config["tagging"]["backend"]=="hybrid"{sections::RamStatus{enabled:config["tagging"]["auto_tagging"]==true && config["tagging"]["ram_model_path"].as_str().is_none_or(|v|v.trim().is_empty())}}
                     },
                 }}
                 if !errors.read().is_empty(){p{role:"alert",{crate::i18n::t("Correct invalid fields before saving.")}}}
-                div{class:"settings-save",Button{loading:busy(),disabled:!errors.read().is_empty() || (switching && tasks_unknown),onclick:move |_|save.call(()),{crate::i18n::t("Save configuration")}}Button{variant:ButtonVariant::Quiet,disabled:busy(),onclick:move |_|{draft.set(saved());errors.write().clear();acknowledged.write().clear();error.set(None);revision+=1;},{crate::i18n::t("Reset changes")}}}
+                div{class:"settings-save",Button{loading:busy(),disabled:!errors.read().is_empty() || tasks_blocked,onclick:move |_|save.call(()),{crate::i18n::t("Save configuration")}}Button{variant:ButtonVariant::Quiet,disabled:busy(),onclick:move |_|{draft.set(saved());errors.write().clear();acknowledged.write().clear();error.set(None);revision+=1;},{crate::i18n::t("Reset changes")}}}
             }
         }
     }}

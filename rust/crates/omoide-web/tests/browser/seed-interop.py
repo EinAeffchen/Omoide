@@ -21,7 +21,7 @@ with sqlite3.connect(db) as connection:
         connection.execute("INSERT INTO exifdata (media_id,lat,lon) VALUES (?,?,?)",(media_id,lat,lon))
         destination = root / ".omoide" / "thumbnails" / thumb
         destination.parent.mkdir(parents=True,exist_ok=True)
-        shutil.copyfile(repo / "rust/crates/omoide-web/assets/omoide_header_light.png",destination)
+        shutil.copyfile(repo / "rust/crates/omoide-web/assets/brand/logo-light.png",destination)
     for person_id,name in [(1,'Aki <img src=x onerror="window.injected=true">'),(2,"Ren & Mei"),(3,"旅行")]:
         connection.execute("INSERT INTO person(id,name,views,is_favorite,appearance_count) VALUES (?,?,0,0,3)",(person_id,name))
         connection.execute("INSERT INTO face(id,media_id,person_id,thumbnail_path) VALUES (?,?,?,?)",(person_id,person_id,person_id,f"0/旅行 & {person_id}.png"))

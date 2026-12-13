@@ -162,12 +162,18 @@ pub fn run_person_media_export(
         })
     })?;
     let (id, total) = (task_id.to_string(), items.len() as i64);
-    s.run(move |c| {
+    let started = s.run(move |c| {
         Box::pin(async move {
-            tasks::start(&mut *c, &id, true).await?;
-            tasks::set_total(c, &id, total).await
+            if !tasks::start(&mut *c, &id, true).await? {
+                return Ok(false);
+            }
+            tasks::set_total(c, &id, total).await?;
+            Ok(true)
         })
     })?;
+    if !started {
+        return Ok(());
+    }
     for (done, media) in items.iter().enumerate() {
         let id = task_id.to_string();
         if s.run(move |c| Box::pin(async move { tasks::status(c, &id).await }))?

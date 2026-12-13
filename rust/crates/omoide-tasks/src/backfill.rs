@@ -113,14 +113,12 @@ pub fn run_backfill_face_quality(
     ctx: &Context,
     task_id: &str,
 ) -> Result<(), TaskError> {
-    let mut analyzer = load_analyzer(ctx)?;
     let id = task_id.to_string();
     let total = s.run(move |c| {
         Box::pin(async move {
-            if tasks::get(&mut *c, &id).await?.is_none() {
+            if !tasks::start(&mut *c, &id, false).await? {
                 return Ok(None);
             }
-            tasks::start(&mut *c, &id, false).await?;
             let total: i64 =
                 sqlx::query_scalar("SELECT count(face.id) FROM face WHERE face.det_score IS NULL")
                     .fetch_one(&mut *c)
@@ -130,9 +128,9 @@ pub fn run_backfill_face_quality(
         })
     })?;
     let Some(total) = total else {
-        tracing::error!("Task {task_id} not found.");
         return Ok(());
     };
+    let mut analyzer = load_analyzer(ctx)?;
     tracing::info!("Backfilling quality for {total} face(s).");
     let Some(_lock) = heavy_writer("backfill_face_quality", || is_task_cancelled(s, task_id))
     else {
@@ -368,21 +366,11 @@ pub fn run_backfill_face_timestamps(
     ctx: &Context,
     task_id: &str,
 ) -> Result<(), TaskError> {
-    let mut analyzer = load_analyzer(ctx)?;
     let id = task_id.to_string();
-    let found = s.run(move |c| {
-        Box::pin(async move {
-            if tasks::get(&mut *c, &id).await?.is_none() {
-                return Ok(false);
-            }
-            tasks::start(c, &id, false).await?;
-            Ok(true)
-        })
-    })?;
-    if !found {
-        tracing::error!("Task {task_id} not found.");
+    if !s.run(move |c| Box::pin(async move { tasks::start(c, &id, false).await }))? {
         return Ok(());
     }
+    let mut analyzer = load_analyzer(ctx)?;
     set_task_progress(task_id, None, Some("preparing"));
     // No ORDER BY, like Python's query.
     let media_ids: Vec<i64> = s.run(|c| {

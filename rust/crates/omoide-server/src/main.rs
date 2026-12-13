@@ -95,8 +95,7 @@ fn main() {
         .build()
         .expect("tokio runtime");
     let result = rt.block_on(async move {
-        let state = startup::startup(env, settings).await?;
-        state.set_contract_mode(contract);
+        let state = startup::startup_with_contract(env, settings, contract).await?;
         let listener = tokio::net::TcpListener::bind(addr)
             .await
             .map_err(|e| format!("Could not bind {addr}: {e}"))?;

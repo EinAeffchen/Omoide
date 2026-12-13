@@ -364,7 +364,7 @@ fn set_status(s: &mut Session, task_id: &str, st: &'static str) -> Result<(), Ta
             let finished = (st == status::COMPLETED || st == status::FAILED).then(|| now.clone());
             sqlx::query(
                 "UPDATE processingtask SET status = ?, started_at = ?, \
-                 finished_at = COALESCE(?, finished_at) WHERE id = ?",
+                 finished_at = COALESCE(?, finished_at) WHERE id = ? AND status != 'cancelled'",
             )
             .bind(st)
             .bind(&now)
@@ -506,7 +506,9 @@ pub fn run_duplicate_detection(
     threshold: i64,
 ) -> Result<(), TaskError> {
     let id = task_id.to_string();
-    s.run(move |c| Box::pin(async move { tasks::start(c, &id, false).await }))?;
+    if !s.run(move |c| Box::pin(async move { tasks::start(c, &id, false).await }))? {
+        return Ok(());
+    }
     {
         let Some(_lock) = heavy_writer("find_duplicates", || is_task_cancelled(s, task_id)) else {
             let id = task_id.to_string();

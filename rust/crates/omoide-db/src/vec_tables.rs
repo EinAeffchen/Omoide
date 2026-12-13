@@ -57,11 +57,19 @@ fn statements(clip_dim: usize) -> [String; 4] {
 /// like Python's `CREATE ... IF NOT EXISTS`.
 pub async fn ensure_vec_tables(pool: &SqlitePool, clip_dim: usize) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
+    create_vec_tables(&mut tx, clip_dim).await?;
+    tx.commit().await
+}
+
+pub(crate) async fn create_vec_tables(
+    c: &mut sqlx::SqliteConnection,
+    clip_dim: usize,
+) -> sqlx::Result<()> {
     for sql in statements(clip_dim) {
         // Only the integer dimension is interpolated.
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-            .execute(&mut *tx)
+            .execute(&mut *c)
             .await?;
     }
-    tx.commit().await
+    Ok(())
 }

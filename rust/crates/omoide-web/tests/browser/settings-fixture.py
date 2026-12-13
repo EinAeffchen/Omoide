@@ -68,7 +68,7 @@ if mode=='seed':
         snapshot={table:[dict(r) for r in con.execute('SELECT * FROM '+table)] for table in tables}
     (repo/'out/web-smoke/p5-11/snapshot.json').write_text(json.dumps(snapshot),encoding='utf-8')
     upload=files/'query 旅行.png'
-    shutil.copyfile(repo/'rust/crates/omoide-web/assets/omoide_header_light.png',upload)
+    shutil.copyfile(repo/'rust/crates/omoide-web/assets/brand/logo-light.png',upload)
     (repo/'out/web-smoke/p5-11/fixture.json').write_text(json.dumps({'upload':str(upload)}),encoding='utf-8')
 elif mode=='reset':
     snapshot=json.loads((repo/'out/web-smoke/p5-11/snapshot.json').read_text(encoding='utf-8'))
@@ -85,7 +85,7 @@ elif mode=='reset':
             assert original.resolve().is_relative_to((repo/'out/web-smoke/p5-11').resolve())
             if not original.exists():
                 if original.suffix=='.mp4':shutil.copyfile(root/'fixture-media/sample.mp4',original)
-                elif original.suffix=='.png':shutil.copyfile(repo/'rust/crates/omoide-web/assets/omoide_header_light.png',original)
+                elif original.suffix=='.png':shutil.copyfile(repo/'rust/crates/omoide-web/assets/brand/logo-light.png',original)
                 else:original.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="steelblue"/></svg>',encoding='utf-8')
         for row in snapshot['media']:
             thumbnail=root/'.omoide/thumbnails'/row['thumbnail_path']

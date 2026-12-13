@@ -5,21 +5,31 @@
 //! exactly like Python's `read_bootstrap`/`write_bootstrap` dict round-trip.
 
 use crate::env::RuntimeEnv;
-use crate::load::{CONFIG_FILE, ConfigError, io_err};
+use crate::load::{CONFIG_FILE, ConfigError, io_err, parse_config_yaml, write_settings_file};
 use serde_norway::{Mapping, Value};
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// `read_bootstrap()`: the mapping, or empty when missing, unreadable or not a mapping.
-pub fn read_bootstrap(env: &RuntimeEnv) -> Mapping {
-    std::fs::read_to_string(env.bootstrap_file())
-        .ok()
-        .and_then(|text| serde_norway::from_str::<Value>(&text).ok())
-        .and_then(|v| match v {
-            Value::Mapping(m) => Some(m),
-            _ => None,
-        })
-        .unwrap_or_default()
+/// Read the saved selection. A missing bootstrap is normal on first launch.
+pub fn read_bootstrap(env: &RuntimeEnv) -> Result<Mapping, ConfigError> {
+    let path = env.bootstrap_file();
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let bootstrap = parse_config_yaml(&text, &path)?;
+            if bootstrap
+                .get("active_profile")
+                .is_some_and(|value| !value.is_null() && value.as_str().is_none())
+            {
+                return Err(ConfigError::Yaml {
+                    path,
+                    message: "active_profile must be a path".into(),
+                });
+            }
+            Ok(bootstrap)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Mapping::new()),
+        Err(error) => Err(io_err(&path)(error)),
+    }
 }
 
 /// `write_bootstrap(data)`.
@@ -29,7 +39,7 @@ pub fn write_bootstrap(env: &RuntimeEnv, data: &Mapping) -> std::io::Result<()> 
         std::fs::create_dir_all(parent)?;
     }
     let text = serde_norway::to_string(data).map_err(std::io::Error::other)?;
-    std::fs::write(path, text)
+    write_settings_file(&path, text.as_bytes())
 }
 
 /// One `profiles` entry.
@@ -85,7 +95,8 @@ pub fn user_data_path(env: &RuntimeEnv) -> Result<PathBuf, ConfigError> {
         return Ok(p);
     }
 
-    if let Some(active) = active_profile(&read_bootstrap(env)) {
+    let mut bootstrap = read_bootstrap(env)?;
+    if let Some(active) = active_profile(&bootstrap) {
         let path = PathBuf::from(active);
         check_selected_profile(env, &path).map_err(|source| ConfigError::ProfileUnavailable {
             path: path.clone(),
@@ -96,23 +107,35 @@ pub fn user_data_path(env: &RuntimeEnv) -> Result<PathBuf, ConfigError> {
 
     let default_profile = &env.config_dir;
     std::fs::create_dir_all(default_profile).map_err(io_err(default_profile))?;
-    let mut fresh = Mapping::new();
     let default_str = path_str(default_profile);
-    fresh.insert("active_profile".into(), default_str.clone().into());
-    fresh.insert(
-        "profiles".into(),
-        Value::Sequence(vec![profile_entry("Default", &default_str)]),
-    );
-    write_bootstrap(env, &fresh).map_err(io_err(&env.bootstrap_file()))?;
+    bootstrap.insert("active_profile".into(), default_str.clone().into());
+    if !list_profiles(&bootstrap)
+        .iter()
+        .any(|profile| profile.path == default_str)
+    {
+        match bootstrap.get_mut("profiles") {
+            Some(Value::Sequence(profiles)) => {
+                profiles.push(profile_entry("Default", &default_str))
+            }
+            _ => {
+                bootstrap.insert(
+                    "profiles".into(),
+                    Value::Sequence(vec![profile_entry("Default", &default_str)]),
+                );
+            }
+        }
+    }
+    write_bootstrap(env, &bootstrap).map_err(io_err(&env.bootstrap_file()))?;
     Ok(default_profile.clone())
+}
+
+pub fn has_profile_files(path: &Path) -> bool {
+    path.join(CONFIG_FILE).is_file() || path.join("database/omoide.db").is_file()
 }
 
 fn check_selected_profile(env: &RuntimeEnv, path: &Path) -> io::Result<()> {
     std::fs::read_dir(path)?;
-    if path == env.config_dir
-        || path.join(CONFIG_FILE).is_file()
-        || path.join("database/omoide.db").is_file()
-    {
+    if path == env.config_dir || has_profile_files(path) {
         return Ok(());
     }
     Err(io::Error::new(
@@ -135,7 +158,7 @@ mod tests {
         let env = RuntimeEnv::isolated(dir.path().join("omoide"));
         let data = user_data_path(&env).unwrap();
         assert_eq!(data, env.config_dir);
-        let b = read_bootstrap(&env);
+        let b = read_bootstrap(&env).unwrap();
         assert_eq!(
             active_profile(&b).as_deref(),
             Some(path_str(&data).as_str())
@@ -147,6 +170,24 @@ mod tests {
                 path: path_str(&data)
             }]
         );
+    }
+
+    #[test]
+    fn invalid_bootstrap_stops_startup_without_overwriting_the_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = RuntimeEnv::isolated(dir.path());
+        for contents in ["active_profile: [unclosed", "active_profile: 42\n"] {
+            std::fs::write(env.bootstrap_file(), contents).unwrap();
+            assert!(matches!(
+                crate::load_settings(&env),
+                Err(ConfigError::Yaml { .. })
+            ));
+            assert_eq!(
+                std::fs::read_to_string(env.bootstrap_file()).unwrap(),
+                contents
+            );
+            assert!(!env.config_dir.join(CONFIG_FILE).exists());
+        }
     }
 
     #[test]
@@ -163,7 +204,7 @@ mod tests {
         write_bootstrap(&env, &b).unwrap();
         assert_eq!(user_data_path(&env).unwrap(), profile);
         assert!(profile.is_dir());
-        assert_eq!(read_bootstrap(&env), b, "bootstrap untouched");
+        assert_eq!(read_bootstrap(&env).unwrap(), b, "bootstrap untouched");
     }
 
     #[test]
