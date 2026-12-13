@@ -31,6 +31,7 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 - Short videos can regenerate previews from their first frame. A failed preview keeps the existing thumbnail.
 - Unchanged XMP files keep their timestamps. Sidecar exports preserve packet wrappers, comments, and existing IPTC sublocations.
 - Missing-file cleanup respects folder boundaries. Duplicate cleanup reports original file outcomes and retains groups with unresolved members.
+- Video conversion now uses NVENC on NVIDIA GPUs, which the encoder check previously missed. Videos the hardware encoder rejects, such as frames wider than 4096 pixels, are converted in software instead of failing.
 
 ## [0.7.10] - 2026-12-12
 

@@ -420,7 +420,9 @@ impl OpenedImage {
         self.preview_scale((rw, rh))
     }
 
-    fn preview_scale(&self, (rw, rh): (u32, u32)) -> u32 {
+    /// The DCT scale [`Self::decode_preview`] uses for `size`: the draft
+    /// scale, but also for RAW embedded JPEG previews (L4).
+    pub fn preview_scale(&self, (rw, rh): (u32, u32)) -> u32 {
         if self.container != Container::Jpeg || rw == 0 || rh == 0 {
             return 1;
         }

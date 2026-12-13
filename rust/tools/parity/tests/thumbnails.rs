@@ -2,10 +2,13 @@
 //! `dump_thumbnail_fixtures.py`) on every manifest item.
 //!
 //! - `scan`: `process_file`'s prepared thumbnail saved by
-//!   `save_thumbnail_image` → `prepare_photo_thumbnail` +
-//!   `save_thumbnail_image`.
+//!   `save_thumbnail_image` → `prepare_photo_thumbnail_from` with the full
+//!   decode the scan already made for the pHash + `save_thumbnail_image`.
 //! - `generate`: `generate_thumbnail` (photos re-decoded, videos via
-//!   ffmpeg).
+//!   ffmpeg). JPEGs at least twice the thumbnail size decode with DCT
+//!   scaling there (F90, L3; RAW embedded previews too, L4), so Python's
+//!   full decode is not reproduced: those may differ up to a mean of
+//!   [`SCALED_MEAN_LIMIT`] per channel.
 //!
 //! Where the port fixes a Python bug (F90, no upscaling) the reference is
 //! Python with the same fix (`fixed`). Target: byte-identical JPEGs and the
@@ -24,9 +27,35 @@ struct Item<'a> {
 use image::RgbImage;
 use omoide_media::decode::{decode_jpeg_color, open_image};
 use omoide_media::ffmpeg::ensure_ffmpeg_available;
-use omoide_media::thumbnails::{generate_thumbnail, prepare_photo_thumbnail, save_thumbnail_image};
+use omoide_media::thumbnails::{
+    generate_thumbnail, prepare_photo_thumbnail_from, save_thumbnail_image, thumbnail_size,
+};
 use parity::{MediaKind, fixtures_dir, load_manifest};
 use serde_json::Value;
+
+/// Mean per-channel difference allowed for a regenerated thumbnail whose
+/// JPEG source decodes with DCT scaling. Before encoding the scaled
+/// thumbnails stay below 4 against the full decode (`omoide-media`'s
+/// `jpeg_preview` benchmark); here both sides are decoded thumbnail JPEGs,
+/// whose quantization adds to that.
+const SCALED_MEAN_LIMIT: f64 = 6.0;
+
+/// Whether `generate_thumbnail` decodes this photo with DCT scaling: the
+/// preview scale for twice the thumbnail size, in source orientation. This
+/// covers RAW embedded JPEG previews too (L4).
+fn scaled_decode(path: &Path, auto_rotate: bool) -> bool {
+    let Ok(opened) = open_image(path) else {
+        return false;
+    };
+    let (w, h) = opened.size();
+    let orientation = if auto_rotate { opened.orientation() } else { 1 };
+    let target = if matches!(orientation, 5..=8) {
+        thumbnail_size(h, w).map(|(tw, th)| (th, tw))
+    } else {
+        thumbnail_size(w, h)
+    };
+    target.is_some_and(|(tw, th)| opened.preview_scale((tw * 2, th * 2)) > 1)
+}
 
 fn diff(a: &RgbImage, b: &RgbImage) -> (f64, u8) {
     let mut sum = 0u64;
@@ -39,21 +68,25 @@ fn diff(a: &RgbImage, b: &RgbImage) -> (f64, u8) {
     (sum as f64 / a.as_raw().len() as f64, max)
 }
 
-/// Compares a written thumbnail with Python's; `None` when identical.
-fn compare(got_path: &Path, want_path: &Path) -> Option<String> {
+/// Compares a written thumbnail with Python's: `Ok(true)` when identical,
+/// `Ok(false)` when within `mean_limit`, otherwise the difference.
+fn compare(got_path: &Path, want_path: &Path, mean_limit: Option<f64>) -> Result<bool, String> {
     let got = std::fs::read(got_path).unwrap();
     let want = std::fs::read(want_path).unwrap();
     if got == want {
-        return None;
+        return Ok(true);
     }
     let (Some(g), Some(w)) = (decode_jpeg_color(&got), decode_jpeg_color(&want)) else {
-        return Some("undecodable".into());
+        return Err("undecodable".into());
     };
     if g.dimensions() != w.dimensions() {
-        return Some(format!("size {:?} vs {:?}", g.dimensions(), w.dimensions()));
+        return Err(format!("size {:?} vs {:?}", g.dimensions(), w.dimensions()));
     }
     let (mean, max) = diff(&g, &w);
-    Some(format!(
+    if mean_limit.is_some_and(|limit| mean <= limit) {
+        return Ok(false);
+    }
+    Err(format!(
         "bytes differ ({} vs {}), pixels mean {mean:.3} max {max}",
         got.len(),
         want.len()
@@ -88,18 +121,23 @@ fn thumbnails_match_python() {
     };
 
     let mut failures = Vec::new();
-    let (mut compared, mut identical) = (0, 0);
-    let mut check =
-        |failures: &mut Vec<String>, tag: String, rel: &str, row: &Value, want_file: &Path| {
-            compared += 1;
-            if Some(rel) != row["path"].as_str() {
-                failures.push(format!("{tag}: path {rel} vs {}", row["path"]));
-            }
-            match compare(&thumb_dir.join(rel), want_file) {
-                None => identical += 1,
-                Some(why) => failures.push(format!("{tag}: {why}")),
-            }
-        };
+    let (mut compared, mut identical, mut scaled) = (0, 0, 0);
+    let mut check = |failures: &mut Vec<String>,
+                     tag: String,
+                     rel: &str,
+                     row: &Value,
+                     want_file: &Path,
+                     mean_limit: Option<f64>| {
+        compared += 1;
+        if Some(rel) != row["path"].as_str() {
+            failures.push(format!("{tag}: path {rel} vs {}", row["path"]));
+        }
+        match compare(&thumb_dir.join(rel), want_file, mean_limit) {
+            Ok(true) => identical += 1,
+            Ok(false) => scaled += 1,
+            Err(why) => failures.push(format!("{tag}: {why}")),
+        }
+    };
     // Manifest items, then the generator's `extras`, numbered like Python.
     let mut items: Vec<(String, PathBuf, MediaKind)> = load_manifest(&root)
         .unwrap()
@@ -130,8 +168,12 @@ fn thumbnails_match_python() {
         if item.kind == MediaKind::Image && !is_video(item.path) {
             let scan = pick("scan");
             if scan["path"].is_string() {
+                // The scan reuses its pHash decode (`scan.rs`).
                 let thumb = open_image(item.path)
-                    .and_then(|o| prepare_photo_thumbnail(&o, auto_rotate))
+                    .and_then(|o| {
+                        let decoded = o.decode().ok();
+                        prepare_photo_thumbnail_from(&o, decoded, auto_rotate)
+                    })
                     .unwrap_or_else(|e| panic!("{}: {e}", item.id));
                 let rel = save_thumbnail_image(thumb_dir, folder_size, n, &thumb).unwrap();
                 check(
@@ -140,6 +182,7 @@ fn thumbnails_match_python() {
                     &rel,
                     scan,
                     &file("scan"),
+                    None,
                 );
             } else {
                 println!(
@@ -158,6 +201,8 @@ fn thumbnails_match_python() {
             is_video(item.path),
             auto_rotate,
         );
+        let mean_limit = (!is_video(item.path) && scaled_decode(item.path, auto_rotate))
+            .then_some(SCALED_MEAN_LIMIT);
         match (got, generate["path"].as_str()) {
             (Ok(rel), Some(_)) => check(
                 &mut failures,
@@ -165,13 +210,16 @@ fn thumbnails_match_python() {
                 &rel,
                 generate,
                 &file("gen"),
+                mean_limit,
             ),
             (Err(e), None) => println!("{}: both failed ({e} / {})", item.id, generate["error"]),
             (got, _) => failures.push(format!("{}: generate {got:?} vs {}", item.id, generate)),
         }
     }
     drop(check);
-    println!("{identical}/{compared} thumbnails byte-identical");
+    println!(
+        "{identical}/{compared} thumbnails byte-identical, {scaled} DCT-scaled within mean {SCALED_MEAN_LIMIT}"
+    );
     for f in &failures {
         println!("  {f}");
     }
