@@ -101,6 +101,15 @@ elif mode=='reset':
             if not thumbnail.exists():
                 thumbnail.parent.mkdir(parents=True,exist_ok=True)
                 thumbnail.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="600" height="450"><rect width="600" height="450" fill="hsl({row["id"]*37%360},40%,35%)"/><circle cx="450" cy="90" r="55" fill="#ffd27a"/><path d="M0 450V310L180 120L410 450M200 450L410 220L600 370V450" fill="hsl({row["id"]*37%360},40%,60%)"/></svg>',encoding='utf-8')
+    # Missing-media path prefixes match whole folders (F165), so media
+    # 130-149 live in folders named after their ten.
+    with sqlite3.connect(db) as con:
+        for mid,old in con.execute('SELECT id,path FROM media WHERE id BETWEEN 130 AND 149').fetchall():
+            old=Path(old);new=old.parent/f'Search fixture {mid//10}'/old.name
+            assert new.resolve().is_relative_to((repo/'out/web-smoke/p5-10').resolve())
+            new.parent.mkdir(exist_ok=True)
+            if not new.exists():shutil.copyfile(old,new)
+            con.execute('UPDATE media SET path=? WHERE id=?',(str(new),mid))
 elif mode=='complete-organize':
     stamp=datetime.now().isoformat(sep=' ',timespec='microseconds')
     with sqlite3.connect(db) as con:con.execute("INSERT OR REPLACE INTO processingtask(id,task_type,status,total,processed,created_at,finished_at) VALUES('organize-fast','build_events','completed',1,1,?,?)",(stamp,stamp))

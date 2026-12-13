@@ -13,7 +13,7 @@ const api = p => fetch(base+p).then(r=>r.json());
 const settings = await api('/api/config/');
 assert.equal(path.resolve(settings.general.data_dir).toLowerCase(), path.resolve(root,'out/web-smoke/p5-8/appdata/omoide').toLowerCase());
 assert.deepEqual(settings.general.media_dirs, []);
-execFileSync(path.join(root,'.venv',process.platform==='win32'?'Scripts/python.exe':'bin/python'), [fileURLToPath(new URL('./people-fixture.py',import.meta.url)), 'reset']);
+execFileSync(process.env.OMOIDE_TEST_PYTHON || path.join(root,'.venv',process.platform==='win32'?'Scripts/python.exe':'bin/python'), [fileURLToPath(new URL('./people-fixture.py',import.meta.url)), 'reset']);
 const browser = await chromium.launch({channel:'chrome',headless:true});
 const context = await browser.newContext({viewport:{width:1440,height:900}});
 await context.route('**/api/config/', async route => {

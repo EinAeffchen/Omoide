@@ -22,6 +22,7 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Fixed
 
+- Narrowing the window while deep in a large library no longer makes the page scroll on its own.
 - Saving configuration applies it immediately. Profile changes wait for queued and active work, while paused runs stay with the profile that created them.
 - Repeated task requests reuse an equivalent queued or running job. Cancelling returns the saved task status and progress, and keeps results already written to the library.
 - Database upgrades preserve existing tag feedback and can resume after a partial upgrade. Startup and profile switching now report incompatible databases before using them.

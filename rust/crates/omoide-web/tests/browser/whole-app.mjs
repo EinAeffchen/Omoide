@@ -22,7 +22,7 @@ while(['pending','running'].includes(mlTask.status)&&Date.now()<deadline){await 
 assert.equal(mlTask.status,'completed');assert.equal(mlTask.processed,3);assert.equal(mlTask.failure_count,0);
 const fixture=JSON.parse(await readFile(path.join(root,'out/web-smoke/p5-13/whole-app.json'),'utf8'));
 assert(path.resolve(fixture.upload).startsWith(path.resolve(root,'out/web-smoke/p5-13')+path.sep));
-const python=path.join(root,'.venv',process.platform==='win32'?'Scripts/python.exe':'bin/python');
+const python=process.env.OMOIDE_TEST_PYTHON || path.join(root,'.venv',process.platform==='win32'?'Scripts/python.exe':'bin/python');
 // Require actual normalized vectors written by the real worker, not UI fixtures.
 const vectors=JSON.parse(execFileSync(python,['-c',`import json,sqlite3,struct,math,sqlite_vec
 c=sqlite3.connect(${JSON.stringify(path.join(root,'out/web-smoke/p5-13/appdata/omoide/database/omoide.db'))})

@@ -58,7 +58,9 @@ pub fn WindowedMediaGrid(
         value.end.min(count)
     };
     let start = value.start.min(end);
-    rsx! {div{id,onmounted:move |_|mounted.set(true),"data-loaded-count":"{count}",
+    // Scroll anchoring would chase the cards this window swaps out and
+    // scroll on its own after a column change, so the spacers own position.
+    rsx! {div{id,style:"overflow-anchor:none",onmounted:move |_|mounted.set(true),"data-loaded-count":"{count}",
         div{style:"height:{value.top}px",aria_hidden:"true"}
         div{class:"media-grid",aria_label:crate::i18n::tr("Media gallery, items {0} through {1} of {2}", &[("0", format!("{:}", start+1)), ("1", format!("{:}", end)), ("2", format!("{:}", count))]),
             for item in &items[start..end]{MediaCard{key:"{item.id}",media:item.clone(),list_key:list_key.clone(),navigation_ids:ids.clone()}}

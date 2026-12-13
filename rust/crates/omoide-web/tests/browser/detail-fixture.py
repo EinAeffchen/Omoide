@@ -82,8 +82,11 @@ elif mode=='reset':
                 columns=list(row)
                 con.execute('INSERT INTO '+table+'('+','.join(columns)+') VALUES('+','.join('?' for _ in columns)+')',[row[c] for c in columns])
         con.execute('DELETE FROM processingtask')
-    for mid in (29,30):
+    # Faces reuse their media's thumbnail file, and deleting a face removes
+    # its thumbnail, so every fixture thumbnail is restored.
+    for mid in range(1,31):
         (root/'.omoide/thumbnails'/f'0/旅行 & {mid}.svg').write_text(fixture_svg(mid),encoding='utf-8')
+    for mid in (29,30):
         (root/'fixture-media'/f'Photo {mid:02}.svg').write_text(fixture_svg(mid),encoding='utf-8')
 elif mode in ('complete-conversion','fail-conversion'):
     task_id=sys.argv[2]

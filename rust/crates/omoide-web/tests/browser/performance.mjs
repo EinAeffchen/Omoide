@@ -52,14 +52,17 @@ try {
     observer.disconnect();frames.sort((a,b)=>a-b);
     return {p50_ms:frames[120],p95_ms:frames[228],max_ms:frames.at(-1),long_tasks:longTasks.length,long_task_max_ms:Math.max(0,...longTasks),heap_mb:performance.memory?performance.memory.usedJSHeapSize/1024/1024:null};
   });
-  await page.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
-  await page.locator('.media-grid [data-media-id="1"]').waitFor();
+  // The toolbar is not sticky: reaching Select or Done scrolls to the top
+  // and unmounts the last cards, so scroll back down after each.
+  const toEnd=async()=>{await page.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));await page.locator('.media-grid [data-media-id="1"]').waitFor();};
   const last=page.locator('.media-grid [data-media-id="1"]');
-  const id=await last.getAttribute('data-media-id');
   await page.getByRole('button',{name:'Select',exact:true}).click();
+  await toEnd();
+  const id=await last.getAttribute('data-media-id');
   await last.getByRole('checkbox').click();
   assert.equal(await last.getByRole('checkbox').getAttribute('aria-checked'),'true');
   await page.getByRole('button',{name:'Done',exact:true}).click();
+  await toEnd();
   await last.getByRole('link').click();
   await page.getByRole('dialog',{name:'Media detail',exact:true}).waitFor();
   assert(new URL(page.url()).pathname.endsWith('/'+id));
