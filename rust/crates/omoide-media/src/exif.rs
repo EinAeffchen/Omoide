@@ -50,7 +50,7 @@ pub struct ImageExif(exif::Exif);
 pub fn read_image_exif(data: &[u8]) -> Option<ImageExif> {
     exif::Reader::new()
         .continue_on_error(true)
-        .read_from_container(&mut std::io::Cursor::new(data))
+        .read_from_container(&mut std::io::Cursor::new(crate::decode::tiff_magic(data)))
         .or_else(|e| e.distill_partial_result(|_| {}))
         .ok()
         .map(ImageExif)

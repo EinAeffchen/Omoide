@@ -198,7 +198,7 @@ fn open_raw(path: &Path, data: Vec<u8>) -> Result<OpenedImage, DecodeError> {
 fn raw_orientation(data: &[u8]) -> u32 {
     let value = exif::Reader::new()
         .continue_on_error(true)
-        .read_from_container(&mut std::io::Cursor::new(data))
+        .read_from_container(&mut std::io::Cursor::new(tiff_magic(data)))
         .or_else(|e| e.distill_partial_result(|_| {}))
         .ok()
         .and_then(|e| {
@@ -214,14 +214,31 @@ fn raw_orientation(data: &[u8]) -> u32 {
     }
 }
 
+/// Olympus ORF bytes with the plain TIFF magic (`IIRO`/`IIRS`/`MMOR` →
+/// `II*\0`/`MM\0*`), which EXIF readers require; other data unchanged.
+pub fn tiff_magic(data: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    let plain: &[u8] = match data.get(..4) {
+        Some([b'I', b'I', b'R', b'O' | b'S']) => b"II*\0",
+        Some(b"MMOR") => b"MM\0*",
+        _ => return std::borrow::Cow::Borrowed(data),
+    };
+    let mut copy = data.to_vec();
+    copy[..4].copy_from_slice(plain);
+    std::borrow::Cow::Owned(copy)
+}
+
 /// The largest baseline/progressive JPEG referenced by a TIFF-based RAW's
 /// IFDs (IFD chain, `SubIFDs`, `ExifIFD`): `JPEGInterchangeFormat` and
 /// single-strip JPEG-compressed images, sized by their own SOF; the first
 /// one wins a tie. Lossless JPEG (the raw data of CR2/DNG) is skipped.
 pub fn embedded_jpeg(data: &[u8]) -> Option<std::ops::Range<usize>> {
-    let big = match data.get(..4)? {
-        [b'I', b'I', 42, 0] => false,
-        [b'M', b'M', 0, 42] => true,
+    // ORF is TIFF with its own magic; only there the Olympus maker note is
+    // read, so every other format keeps LibRaw's IFD-only choice.
+    let (big, orf) = match data.get(..4)? {
+        [b'I', b'I', 42, 0] => (false, false),
+        [b'M', b'M', 0, 42] => (true, false),
+        [b'I', b'I', b'R', b'O' | b'S'] => (false, true),
+        [b'M', b'M', b'O', b'R'] => (true, true),
         _ => return None,
     };
     let u16_at = |o: usize| -> Option<u32> {
@@ -289,6 +306,7 @@ pub fn embedded_jpeg(data: &[u8]) -> Option<std::ops::Range<usize>> {
         let (mut jif, mut jif_len) = (None, None);
         let (mut strips, mut strip_counts, mut compression) = (Vec::new(), Vec::new(), 0);
         let mut children = Vec::new();
+        let mut maker_note = None;
         for i in 0..count as usize {
             let at = ifd + 2 + 12 * i;
             let (Some(tag), Some(typ), Some(n)) = (u16_at(at), u16_at(at + 2), u32_at(at + 4))
@@ -303,7 +321,13 @@ pub fn embedded_jpeg(data: &[u8]) -> Option<std::ops::Range<usize>> {
                 513 => jif = v.first().copied(),
                 514 => jif_len = v.first().copied(),
                 330 | 34665 => children.extend(v.iter().map(|&o| o as usize)),
+                37500 if orf && n > 16 => maker_note = u32_at(at + 8).map(|o| o as usize),
                 _ => {}
+            }
+        }
+        if let Some(note) = maker_note {
+            for (offset, length) in olympus_previews(data, note, big, &u16_at, &u32_at) {
+                consider(offset, length);
             }
         }
         if let (Some(o), Some(l)) = (jif, jif_len) {
@@ -318,6 +342,59 @@ pub fn embedded_jpeg(data: &[u8]) -> Option<std::ops::Range<usize>> {
         queue.extend(children.into_iter().rev());
     }
     best.map(|(_, range)| range)
+}
+
+/// The JPEGs an Olympus maker note points to, like LibRaw: `ThumbnailImage`
+/// (0x0100) and CameraSettings' (0x2020) `PreviewImageStart`/`Length`
+/// (0x0101/0x0102). Offsets are relative to the note, or to the TIFF header
+/// for the oldest `OLYMP\0` form; a note in the other byte order is skipped.
+fn olympus_previews(
+    data: &[u8],
+    note: usize,
+    big: bool,
+    u16_at: &dyn Fn(usize) -> Option<u32>,
+    u32_at: &dyn Fn(usize) -> Option<u32>,
+) -> Vec<(u32, u32)> {
+    let order: &[u8] = if big { b"MM" } else { b"II" };
+    let head = data.get(note..note + 16).unwrap_or_default();
+    let (ifd, base) = if head.starts_with(b"OM SYSTEM\0") && &head[12..14] == order {
+        (note + 16, note)
+    } else if head.starts_with(b"OLYMPUS\0") && &head[8..10] == order {
+        (note + 12, note)
+    } else if head.starts_with(b"OLYMP\0") {
+        (note + 8, 0)
+    } else {
+        return Vec::new();
+    };
+    let base = base as u32;
+    let entries = |ifd: usize| {
+        let count = u16_at(ifd).unwrap_or(0).min(512) as usize;
+        (0..count).filter_map(move |i| {
+            let at = ifd + 2 + 12 * i;
+            Some((u16_at(at)?, u32_at(at + 4)?, u32_at(at + 8)?))
+        })
+    };
+    let mut found = Vec::new();
+    for (tag, n, value) in entries(ifd) {
+        match tag {
+            0x0100 if n > 4 => found.push((base.saturating_add(value), n)),
+            0x2020 => {
+                let (mut start, mut length) = (None, None);
+                for (tag, _, value) in entries(base.saturating_add(value) as usize) {
+                    match tag {
+                        0x0101 => start = Some(value),
+                        0x0102 => length = Some(value),
+                        _ => {}
+                    }
+                }
+                if let (Some(start), Some(length)) = (start, length) {
+                    found.push((base.saturating_add(start), length));
+                }
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 /// Width and height from a JPEG's SOF0/1/2 marker; `None` for other (e.g.
@@ -819,6 +896,70 @@ mod tests {
         let range = embedded_jpeg(&data).unwrap();
         assert_eq!(&data[range], &large[..]);
         assert_eq!(embedded_jpeg(b"not a tiff"), None);
+    }
+
+    /// VERIFY-2: ORF (own TIFF magic) keeps its large preview in the Olympus
+    /// maker note's CameraSettings, relative to the note, as LibRaw reads it.
+    /// Plain TIFF RAW ignores maker notes, so its choice is unchanged.
+    #[test]
+    fn embedded_jpeg_reads_olympus_maker_note_preview() {
+        let jpeg = |w: u32, h: u32| {
+            let mut out = Vec::new();
+            DynamicImage::ImageRgb8(RgbImage::new(w, h))
+                .write_to(&mut std::io::Cursor::new(&mut out), ImageFormat::Jpeg)
+                .unwrap();
+            out
+        };
+        let (small, large) = (jpeg(16, 8), jpeg(64, 32));
+        let entry = |tag: u16, typ: u16, count: u32, value: u32| {
+            let mut e = Vec::new();
+            e.extend(tag.to_le_bytes());
+            e.extend(typ.to_le_bytes());
+            e.extend(count.to_le_bytes());
+            e.extend(value.to_le_bytes());
+            e
+        };
+        let ifd = |entries: Vec<Vec<u8>>| {
+            let mut out = (entries.len() as u16).to_le_bytes().to_vec();
+            out.extend(entries.concat());
+            out.extend(0u32.to_le_bytes());
+            out
+        };
+        let ifd_len = |n: u32| 2 + 12 * n + 4;
+        // header | IFD0 | Exif IFD | note (header, maker IFD, CameraSettings) | small | large
+        let exif_at = 8 + ifd_len(3);
+        let note_at = exif_at + ifd_len(1);
+        let note_len = 16 + ifd_len(1) + ifd_len(3);
+        let small_at = note_at + note_len;
+        let large_at = small_at + small.len() as u32;
+        let mut data = b"IIRO".to_vec();
+        data.extend(8u32.to_le_bytes());
+        data.extend(ifd(vec![
+            entry(34665, 4, 1, exif_at),
+            entry(513, 4, 1, small_at),
+            entry(514, 4, 1, small.len() as u32),
+        ]));
+        data.extend(ifd(vec![entry(37500, 7, note_len, note_at)]));
+        data.extend(b"OM SYSTEM\0\0\0II\x04\0");
+        let settings = 16 + ifd_len(1); // relative to the note
+        data.extend(ifd(vec![entry(0x2020, 13, 1, settings)]));
+        data.extend(ifd(vec![
+            entry(0x0100, 4, 1, 1),
+            entry(0x0101, 4, 1, large_at - note_at),
+            entry(0x0102, 4, 1, large.len() as u32),
+        ]));
+        assert_eq!(data.len() as u32, small_at);
+        data.extend(&small);
+        data.extend(&large);
+        let range = embedded_jpeg(&data).unwrap();
+        assert_eq!(&data[range], &large[..]);
+        let plain = tiff_magic(&data);
+        assert_eq!(&plain[..4], b"II*\0");
+        assert_eq!(&data[embedded_jpeg(&plain).unwrap()], &small[..]);
+        assert!(matches!(
+            tiff_magic(b"II*\0"),
+            std::borrow::Cow::Borrowed(_)
+        ));
     }
 
     /// L4: a RAW embedded JPEG keeps Python's full-size `decode`/`draft`
