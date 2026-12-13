@@ -151,6 +151,11 @@ impl Drop for Cleanup<'_> {
 /// `<target stem>.partial.mp4`, replaced onto `target` on success; progress
 /// in percent (≤ 99) from `-progress pipe:1`'s `out_time_us`. A cancel
 /// (checked per progress line) kills ffmpeg.
+///
+/// A hardware encoder that fails on a file (size limits, session caps,
+/// unsupported input) is retried once with software decoding and `libx264`,
+/// which is what every conversion used before the encoder probe was fixed
+/// (F80).
 pub fn convert_file(
     ffmpeg: Option<&Path>,
     accel: &AccelConfig,
@@ -162,13 +167,46 @@ pub fn convert_file(
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let partial = partial_path(target);
-    let duration_us = duration_seconds(source) * 1_000_000.0;
     let ffmpeg = ffmpeg.ok_or_else(|| {
         ConversionError::Failed(
             "ffmpeg is required to convert videos but could not be located.".into(),
         )
     })?;
+    let duration_us = duration_seconds(source) * 1_000_000.0;
+    let attempt = |accel: &AccelConfig, progress: Option<&mut dyn FnMut(i64)>| {
+        run_conversion(
+            ffmpeg,
+            accel,
+            source,
+            target,
+            duration_us,
+            progress,
+            cancelled,
+        )
+    };
+    match attempt(accel, on_progress.as_mut().map(|f| &mut **f as _)) {
+        Err(ConversionError::Failed(error)) if accel.video_encoder.is_some() && !cancelled() => {
+            tracing::warn!(
+                encoder = accel.video_encoder.as_deref(),
+                source = %source.display(),
+                "Hardware conversion failed, retrying with libx264: {error}"
+            );
+            attempt(&AccelConfig::default(), on_progress)
+        }
+        result => result,
+    }
+}
+
+fn run_conversion(
+    ffmpeg: &Path,
+    accel: &AccelConfig,
+    source: &Path,
+    target: &Path,
+    duration_us: f64,
+    mut on_progress: Option<&mut dyn FnMut(i64)>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), ConversionError> {
+    let partial = partial_path(target);
     let mut cmd = silent_command(ffmpeg);
     cmd.arg("-nostdin")
         .args(&accel.hwaccel_args)
@@ -294,6 +332,66 @@ pub fn stream_converted(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn clip(dir: &Path, name: &str, size: &str) -> Option<(PathBuf, PathBuf)> {
+        let ffmpeg = crate::ffmpeg::which("ffmpeg")?;
+        let path = dir.join(name);
+        let status = std::process::Command::new(&ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"])
+            .arg(format!("testsrc2=s={size}:r=10:d=1"))
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(&path)
+            .status()
+            .ok()?;
+        status.success().then_some((ffmpeg, path))
+    }
+
+    fn video_size(path: &Path) -> (i64, i64) {
+        let info = ffprobe_json(path, FFPROBE_TIMEOUT).unwrap();
+        let stream = &info["streams"][0];
+        (
+            stream["width"].as_i64().unwrap(),
+            stream["height"].as_i64().unwrap(),
+        )
+    }
+
+    #[test]
+    fn failed_hardware_encoder_falls_back_to_libx264() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((ffmpeg, source)) = clip(dir.path(), "in.mp4", "64x48") else {
+            return;
+        };
+        let broken = AccelConfig {
+            hwaccel_args: Vec::new(),
+            video_encoder: Some("h264_not_an_encoder".into()),
+        };
+        let target = dir.path().join("out/1.mp4");
+        convert_file(Some(&ffmpeg), &broken, &source, &target, None, &|| false).unwrap();
+        assert_eq!(video_size(&target), (64, 48));
+        assert!(!partial_path(&target).exists());
+        // a cancelled conversion is not retried
+        let cancelled = dir.path().join("out/2.mp4");
+        assert!(convert_file(Some(&ffmpeg), &broken, &source, &cancelled, None, &|| true).is_err());
+        assert!(!cancelled.exists());
+    }
+
+    /// L2: real conversions with the encoder the probe selects on this host;
+    /// a frame wider than NVENC's 4096 px limit takes the software fallback.
+    #[test]
+    fn detected_hardware_encoder_converts_and_falls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((ffmpeg, normal)) = clip(dir.path(), "normal.mp4", "1280x720") else {
+            return;
+        };
+        let accel = crate::accel::get_ffmpeg_accel_config(true, || Some(ffmpeg.clone()));
+        eprintln!("selected {accel:?}");
+        let (_, wide) = clip(dir.path(), "wide.mp4", "4608x256").unwrap();
+        for (source, size) in [(normal, (1280, 720)), (wide, (4608, 256))] {
+            let target = dir.path().join("out").join(source.file_name().unwrap());
+            convert_file(Some(&ffmpeg), &accel, &source, &target, None, &|| false).unwrap();
+            assert_eq!(video_size(&target), size);
+        }
+    }
 
     #[test]
     fn python_path_parts() {
