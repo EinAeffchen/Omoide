@@ -143,6 +143,27 @@ async fn api_fallback_and_frontend_deep_links() {
         assert_eq!(headers[header::CONTENT_TYPE], "application/json");
         assert!(body.is_empty());
     }
+    // unknown API paths are 404 for every method, wrong trailing slash included
+    for (method, uri) in [
+        ("POST", "/api/nope"),
+        ("DELETE", "/api/media/1/"),
+        ("PUT", "/api/media/1/stream/"),
+    ] {
+        let (status, _, body) = f
+            .send(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+        assert_eq!(json_of(&body), json!({"detail": "Not Found"}));
+    }
+    // existing API paths answer real requests; the right path keeps working
+    let (status, _, _) = f.get("/api/media/1").await;
+    assert_eq!(status, StatusCode::OK);
     for (method, uri) in [("DELETE", "/some/page"), ("POST", "/api/media/1/stream")] {
         let (status, headers, body) = f
             .send(
@@ -305,10 +326,11 @@ async fn presentation_guard_after_routing() {
     // reads and the app's 405s are unaffected
     let (status, _, _) = f.get("/api/media/1/converted").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, _, _) = f
+    let (status, _, body) = f
         .send(Request::post("/api/nope").body(Body::empty()).unwrap())
         .await;
-    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(json_of(&body), json!({"detail": "Not Found"}));
     f.set_presentation(false);
     assert_eq!(call("POST", "/w/1").await.unwrap().status(), StatusCode::OK);
 }

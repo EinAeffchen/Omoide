@@ -71,24 +71,50 @@ pub(crate) const NEWEST_FIRST: [SortKey; 2] = [
 pub(crate) const USABLE_COVER: &str = "media.missing_since IS NULL AND \
     media.processing_error IS NULL AND trim(media.thumbnail_path) <> ''";
 
+/// The trimmed, non-empty `tags` values. Each is one tag name or, when no tag
+/// has exactly that name, a comma-separated list (see [`bind_tag_filters`]).
 pub(crate) fn tag_filters(query: &QueryMap) -> BTreeSet<&str> {
     query
         .get_all("tags")
         .into_iter()
-        .flat_map(|tags| tags.split(','))
         .map(str::trim)
         .filter(|tag| !tag.is_empty())
         .collect()
 }
 
+/// Media carrying any of the filter tags, each media once. An exact tag
+/// name wins, so names containing commas stay filterable; otherwise a value
+/// is split on commas as the parameter's documentation describes.
 pub(crate) fn bind_tag_filters(query: &mut QueryBuilder<Sqlite>, tags: &BTreeSet<&str>) {
     if tags.is_empty() {
         return;
     }
-    query.push(" AND EXISTS (SELECT 1 FROM mediataglink JOIN tag ON tag.id = mediataglink.tag_id WHERE mediataglink.media_id = media.id AND tag.name IN (");
-    let mut list = query.separated(", ");
-    for &tag in tags {
-        list.push_bind(tag.to_owned());
+    query.push(
+        " AND EXISTS (SELECT 1 FROM mediataglink JOIN tag ON tag.id = mediataglink.tag_id \
+         WHERE mediataglink.media_id = media.id AND (",
+    );
+    for (i, &value) in tags.iter().enumerate() {
+        if i > 0 {
+            query.push(" OR ");
+        }
+        query.push("tag.name = ").push_bind(value.to_owned());
+        let parts: BTreeSet<&str> = value
+            .split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty() && *part != value)
+            .collect();
+        if parts.is_empty() {
+            continue;
+        }
+        query
+            .push(" OR (NOT EXISTS (SELECT 1 FROM tag AS exact WHERE exact.name = ")
+            .push_bind(value.to_owned())
+            .push(") AND tag.name IN (");
+        let mut list = query.separated(", ");
+        for part in parts {
+            list.push_bind(part.to_owned());
+        }
+        query.push("))");
     }
     query.push("))");
 }

@@ -291,6 +291,49 @@ async fn duplicate_file_resolution_retains_read_only_members() {
         2
     );
     assert!(files[0].is_file() && !files[1].exists() && files[2].is_file());
+
+    // a writable member whose file cannot be removed keeps its record and
+    // the group, and is reported as failed rather than deleted
+    let stuck = writable.join("stuck.jpg");
+    std::fs::create_dir_all(stuck.join("inside")).unwrap();
+    sqlx::query("UPDATE media SET path = ? WHERE id = 4")
+        .bind(stuck.to_string_lossy())
+        .execute(&f.state.pool())
+        .await
+        .unwrap();
+    f.exec("INSERT INTO duplicategroup (id, created_at) VALUES (9, '2026-03-01 00:00:00.000000')")
+        .await;
+    f.exec("INSERT INTO duplicatemedia (group_id, media_id) VALUES (9, 1), (9, 4)")
+        .await;
+    let (status, _, result) = f
+        .json(
+            "POST",
+            "/api/duplicates/resolve",
+            json!({"group_id": 9, "action": "DELETE_FILES", "master_media_id": 1}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (
+            result["failed_files"].as_i64(),
+            result["deleted_files"].as_i64(),
+            result["skipped_read_only"].as_i64(),
+            result["group_remaining"].as_bool(),
+        ),
+        (Some(1), Some(0), Some(0), Some(true))
+    );
+    assert_eq!(
+        result["message"],
+        "Group 9 still contains unresolved duplicates."
+    );
+    assert_eq!(
+        count(&f, "SELECT count(*) FROM media WHERE id = 4").await,
+        1
+    );
+    assert_eq!(
+        count(&f, "SELECT count(*) FROM duplicatemedia WHERE group_id = 9").await,
+        2
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

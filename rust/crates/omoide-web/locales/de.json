@@ -1081,6 +1081,7 @@
   "{0} media · {1} people": "{0} Medien · {1} Personen",
   "{0} missing items · {1} selected": "{0} fehlende Elemente · {1} ausgewählt",
   "{0} read-only files were skipped.": "{0} schreibgeschützte Dateien wurden übersprungen.",
+  "{0} files could not be deleted. The group stays open for review.": "{0} Dateien konnten nicht gelöscht werden. Die Gruppe bleibt zur Prüfung offen.",
   "{0} selected": "{0} ausgewählt",
   "{0} started": "{0} gestartet",
   "{0} started (reprocessing all files)": "{0} gestartet (alle Dateien werden erneut verarbeitet)",

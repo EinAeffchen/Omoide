@@ -168,6 +168,20 @@ async fn faces_create_assign_detach_and_delete() {
     let (_, _, r) = f.get("/api/faces/orphans?limit=1").await;
     assert_eq!(ids(&r), [11]);
     assert!(r["next_cursor"].is_string());
+
+    // a thumbnail that cannot be removed doesn't hide the committed deletion
+    std::fs::create_dir_all(thumbs.join("faces/11.jpg/locked")).unwrap();
+    let (status, _, r) = f.delete("/api/faces/?face_ids=11").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        r,
+        json!({
+            "message": "Faces deleted. Some thumbnails could not be removed.",
+            "thumbnail_cleanup_failures": 1,
+        })
+    );
+    let (_, _, r) = f.get("/api/faces/orphans").await;
+    assert!(!ids(&r).contains(&11));
 }
 
 #[tokio::test(flavor = "multi_thread")]

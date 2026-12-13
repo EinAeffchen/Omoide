@@ -173,6 +173,32 @@ async fn events_page_rename_and_convert() {
     assert_eq!(ids(&page), [1]);
     // no cover: the newest capture's thumbnail
     assert_eq!(page["items"][0]["cover_thumbnail"], "media/0/2.jpg");
+    // an explicit cover wins while usable; a missing, broken or
+    // thumbnail-less one falls back like no cover at all
+    f.exec("UPDATE event SET cover_media_id = 1 WHERE id = 1")
+        .await;
+    let (_, _, page) = f.get(&format!("/api/events?limit=1&cursor={cursor}")).await;
+    assert_eq!(page["items"][0]["cover_thumbnail"], "media/0/1.jpg");
+    for broken in [
+        "missing_since = '2026-03-01 00:00:00.000000'",
+        "processing_error = 'broken'",
+        "thumbnail_path = ''",
+    ] {
+        f.exec(&format!("UPDATE media SET {broken} WHERE id = 1"))
+            .await;
+        let (_, _, page) = f.get(&format!("/api/events?limit=1&cursor={cursor}")).await;
+        assert_eq!(
+            page["items"][0]["cover_thumbnail"], "media/0/2.jpg",
+            "{broken}"
+        );
+        f.exec(
+            "UPDATE media SET missing_since = NULL, processing_error = NULL, \
+             thumbnail_path = 'media/0/1.jpg' WHERE id = 1",
+        )
+        .await;
+    }
+    f.exec("UPDATE event SET cover_media_id = NULL WHERE id = 1")
+        .await;
     let (status, _, _) = f.get("/api/events?limit=101").await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 

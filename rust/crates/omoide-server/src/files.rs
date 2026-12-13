@@ -204,15 +204,11 @@ pub fn runtime_config_script(state: &AppState) -> String {
     )
 }
 
-/// Unmatched API paths return the same error shape as API handlers.
-/// Unmatched frontend GET and HEAD paths serve the SPA.
+/// Unmatched API paths return the same JSON 404 as API handlers, whatever
+/// the method (an existing path with the wrong method never gets here: its
+/// router answers 405 with that path's `Allow`). Unmatched frontend GET and
+/// HEAD paths serve the SPA, other methods a 405.
 pub async fn fallback(State(state): State<Arc<AppState>>, req: Request<Body>) -> Response {
-    if !matches!(*req.method(), Method::GET | Method::HEAD) {
-        let mut r = method_not_allowed();
-        r.headers_mut()
-            .insert(header::ALLOW, HeaderValue::from_static("GET"));
-        return r;
-    }
     let path = req.uri().path();
     if path == "/api" || path.starts_with("/api/") {
         let response = ApiError::not_found("Not Found").into_response();
@@ -221,6 +217,12 @@ pub async fn fallback(State(state): State<Arc<AppState>>, req: Request<Body>) ->
         } else {
             response
         };
+    }
+    if !matches!(*req.method(), Method::GET | Method::HEAD) {
+        let mut r = method_not_allowed();
+        r.headers_mut()
+            .insert(header::ALLOW, HeaderValue::from_static("GET"));
+        return r;
     }
     let index = state.settings().general.static_dir.join("index.html");
     // F139: read as UTF-8 (Python uses the locale encoding); text mode's

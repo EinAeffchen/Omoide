@@ -1081,6 +1081,7 @@
   "{0} media · {1} people": "{0}件のメディア · {1}人",
   "{0} missing items · {1} selected": "紛失{0}件 · {1}件選択中",
   "{0} read-only files were skipped.": "読み取り専用の{0}ファイルをスキップしました。",
+  "{0} files could not be deleted. The group stays open for review.": "{0}件のファイルを削除できませんでした。グループは確認のため残ります。",
   "{0} selected": "{0}件選択中",
   "{0} started": "{0}を開始しました",
   "{0} started (reprocessing all files)": "{0}を開始しました（すべてのファイルを再処理）",

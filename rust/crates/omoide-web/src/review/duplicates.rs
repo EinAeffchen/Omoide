@@ -51,7 +51,7 @@ pub fn DuplicatesPage() -> Element {
         div{class:"library-toolbar",Select{id:"duplicates-sort",label:crate::i18n::t("Sort duplicates"),value:sort(),options:vec![Choice::new("count",crate::i18n::t("Most files")),Choice::new("size",crate::i18n::t("Largest total size"))],onchange:move |v:String|{save_preference("duplicatesSortBy",&v);sort.set(v);}}Select{id:"duplicates-type",label:crate::i18n::t("Media type"),value:media_type(),options:vec![Choice::new("",crate::i18n::t("All")),Choice::new("image",crate::i18n::t("Images")),Choice::new("video",crate::i18n::t("Videos"))],onchange:move |v:String|{save_preference("duplicatesMediaType",&v);media_type.set(v);}}Select{id:"duplicates-count",label:crate::i18n::t("Minimum group size"),value:minimum().to_string(),options:(2..=5).map(|v|Choice::new(v.to_string(),v.to_string())).collect(),onchange:move |v:String|{if let Ok(v)=v.parse(){minimum.set(v);}}}Button{variant:ButtonVariant::Quiet,disabled:state.loading,onclick:move |_|revision+=1,{crate::i18n::t("Refresh duplicates")}}}
         if !notice().is_empty(){p{role:"status","{notice}"}}
         if state.initialized && state.items.is_empty(){p{{crate::i18n::t("No duplicate groups match these filters.")}}}
-        InfiniteList{item_count:state.items.len(),has_more:pager.has_more(),loading:state.loading,error:state.error,cursor_key:pager.cursor_key(),onloadmore:move |_|pager.more(),for group in state.items{DuplicateGroupCard{key:"{group.group_id}",group,onresolved:move |value:serde_json::Value|{let skipped=value["skipped_read_only"].as_i64().unwrap_or_default();notice.set(if skipped>0{crate::i18n::tr("{0} read-only files were skipped.", &[("0", format!("{:}", skipped))])}else{crate::i18n::t("Duplicate group resolved.")});revision+=1;}}}}
+        InfiniteList{item_count:state.items.len(),has_more:pager.has_more(),loading:state.loading,error:state.error,cursor_key:pager.cursor_key(),onloadmore:move |_|pager.more(),for group in state.items{DuplicateGroupCard{key:"{group.group_id}",group,onresolved:move |value:serde_json::Value|{notice.set(resolve_notice(&value).unwrap_or_else(||crate::i18n::t("Duplicate group resolved.")));revision+=1;}}}}
     }}
 }
 #[component]
@@ -77,9 +77,48 @@ fn DuplicateGroupCard(
             if !config.presentation_mode{div{class:"library-toolbar",for (key,label) in [("DELETE_FILES",{crate::i18n::t("Keep Master, Delete Rest (Files)")}),("DELETE_RECORDS",{crate::i18n::t("Keep Master, Delete Rest (Records)")}),("BLACKLIST_RECORDS",{crate::i18n::t("Keep Master, Blacklist Rest")}),("MARK_NOT_DUPLICATE",{crate::i18n::t("Keep All, Not Duplicates")})]{Button{variant:if key=="DELETE_FILES"{ButtonVariant::Danger}else{ButtonVariant::Secondary},disabled:group.items.is_empty(),onclick:move |_|{frozen_master.set(master());frozen_action.set(key.into());action.set(key.into());},"{label}"}}}}
             if !notice().is_empty(){p{role:"status","{notice}"}}
             div{class:"review-grid",for media in group.items{ReviewTile{key:"{media.id}",media:media.clone(),selected:master()==Some(media.id),ontoggle:move |id|master.set(Some(id)),radio_group:Some(format!("master-{id}")),ids:ids.clone(),caption:format!("{}×{} · {}",media.width.unwrap_or_default(),media.height.unwrap_or_default(),bytes(media.size.unwrap_or_default()))}}}
-            ActionDialog{open:!action().is_empty(),title:crate::i18n::t("Resolve duplicate group?"),path:"/api/duplicates/resolve",method:Method::Post,body:Some(json!({"group_id":id,"action":frozen_action(),"master_media_id":if frozen_action()=="MARK_NOT_DUPLICATE"{None}else{frozen_master()}})),valid:frozen_action()=="MARK_NOT_DUPLICATE" || frozen_master().is_some(),destructive:frozen_action()!="MARK_NOT_DUPLICATE",onclose:move |_|action.set(String::new()),ondone:move |value:serde_json::Value|{let skipped=value["skipped_read_only"].as_i64().unwrap_or_default();if skipped>0{notice.set(crate::i18n::tr("{0} read-only files were skipped.", &[("0", format!("{:}", skipped))]));}
+            ActionDialog{open:!action().is_empty(),title:crate::i18n::t("Resolve duplicate group?"),path:"/api/duplicates/resolve",method:Method::Post,body:Some(json!({"group_id":id,"action":frozen_action(),"master_media_id":if frozen_action()=="MARK_NOT_DUPLICATE"{None}else{frozen_master()}})),valid:frozen_action()=="MARK_NOT_DUPLICATE" || frozen_master().is_some(),destructive:frozen_action()!="MARK_NOT_DUPLICATE",onclose:move |_|action.set(String::new()),ondone:move |value:serde_json::Value|{if let Some(message)=resolve_notice(&value){notice.set(message);}
     if frozen_action()!="MARK_NOT_DUPLICATE"{invalidate.call(());}onresolved.call(value);},
                 if frozen_action()=="MARK_NOT_DUPLICATE"{p{{crate::i18n::t("Keep every file and remember that this group is not duplicates?")}}}else{p{{crate::i18n::tr("Keep master media {0}.", &[("0", format!("{:}", frozen_master().unwrap_or_default()))])}}p{match frozen_action().as_str(){"DELETE_FILES"=>crate::i18n::text("Permanently delete the other writable files and their records. Read-only files are skipped."),"DELETE_RECORDS"=>crate::i18n::text("Remove the other records. Files stay on disk and may be imported again."),_=>crate::i18n::text("Remove the other records and blacklist their paths. Files stay on disk.")}}p{{crate::i18n::t("This cannot be undone.")}}}
             }
         }}
+}
+
+/// Why a resolved group stays open: files that could not be deleted take
+/// precedence over read-only files that were skipped.
+fn resolve_notice(value: &serde_json::Value) -> Option<String> {
+    let failed = value["failed_files"].as_i64().unwrap_or_default();
+    let skipped = value["skipped_read_only"].as_i64().unwrap_or_default();
+    if failed > 0 {
+        Some(crate::i18n::tr(
+            "{0} files could not be deleted. The group stays open for review.",
+            &[("0", failed.to_string())],
+        ))
+    } else if skipped > 0 {
+        Some(crate::i18n::tr(
+            "{0} read-only files were skipped.",
+            &[("0", skipped.to_string())],
+        ))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_notice;
+    use serde_json::json;
+
+    #[test]
+    fn failed_deletions_explain_why_the_group_stays() {
+        assert_eq!(
+            resolve_notice(&json!({"failed_files": 1, "skipped_read_only": 2})).as_deref(),
+            Some("1 files could not be deleted. The group stays open for review.")
+        );
+        assert_eq!(
+            resolve_notice(&json!({"failed_files": 0, "skipped_read_only": 2})).as_deref(),
+            Some("2 read-only files were skipped.")
+        );
+        assert_eq!(resolve_notice(&json!({"message": "ok"})), None);
+    }
 }

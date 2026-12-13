@@ -28,6 +28,15 @@ async fn normalized_tag_filters_do_not_repeat_media_and_embedding_status_uses_ve
         let (_, _, next) = f.get(&format!("{query}&cursor={cursor}")).await;
         assert_eq!(ids(&next), [1]);
     }
+    // A tag whose name contains a comma is matched exactly, not split.
+    f.exec("INSERT INTO tag (id, name) VALUES (9, 'travel, spring')")
+        .await;
+    f.exec("INSERT INTO mediataglink (media_id, tag_id) VALUES (3, 9)")
+        .await;
+    let (_, _, exact) = f.get("/api/media/?tags=%20travel,%20spring%20").await;
+    assert_eq!(ids(&exact), [3]);
+    let (_, _, split) = f.get("/api/media/?tags=spring,travel").await;
+    assert_eq!(ids(&split), [2, 1]);
     let uri = "/api/media/2/processors/embedding_extractor";
     assert_eq!(f.get(uri).await.2["embeddings_created"], false);
     sqlx::query("INSERT INTO media_embeddings (media_id, embedding) VALUES (?, ?)")
