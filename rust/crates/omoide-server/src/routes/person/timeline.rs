@@ -12,7 +12,7 @@ use chrono::NaiveDate;
 use serde::Serialize;
 use sqlx::{QueryBuilder, Sqlite};
 
-use super::PERSON_MEDIA_IDS;
+use super::{PERSON_MEDIA_IDS, person_exists, person_not_found};
 use crate::body::Body;
 use crate::error::{ApiError, ApiResult};
 use crate::models::{MEDIA_COLUMNS, MediaPreview, MediaRow, rows_by_ids};
@@ -299,7 +299,11 @@ pub async fn create_person_event(
     let event_date = body.date(&mut checks, "event_date");
     let recurrence = body.opt_str(&mut checks, "recurrence");
     checks.finish()?;
-    let mut c = state.pool().acquire().await?;
+    let person_id = person_id.unwrap_or_default();
+    let mut c = state.pool().begin_with("BEGIN IMMEDIATE").await?;
+    if !person_exists(&mut c, person_id).await? {
+        return Err(person_not_found());
+    }
     let new_id: i64 = sqlx::query_scalar(
         "INSERT INTO timelineevent (id, title, description, event_date, recurrence, person_id) \
          VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
@@ -309,12 +313,13 @@ pub async fn create_person_event(
     .bind(description.flatten())
     .bind(event_date)
     .bind(recurrence.flatten())
-    .bind(person_id.unwrap_or_default())
+    .bind(person_id)
     .fetch_one(&mut *c)
     .await?;
     let event = event_by_id(&mut c, new_id)
         .await?
         .ok_or_else(|| ApiError::internal("new event vanished"))?;
+    c.commit().await?;
     Ok(Json(event))
 }
 
@@ -345,7 +350,10 @@ pub async fn update_person_event(
     };
     checks.finish()?;
     let (person_id, event_id) = (person_id.unwrap_or_default(), event_id.unwrap_or_default());
-    let mut c = state.pool().acquire().await?;
+    let mut c = state.pool().begin_with("BEGIN IMMEDIATE").await?;
+    if !person_exists(&mut c, person_id).await? {
+        return Err(person_not_found());
+    }
     let event = event_by_id(&mut c, event_id).await?;
     if event.is_none_or(|e| e.person_id != person_id) {
         return Err(ApiError::not_found("Event not found"));
@@ -370,6 +378,7 @@ pub async fn update_person_event(
     let event = event_by_id(&mut c, event_id)
         .await?
         .ok_or_else(|| ApiError::not_found("Event not found"))?;
+    c.commit().await?;
     Ok(Json(event))
 }
 
@@ -383,10 +392,16 @@ pub async fn delete_person_event(
     let person_id = checks.path_int("person_id", &person_id);
     let event_id = checks.path_int("event_id", &event_id);
     checks.finish()?;
+    let person_id = person_id.unwrap_or_default();
+    let mut tx = state.pool().begin_with("BEGIN IMMEDIATE").await?;
+    if !person_exists(&mut tx, person_id).await? {
+        return Err(person_not_found());
+    }
     sqlx::query("DELETE FROM timelineevent WHERE id = ? AND person_id = ?")
         .bind(event_id.unwrap_or_default())
-        .bind(person_id.unwrap_or_default())
-        .execute(&state.pool())
+        .bind(person_id)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(no_content())
 }

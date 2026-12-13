@@ -257,6 +257,34 @@ pub async fn paginate<T>(
 where
     T: for<'r> sqlx::FromRow<'r, SqliteRow> + Send + Unpin,
 {
+    fetch_page(c, select, from_where, bind_where, page, false).await
+}
+
+/// Return a continuation only if another row exists.
+pub async fn paginate_with_lookahead<T>(
+    c: &mut sqlx::SqliteConnection,
+    select: &str,
+    from_where: &str,
+    bind_where: impl FnOnce(&mut QueryBuilder<Sqlite>),
+    page: Page<'_>,
+) -> ApiResult<(Vec<T>, Option<String>)>
+where
+    T: for<'r> sqlx::FromRow<'r, SqliteRow> + Send + Unpin,
+{
+    fetch_page(c, select, from_where, bind_where, page, true).await
+}
+
+async fn fetch_page<T>(
+    c: &mut sqlx::SqliteConnection,
+    select: &str,
+    from_where: &str,
+    bind_where: impl FnOnce(&mut QueryBuilder<Sqlite>),
+    page: Page<'_>,
+    lookahead: bool,
+) -> ApiResult<(Vec<T>, Option<String>)>
+where
+    T: for<'r> sqlx::FromRow<'r, SqliteRow> + Send + Unpin,
+{
     let Page {
         keys,
         cursor,
@@ -274,9 +302,14 @@ where
         push_keyset_after(&mut q, keys, values);
     }
     q.push(order_by(keys));
-    q.push(" LIMIT ").push_bind(limit);
-    let rows: Vec<SqliteRow> = q.build().fetch_all(c).await?;
-    let next = if rows.len() as i64 == limit {
+    let fetch_limit = limit.saturating_add(i64::from(lookahead));
+    q.push(" LIMIT ").push_bind(fetch_limit);
+    let mut rows: Vec<SqliteRow> = q.build().fetch_all(c).await?;
+    let has_more = rows.len() as i64 == fetch_limit;
+    if has_more && lookahead {
+        rows.pop();
+    }
+    let next = if has_more {
         rows.last()
             .map(|r| encode_cursor(tag, row_key_values(r, keys)))
     } else {

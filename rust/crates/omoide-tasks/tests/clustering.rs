@@ -155,10 +155,10 @@ fn clusters_matches_and_links_persons() {
     let task = lib.task();
     lib.run(&task);
     let t = lib.row(&task);
-    // the leftover pass repoints the counts at its own work: one face left
+    // Eight seed rows and one leftover row share cumulative progress.
     assert_eq!(
         (t.status.as_str(), t.total, t.processed),
-        (status::COMPLETED, 1, 1)
+        (status::COMPLETED, 9, 9)
     );
 
     // (person, appearance_count, profile face's person)
@@ -180,9 +180,17 @@ fn clusters_matches_and_links_persons() {
          WHERE fe.person_id != f.person_id",
     );
     assert!(mirror.is_empty(), "face_embeddings mirrors face.person_id");
-    let centroids: Vec<(i64,)> =
-        lib.query("SELECT person_id FROM person_embeddings ORDER BY person_id");
-    assert_eq!(centroids, vec![(persons[0].0,), (persons[1].0,)]);
+    let centroids: Vec<(i64, Vec<u8>)> =
+        lib.query("SELECT person_id, embedding FROM person_embeddings ORDER BY person_id");
+    assert_eq!(
+        centroids.iter().map(|c| c.0).collect::<Vec<_>>(),
+        [persons[0].0, persons[1].0]
+    );
+    let component = f32::from_le_bytes(centroids[0].1[6 * 4..7 * 4].try_into().unwrap());
+    assert!(
+        component > 0.04,
+        "the leftover face contributes to the rebuilt centroid"
+    );
     let rels: Vec<(i64, i64, i64, Option<i64>)> = lib.query(
         "SELECT person_a_id, person_b_id, coappearance_count, last_media_id FROM person_relationship",
     );
@@ -197,6 +205,29 @@ fn clusters_matches_and_links_persons() {
          LEFT JOIN face f ON f.id = p.profile_face_id ORDER BY p.id",
     );
     assert_eq!(after, persons);
+}
+
+#[test]
+fn invalid_seed_page_does_not_hide_later_faces() {
+    let mut lib = library();
+    let face_settings = &mut Arc::make_mut(&mut lib.ctx.settings).face_recognition;
+    face_settings.cluster_batch_size = 4;
+    face_settings.person_min_face_count = 2;
+    lib.rt.block_on(async {
+        let mut connection = lib.pool.acquire().await.unwrap();
+        for face_id in 1..=4 {
+            put_face_embedding(&mut connection, face_id, &[0.0; DIM])
+                .await
+                .unwrap();
+        }
+    });
+    let task = lib.task();
+    lib.run(&task);
+    let counts: Vec<(i64,)> =
+        lib.query("SELECT appearance_count FROM person ORDER BY appearance_count");
+    assert_eq!(counts, [(2,), (3,)]);
+    let row = lib.row(&task);
+    assert_eq!((row.total, row.processed), (13, 13));
 }
 
 #[test]

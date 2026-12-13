@@ -195,24 +195,34 @@ pub async fn nearest_persons(
     .await
 }
 
-/// Whether the person exists.
-pub async fn person_exists(c: &mut SqliteConnection, person_id: i64) -> sqlx::Result<bool> {
-    let row: Option<i64> = sqlx::query_scalar("SELECT id FROM person WHERE id = ?")
-        .bind(person_id)
-        .fetch_optional(c)
-        .await?;
-    Ok(row.is_some())
-}
-
-/// `appearance_count` of the person (`None` when it does not exist).
-pub async fn appearance_count(
+/// Whether a surviving merge candidate already has a centroid.
+pub async fn merge_candidate(
     c: &mut SqliteConnection,
     person_id: i64,
-) -> sqlx::Result<Option<i64>> {
-    sqlx::query_scalar("SELECT appearance_count FROM person WHERE id = ?")
-        .bind(person_id)
-        .fetch_optional(c)
-        .await
+) -> sqlx::Result<Option<bool>> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM person_embeddings WHERE person_id = ?1)
+                        FROM person WHERE id = ?1",
+    )
+    .bind(person_id)
+    .fetch_optional(c)
+    .await
+}
+
+/// Appearance counts for the two people in one merge decision.
+pub async fn merge_appearance_counts(
+    c: &mut SqliteConnection,
+    a: i64,
+    b: i64,
+) -> sqlx::Result<Option<(i64, i64)>> {
+    sqlx::query_as(
+        "SELECT coalesce(a.appearance_count, 0), coalesce(b.appearance_count, 0)
+                    FROM person a CROSS JOIN person b WHERE a.id = ? AND b.id = ?",
+    )
+    .bind(a)
+    .bind(b)
+    .fetch_optional(c)
+    .await
 }
 
 /// `rebuild_person_relationships`: replaces `person_relationship` with the

@@ -1,6 +1,5 @@
 //! `app/api/places.py`: reverse-geocoded places by country and city.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Json;
@@ -10,7 +9,7 @@ use serde::Serialize;
 use crate::error::{ApiResult, ValidationItem};
 use crate::models::{CursorPage, MediaPreview};
 use crate::params::{Checks, QueryMap};
-use crate::routes::media::listing::{NEWEST_FIRST, preview_page};
+use crate::routes::media::listing::{NEWEST_FIRST, USABLE_COVER, preview_page};
 use crate::state::AppState;
 
 /// `PlaceCity`.
@@ -33,43 +32,25 @@ pub struct PlaceCountry {
 /// "Unknown"), largest first.
 pub async fn list_places(State(state): State<Arc<AppState>>) -> ApiResult<Json<Vec<PlaceCountry>>> {
     let mut c = state.pool().acquire().await?;
-    let rows: Vec<(Option<String>, String, i64)> = sqlx::query_as(
-        "SELECT exifdata.country, exifdata.city, count(exifdata.media_id) AS count_1 \
-         FROM exifdata JOIN media ON media.id = exifdata.media_id \
-         WHERE exifdata.city IS NOT NULL AND media.processing_error IS NULL \
-         AND media.missing_since IS NULL GROUP BY exifdata.country, exifdata.city \
-         ORDER BY count(exifdata.media_id) DESC",
-    )
-    .fetch_all(&mut *c)
-    .await?;
-    let mut covers: HashMap<(Option<String>, String), Option<String>> = HashMap::new();
-    // insertion-ordered like the dict
+    let rows: Vec<(Option<String>, String, i64, Option<String>)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "WITH groups AS (
+                 SELECT exifdata.country, exifdata.city, count(*) AS count
+                 FROM exifdata JOIN media ON media.id = exifdata.media_id
+                 WHERE exifdata.city IS NOT NULL AND media.processing_error IS NULL
+                 AND media.missing_since IS NULL GROUP BY exifdata.country, exifdata.city
+             )
+             SELECT groups.country, groups.city, groups.count,
+                 (SELECT media.thumbnail_path FROM media JOIN exifdata
+                  ON exifdata.media_id = media.id WHERE exifdata.city = groups.city
+                  AND exifdata.country IS groups.country AND {USABLE_COVER}
+                  ORDER BY media.created_at DESC, media.id DESC LIMIT 1)
+             FROM groups ORDER BY groups.count DESC, groups.country, groups.city"
+        )))
+        .fetch_all(&mut *c)
+        .await?;
     let mut grouped: Vec<(String, Vec<PlaceCity>)> = Vec::new();
-    for (country, city, count) in rows {
-        let key = (country.clone(), city.clone());
-        let cover = match covers.get(&key) {
-            Some(cover) => cover.clone(),
-            None => {
-                let country_sql = if country.is_some() {
-                    "exifdata.country = ?"
-                } else {
-                    "exifdata.country IS NULL"
-                };
-                let mut q = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                    "SELECT media.thumbnail_path FROM media JOIN exifdata ON \
-                     exifdata.media_id = media.id WHERE exifdata.city = ? AND {country_sql} \
-                     AND media.thumbnail_path IS NOT NULL ORDER BY media.created_at DESC \
-                     LIMIT ? OFFSET ?"
-                )))
-                .bind(city.clone());
-                if let Some(country) = &country {
-                    q = q.bind(country.clone());
-                }
-                let cover: Option<String> = q.bind(1).bind(0).fetch_optional(&mut *c).await?;
-                covers.insert(key, cover.clone());
-                cover
-            }
-        };
+    for (country, city, count, cover) in rows {
         let label = country
             .filter(|c| !c.is_empty())
             .unwrap_or_else(|| "Unknown".into());

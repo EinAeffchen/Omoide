@@ -114,7 +114,7 @@ async fn faces_create_assign_detach_and_delete() {
     std::fs::create_dir_all(thumbs.join("faces")).unwrap();
     std::fs::write(thumbs.join("faces/12.jpg"), b"x").unwrap();
 
-    // the orphan becomes a new person; the answer leaves the name out (F154)
+    // The orphan becomes a new person and the response includes the saved name.
     let (status, _, r) = f
         .json(
             "POST",
@@ -124,7 +124,7 @@ async fn faces_create_assign_detach_and_delete() {
         .await;
     assert_eq!(status, StatusCode::CREATED);
     let cy = r["id"].as_i64().unwrap();
-    assert_eq!(r["name"], Value::Null);
+    assert_eq!(r["name"], "Cy");
     let (_, _, r) = f.get(&format!("/api/person/{cy}")).await;
     assert_eq!(r["name"], "Cy");
     assert_eq!(r["profile_face_id"], 12);
@@ -370,8 +370,10 @@ async fn timeline_with_yearly_events() {
         .json("PUT", &format!("/api/person/6/events/{trip}"), json!({}))
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, _, _) = f.delete("/api/person/6/events/999").await;
+    let (status, _, _) = f.delete("/api/person/5/events/999").await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, _) = f.delete("/api/person/999/events/999").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 async fn timeline_pages(f: &common::Fixture, limit: usize) -> Vec<Value> {

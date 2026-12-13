@@ -74,7 +74,15 @@ fn discovery_and_accel_match_python() {
     let gpu = accel::get_ffmpeg_accel_config(true, || Some(ffmpeg.clone()));
     let cpu = accel::get_ffmpeg_accel_config(false, || Some(ffmpeg.clone()));
     eprintln!("accel: gpu {gpu:?}, cpu {cpu:?}");
-    assert_eq!(gpu, accel_config(&want["accel"]["gpu"]));
+    let want_gpu = accel_config(&want["accel"]["gpu"]);
+    match (&want_gpu.video_encoder, &gpu.video_encoder) {
+        // F80: Python probes 16×16, below NVENC's minimum frame size, so it
+        // can miss an encoder that Rust's 256×256 probe accepts.
+        (None, Some(encoder)) => {
+            assert!(strings(&want["encoders"]).contains(encoder), "{encoder}")
+        }
+        _ => assert_eq!(gpu, want_gpu),
+    }
     assert_eq!(cpu, accel_config(&want["accel"]["cpu"]));
 }
 

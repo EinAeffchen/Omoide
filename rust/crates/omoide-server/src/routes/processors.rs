@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::body::Body;
 use crate::error::{ApiError, ApiResult};
 use crate::launch::{TaskLaunch, create_and_run_task};
-use crate::models::{FaceRow, ProcessingTask, TagSimple, exif_of, faces_where, media_tags};
+use crate::models::{FaceRow, ProcessingTask, exif_of, faces_where, media_tags};
 use crate::params::Checks;
 use crate::state::AppState;
 
@@ -29,7 +29,8 @@ pub async fn get_processor(
     let media_id = checks.path_int("media_id", &media_id);
     checks.finish()?;
     let media_id = media_id.unwrap_or_default();
-    let mut c = state.pool().acquire().await?;
+    let _profile = state.profile_gate.read().await;
+    let mut c = state.pool().begin().await?;
     let value = match name.as_str() {
         "blur" => {
             let score: Option<Option<f64>> =
@@ -46,29 +47,22 @@ pub async fn get_processor(
             serde_json::to_value(exif_of(&mut c, media_id).await?).map_err(ApiError::internal)?
         }
         "embedding_extractor" => {
-            if let Some(selection) = omoide_db::clip_index::selection(&mut c).await? {
-                let index = match selection.active_id {
-                    Some(id) => Some(omoide_db::clip_index::lookup(&mut c, id).await?),
-                    None => None,
-                };
-                let covered = match index {
-                    Some(index) => omoide_db::clip_index::covered(&mut c, index, media_id).await?,
-                    None => false,
-                };
-                return Ok(Json(
-                    json!({"embeddings_created":covered,"model":index.map(|i| i.model)}),
-                ));
-            }
-
-            let tag: Option<TagSimple> = sqlx::query_as(
-                "SELECT tag.id, tag.name FROM tag \
-                 JOIN mediataglink AS mediataglink_1 ON tag.id = mediataglink_1.tag_id \
-                 JOIN media ON media.id = mediataglink_1.media_id WHERE media.id = ?",
-            )
-            .bind(media_id)
-            .fetch_optional(&mut *c)
-            .await?;
-            serde_json::to_value(tag).map_err(ApiError::internal)?
+            let index = omoide_db::clip_index::active(&mut c, state.settings().ai.clip_model)
+                .await?
+                .map(|(index, _)| index);
+            let covered = match index {
+                Some(index) if index.id() == 0 => {
+                    sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM media_embeddings WHERE media_id = ?)",
+                    )
+                    .bind(media_id)
+                    .fetch_one(&mut *c)
+                    .await?
+                }
+                Some(index) => omoide_db::clip_index::covered(&mut c, index, media_id).await?,
+                None => false,
+            };
+            json!({"embeddings_created": covered, "model": index.map(|i| i.model)})
         }
         "faces" => {
             let faces = faces_where(&mut c, "face.media_id = ?", media_id).await?;

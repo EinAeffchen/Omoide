@@ -92,6 +92,19 @@ async fn albums_validate_and_keep_covers_in_the_album() {
         ),
         (Some("Renamed"), Some("media/0/3.jpg"), Some("d"))
     );
+    f.exec("UPDATE media SET processing_error = 'broken' WHERE id = 3")
+        .await;
+    let (_, _, a) = f
+        .json(
+            "PATCH",
+            &format!("/api/albums/{id}"),
+            json!({"description": null}),
+        )
+        .await;
+    assert!(a["description"].is_null());
+    assert_eq!(a["cover_thumbnail"], "media/0/1.jpg");
+    f.exec("UPDATE media SET processing_error = NULL WHERE id = 3")
+        .await;
     // the album page: newest capture first
     let (_, _, page) = f.get(&format!("/api/albums/{id}/media")).await;
     assert_eq!(ids(&page), [3, 1]);

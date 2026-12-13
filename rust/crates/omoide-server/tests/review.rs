@@ -212,6 +212,88 @@ async fn missing_flags_reset_and_confirm() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn missing_cleanup_respects_folder_boundaries_and_separators() {
+    let f = fixture().await;
+    f.exec("UPDATE media SET missing_since = '2026-03-01 00:00:00.000000' WHERE id <= 3")
+        .await;
+    f.exec("UPDATE media SET path = CASE id WHEN 1 THEN 'D:\\Trips\\1.jpg' WHEN 2 THEN 'D:/Trips/child/2.jpg' ELSE 'D:\\Trips-old\\3.jpg' END WHERE id <= 3").await;
+    let (_, _, result) = f.get("/api/missing/?path_prefix=D%3A%5CTrips%5C").await;
+    assert_eq!(ids(&result), [2, 1]);
+    let (_, _, result) = f
+        .json(
+            "POST",
+            "/api/missing/confirm",
+            json!({"select_all": true, "path_prefix": "D:/Trips"}),
+        )
+        .await;
+    assert_eq!(result["deleted"], 2);
+    assert_eq!(ids(&f.get("/api/missing/").await.2), [3]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn duplicate_file_resolution_retains_read_only_members() {
+    let f = fixture().await;
+    let mut settings = (*f.state.settings()).clone();
+    let locked = settings.general.media_dirs[0].path.clone();
+    let writable = locked.with_file_name("writable");
+    for dir in [&locked, &writable] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    settings
+        .general
+        .media_dirs
+        .push(omoide_config::MediaDirectory {
+            path: writable.clone(),
+            read_only: false,
+        });
+    f.state.set_settings(settings);
+    let files = [
+        writable.join("master.jpg"),
+        writable.join("extra.jpg"),
+        locked.join("extra.jpg"),
+    ];
+    for (id, path) in (1..).zip(&files) {
+        std::fs::write(path, b"original").unwrap();
+        sqlx::query("UPDATE media SET path = ? WHERE id = ?")
+            .bind(path.to_string_lossy())
+            .bind(id)
+            .execute(&f.state.pool())
+            .await
+            .unwrap();
+    }
+    f.exec("INSERT INTO duplicategroup (id, created_at) VALUES (8, '2026-03-01 00:00:00.000000')")
+        .await;
+    f.exec("INSERT INTO duplicatemedia (group_id, media_id) VALUES (8, 1), (8, 2), (8, 3)")
+        .await;
+    let (status, _, result) = f
+        .json(
+            "POST",
+            "/api/duplicates/resolve",
+            json!({"group_id": 8, "action": "DELETE_FILES", "master_media_id": 1}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (
+            result["deleted_files"].as_i64(),
+            result["kept_files"].as_i64()
+        ),
+        (Some(1), Some(2))
+    );
+    assert_eq!(result["skipped_read_only"], 1);
+    assert_eq!(result["group_remaining"], true);
+    assert_eq!(
+        count(
+            &f,
+            "SELECT count(*) FROM duplicatemedia WHERE group_id = 8 AND media_id IN (1, 3)"
+        )
+        .await,
+        2
+    );
+    assert!(files[0].is_file() && !files[1].exists() && files[2].is_file());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn duplicate_groups_resolve() {
     let f = fixture().await;
     f.exec(

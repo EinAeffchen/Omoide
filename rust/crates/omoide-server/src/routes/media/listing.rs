@@ -1,6 +1,7 @@
 //! `app/api/media/listing.py`: paged media lists (all, images, videos,
 //! favorites) and map locations.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::Json;
@@ -67,6 +68,31 @@ pub(crate) const NEWEST_FIRST: [SortKey; 2] = [
     SortKey::new("media.id", false, KeyKind::Int),
 ];
 
+pub(crate) const USABLE_COVER: &str = "media.missing_since IS NULL AND \
+    media.processing_error IS NULL AND trim(media.thumbnail_path) <> ''";
+
+pub(crate) fn tag_filters(query: &QueryMap) -> BTreeSet<&str> {
+    query
+        .get_all("tags")
+        .into_iter()
+        .flat_map(|tags| tags.split(','))
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+        .collect()
+}
+
+pub(crate) fn bind_tag_filters(query: &mut QueryBuilder<Sqlite>, tags: &BTreeSet<&str>) {
+    if tags.is_empty() {
+        return;
+    }
+    query.push(" AND EXISTS (SELECT 1 FROM mediataglink JOIN tag ON tag.id = mediataglink.tag_id WHERE mediataglink.media_id = media.id AND tag.name IN (");
+    let mut list = query.separated(", ");
+    for &tag in tags {
+        list.push_bind(tag.to_owned());
+    }
+    query.push("))");
+}
+
 /// A page of [`MediaPreview`]s.
 pub(crate) async fn preview_page(
     state: &AppState,
@@ -104,7 +130,7 @@ pub async fn list_media(
 ) -> ApiResult<Json<CursorPage<MediaPreview>>> {
     let q = QueryMap::parse(query.as_deref());
     let mut checks = Checks::new();
-    let tags: Vec<String> = q.get_all("tags").into_iter().map(str::to_owned).collect();
+    let tags = tag_filters(&q);
     let person_id = checks.query_int(&q, "person_id");
     let folder = q.get("folder").map(str::to_owned);
     let recursive = if q.get("recursive").is_some() {
@@ -129,12 +155,6 @@ pub async fn list_media(
     };
 
     let mut from = String::from("FROM media");
-    if !tags.is_empty() {
-        from.push_str(
-            " JOIN mediataglink AS mediataglink_1 ON media.id = mediataglink_1.media_id \
-             JOIN tag ON tag.id = mediataglink_1.tag_id",
-        );
-    }
     let camera_make = camera_make.filter(|s| !s.is_empty());
     let camera_model = camera_model.filter(|s| !s.is_empty());
     if camera_make.is_some() || camera_model.is_some() {
@@ -144,14 +164,7 @@ pub async fn list_media(
     let person_id = person_id.filter(|&p| p != 0);
 
     let bind = |q: &mut QueryBuilder<Sqlite>| {
-        if !tags.is_empty() {
-            q.push(" AND tag.name IN (");
-            let mut list = q.separated(", ");
-            for t in &tags {
-                list.push_bind(t.clone());
-            }
-            q.push(")");
-        }
+        bind_tag_filters(q, &tags);
         if let Some(make) = &camera_make {
             q.push(" AND exifdata.make = ").push_bind(make.clone());
         }

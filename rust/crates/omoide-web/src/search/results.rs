@@ -236,7 +236,7 @@ fn SearchListing(spec: SearchSpec) -> Element {
         state
             .write()
             .items
-            .retain(|v| !matches!(v,SearchItem::Tag(t) if t.id==id));
+            .retain(|v| !matches!(v,SearchItem::Tag(t) if t.tag.id==id));
     });
     rsx! {if missing_image{p{role:"status",{crate::i18n::t("These image search results are no longer available. Choose the image again using Search by image.")}}}
         else{
@@ -251,7 +251,7 @@ fn SearchListing(spec: SearchSpec) -> Element {
                     for item in visible{match item{
                         SearchItem::Media(media)=>rsx!{MediaCard{key:"media-{media.id}",media,list_key:key.clone(),navigation_ids:ids.clone()}},
                         SearchItem::Person(person)=>rsx!{PersonResultCard{key:"person-{person.id}",person}},
-                        SearchItem::Tag(tag)=>rsx!{TagResultCard{key:"tag-{tag.id}",tag,ondelete:move |id|remove.call(id)}},
+                        SearchItem::Tag(hit)=>rsx!{TagResultCard{key:"tag-{hit.tag.id}",hit,ondelete:move |id|remove.call(id)}},
                         SearchItem::Scene(scene)=>rsx!{SceneResultCard{key:"scene-{scene.scene_id}",scene,list_key:key.clone(),ids:ids.clone()}},
                     }}
                 }

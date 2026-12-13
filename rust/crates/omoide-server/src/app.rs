@@ -439,7 +439,12 @@ fn config_api(state: &Arc<AppState>) -> Router<Arc<AppState>> {
 
 /// Non-GET routes that only read (`@allow_in_presentation_mode`).
 fn read_only_api() -> Router<Arc<AppState>> {
-    Router::new().route("/api/search/by-image", post(search::search_by_image))
+    Router::new().route(
+        "/api/search/by-image",
+        post(search::search_by_image).layer(axum::extract::DefaultBodyLimit::max(
+            search::MAX_IMAGE_REQUEST_BYTES,
+        )),
+    )
 }
 
 /// `/static/{path}` with the prefix stripped, for `ServeDir`.

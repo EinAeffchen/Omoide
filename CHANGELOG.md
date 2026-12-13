@@ -8,12 +8,15 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 ### Added
 
 - Pause and resume library-wide individual processor runs, including forced reprocessing. Progress survives restarts, and completed files are skipped when resuming.
+- Select from four CLIP models in Configuration. Replacement indexes build in the background before activation. Activity can pause, resume, or cancel a build.
+- TensorRT FP16 is available as an opt-in mode with its own engine and timing cache.
 
 ### Changed
 
 - New calligraphy branding with ivory logos in dark mode, ink logos in light mode, warm paper and charcoal surfaces, terracotta controls and serif page headings.
 - Matching browser favicons, home-screen icons and desktop application icons.
 - Clearer relationship graphs with direct connections by default, readable portrait spacing, person highlighting, photo filters and zoom controls.
+- Updated translations cover the Rust library, viewer, Activity panel, and Configuration screens.
 
 ### Fixed
 
@@ -23,6 +26,11 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 - An unavailable profile no longer resets the saved selection. Reconnect the drive and retry, or open an empty temporary profile with scanning and changes disabled.
 - Windows executables now embed the application icon for Explorer and shortcuts.
 - Person timelines no longer skip photos or events when a day spans multiple pages. Yearly events paginate once per occurrence, including dates between photos.
+- Interrupted model downloads retry, and valid model caches work offline. Missing CLIP files and incomplete InsightFace packs are repaired when accessed.
+- Tag filters return each matching item once. Filename and tag search paginate, and image search accepts uploads up to 64 MiB.
+- Short videos can regenerate previews from their first frame. A failed preview keeps the existing thumbnail.
+- Unchanged XMP files keep their timestamps. Sidecar exports preserve packet wrappers, comments, and existing IPTC sublocations.
+- Missing-file cleanup respects folder boundaries. Duplicate cleanup reports original file outcomes and retains groups with unresolved members.
 
 ## [0.7.10] - 2026-12-12
 

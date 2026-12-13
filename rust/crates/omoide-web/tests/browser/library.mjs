@@ -1,5 +1,6 @@
 // P5-5 acceptance: installed Chrome, real Rust APIs and synthetic isolated data.
 import assert from 'node:assert/strict';
+import {contractSettings} from './contract.mjs';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
@@ -8,7 +9,7 @@ const {chromium}=await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const root=fileURLToPath(new URL('../../../../../',import.meta.url));
 const base=process.env.OMOIDE_WEB_TEST_URL || 'http://127.0.0.1:8136';
 const output=process.env.OMOIDE_WEB_TEST_OUTPUT || path.join(root,'out/web-smoke/p5-5/browser');await mkdir(output,{recursive:true});
-const settings=await fetch(`${base}/api/config/`).then(r=>r.json());
+const settings=await contractSettings(base);
 assert.equal(path.resolve(settings.general.data_dir).toLowerCase(),path.resolve(root,'out/web-smoke/p5-5/appdata/omoide').toLowerCase(),'Refusing writes outside P5-5 disposable profile');
 assert.equal(settings.general.media_dirs.length,0);
 const metadata=JSON.parse(await readFile(path.join(root,'out/web-smoke/p5-5/fixture.json'),'utf8'));
@@ -16,7 +17,7 @@ const python=process.env.OMOIDE_TEST_PYTHON || path.join(root,'.venv',process.pl
 function fixture(mode){execFileSync(python,[fileURLToPath(new URL('./library-fixture.py',import.meta.url)),mode],{encoding:'utf8'});}
 fixture('restore-favorites');
 const browser=await chromium.launch({channel:'chrome',headless:process.env.HEADED!=='1'});
-const context=await browser.newContext({viewport:{width:1440,height:1000}});const page=await context.newPage();page.setDefaultTimeout(12000);
+const context=await browser.newContext({locale:'en-US',viewport:{width:1440,height:1000}});const page=await context.newPage();page.setDefaultTimeout(12000);
 const errors=[],results=[],requests=[];
 page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>requests.push({url:r.url(),method:r.method(),body:r.postData()}));
 await context.route('**/api/tasks/**',route=>route.continue({headers:{...route.request().headers(),'x-omoide-contract-tasks':'skip'}}));
@@ -137,7 +138,7 @@ try{
     await go('/images?sort=latest');
     const transfer=await page.evaluateHandle(()=>new DataTransfer());await card(1).getByRole('link').dispatchEvent('dragstart',{dataTransfer:transfer});
     assert((await transfer.evaluate(t=>t.getData('text/uri-list'))).includes('file:///'));
-    await card(1).locator('img').dispatchEvent('error');assert.equal(await card(1).getByText('Preview unavailable',{exact:true}).isVisible(),true);
+    await card(1).locator('img').dispatchEvent('error');await card(1).locator('.media-image-error').waitFor();
   });
   await check('task completion refresh prompt and narrow/read-only layouts',async()=>{
     fixture('complete-scan');await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));await page.getByRole('button',{name:'New items — Refresh',exact:true}).waitFor();
@@ -145,7 +146,7 @@ try{
     await page.getByRole('button',{name:'Switch to light theme',exact:true}).click();await page.setViewportSize({width:390,height:844});
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     await page.screenshot({path:path.join(output,'images-mobile-light.png')});
-    const ctx=await browser.newContext({viewport:{width:390,height:844}});const tab=await ctx.newPage();tab.on('pageerror',e=>errors.push(e.message));
+    const ctx=await browser.newContext({locale:'en-US',viewport:{width:390,height:844}});const tab=await ctx.newPage();tab.on('pageerror',e=>errors.push(e.message));
     await ctx.route(`${base}/images`,async route=>{const response=await route.fetch();let body=await response.text();body=body.replace(/("VITE_API_PRESENTATION_MODE"\s*:\s*)"[^"]*"/,'$1"true"');await route.fulfill({response,body});});
     await tab.goto(base+'/images');await tab.locator('.media-card').first().waitFor();
     assert.equal(await tab.getByRole('button',{name:'Select',exact:true}).count(),0);assert.equal(await tab.locator('button.media-favorite').count(),0);assert.equal(await tab.getByRole('toolbar',{name:'Selected media actions',exact:true}).count(),0);

@@ -142,7 +142,7 @@ async fn person_tags_and_tag_delete() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     // a second link violates the primary key, like Python's IntegrityError
     let (status, _, _) = f.json("POST", "/api/tags/person/5/7", Value::Null).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::NO_CONTENT);
     let (_, _, r) = f.json("POST", "/api/tags/person/99/7", Value::Null).await;
     assert_eq!(r, json!({"detail": "Person not found"}));
     let (_, _, r) = f.json("POST", "/api/tags/person/5/99", Value::Null).await;

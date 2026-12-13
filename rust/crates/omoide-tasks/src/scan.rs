@@ -496,14 +496,15 @@ struct Known {
 
 fn sidecar_unchanged(path: &str, state: Option<&str>) -> Result<bool, std::io::Error> {
     let sidecar = xmp::sidecar_path(Path::new(path));
-    if !sidecar.is_file() {
-        return Ok(true);
-    }
-    let stamp = xmp::mtime_ns(&sidecar).map_err(|e| match e {
-        xmp::XmpError::Io(io) => io,
-        other => std::io::Error::other(other.to_string()),
-    })?;
     let state = sidecars::parse_state(state).unwrap_or_default();
+    let stamp = match xmp::mtime_ns(&sidecar) {
+        Ok(stamp) => stamp,
+        Err(xmp::XmpError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(!state.contains_key("stamp"));
+        }
+        Err(xmp::XmpError::Io(error)) => return Err(error),
+        Err(error) => return Err(std::io::Error::other(error.to_string())),
+    };
     Ok(
         state.get("stamp").and_then(Value::as_str) == Some(stamp.as_str())
             && state.get("path").and_then(Value::as_str) == Some(&*sidecar.to_string_lossy()),
@@ -546,7 +547,7 @@ fn load_known(s: &mut Session, ctx: &Context, media_dirs: &[PathBuf]) -> Result<
             };
             if import_ok
                 && Path::new(&row.path).is_file()
-                && let Err(e) = sidecars::sync_sidecar(ctx, s, row.id)
+                && let Err(e) = sidecars::sync_scanned_sidecar(ctx, s, row.id)
             {
                 tracing::warn!("Cannot export XMP for {}: {e}", row.path);
             }

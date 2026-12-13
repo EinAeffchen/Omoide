@@ -8,6 +8,8 @@
 mod html5_entities;
 pub mod text;
 
+use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -21,7 +23,9 @@ use tokenizers::{
 };
 
 use crate::MlError;
-use crate::download::{download_file, get_json, run_parallel};
+use crate::download::{
+    download_checked, file_error, file_size, get_json, http_client, lock_cache, run_parallel,
+};
 use crate::pillow::{Resample, resize_rgb};
 use crate::session::{OnnxSession, TensorMeta, create_session};
 
@@ -40,6 +44,7 @@ const SKIPPED_PATH_PARTS: [&str; 3] = ["rknpu", "armnn", "fp16"];
 /// Written once every file of a model is present, so later starts skip the
 /// (network) file listing.
 const COMPLETE_MARKER: &str = ".complete";
+type ExportFiles = BTreeMap<String, u64>;
 
 /// `<models_dir>/clip/<repo name>`.
 pub fn model_dir(hf_repo: &str, models_dir: &Path) -> PathBuf {
@@ -68,6 +73,7 @@ fn list_files(hf_repo: &str, revision: Option<&str>) -> Result<Vec<String>, MlEr
         .filter(|name| {
             let parts: Vec<&str> = name.split('/').collect();
             matches!(parts[0], "visual" | "textual")
+                && safe_export_path(name)
                 && !parts.iter().any(|p| SKIPPED_PATH_PARTS.contains(p))
                 && (revision.is_none() || !name.ends_with(".armnn"))
         })
@@ -93,45 +99,125 @@ pub fn index_model_cached(model: ClipModel, models_dir: &Path) -> bool {
     export_cached(&index_model_dir(model, models_dir))
 }
 
+fn safe_export_path(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains(['\\', ':'])
+        && name.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+fn marker_files(dir: &Path) -> Option<ExportFiles> {
+    let marker = std::fs::read(dir.join(COMPLETE_MARKER)).ok()?;
+    let files: ExportFiles = serde_json::from_slice(&marker).ok()?;
+    (REQUIRED_FILES.iter().all(|&file| files.contains_key(file))
+        && files
+            .iter()
+            .all(|(file, &size)| size > 0 && safe_export_path(file)))
+    .then_some(files)
+}
+
+fn usable_file(path: &Path, name: &str, external: bool) -> bool {
+    file_size(path).is_some()
+        && if name.ends_with(".onnx") {
+            crate::onnx_proto::model_files_valid(path, external)
+        } else if name.ends_with(".json") {
+            read_json(path).is_ok_and(|value| value.is_object())
+        } else {
+            true
+        }
+}
+
 fn export_cached(dir: &Path) -> bool {
-    dir.join(COMPLETE_MARKER).is_file()
-        && REQUIRED_FILES.iter().all(|file| dir.join(file).is_file())
+    if let Some(files) = marker_files(dir) {
+        return files
+            .iter()
+            .all(|(file, &size)| file_size(&dir.join(file)) == Some(size));
+    }
+    // Empty markers were written by earlier versions and by the Python app.
+    file_size(&dir.join(COMPLETE_MARKER)).is_none()
+        && dir.join(COMPLETE_MARKER).is_file()
+        && REQUIRED_FILES
+            .iter()
+            .all(|file| usable_file(&dir.join(file), file, true))
 }
 
 fn ensure_export(hf_repo: &str, revision: Option<&str>, dir: PathBuf) -> Result<PathBuf, MlError> {
     if export_cached(&dir) {
         return Ok(dir);
     }
-    let missing: Vec<String> = list_files(hf_repo, revision)?
-        .into_iter()
-        .filter(|rel| !dir.join(rel).exists())
+    let _lock = lock_cache(&dir.join(".download.lock"))?;
+    ensure_export_with(
+        &dir,
+        || list_files(hf_repo, revision),
+        |rel, path, size| {
+            let revision = revision.unwrap_or("main");
+            download_checked(
+                http_client(),
+                &format!("{HF_BASE_URL}/{hf_repo}/resolve/{revision}/{rel}"),
+                path,
+                |temporary| {
+                    size.is_none_or(|size| file_size(temporary) == Some(size))
+                        && usable_file(temporary, rel, false)
+                },
+            )
+        },
+    )?;
+    Ok(dir)
+}
+
+fn ensure_export_with(
+    dir: &Path,
+    list: impl FnOnce() -> Result<Vec<String>, MlError>,
+    download: impl Fn(&str, &Path, Option<u64>) -> Result<(), MlError> + Sync,
+) -> Result<(), MlError> {
+    if export_cached(dir) {
+        return Ok(());
+    }
+    let previous = marker_files(dir);
+    let files = match &previous {
+        Some(files) => files.keys().cloned().collect(),
+        None => list()?,
+    };
+    let expected = |name: &str| previous.as_ref().and_then(|files| files.get(name)).copied();
+    let missing: Vec<&String> = files
+        .iter()
+        .filter(|rel| {
+            let path = dir.join(rel);
+            match expected(rel) {
+                Some(size) => file_size(&path) != Some(size),
+                None => !usable_file(&path, rel, false),
+            }
+        })
         .collect();
     if !missing.is_empty() {
-        let revision = revision.unwrap_or("main");
-        tracing::info!(
-            "Downloading {} CLIP model files for {hf_repo}",
-            missing.len()
-        );
+        tracing::info!(directory = %dir.display(), count = missing.len(), "Downloading CLIP model files");
         run_parallel(&missing, 8, |rel| {
-            download_file(
-                &format!("{HF_BASE_URL}/{hf_repo}/resolve/{revision}/{rel}"),
-                &dir.join(rel),
-            )
+            download(rel, &dir.join(rel), expected(rel))
         })?;
     }
-    let marker = dir.join(COMPLETE_MARKER);
-    std::fs::create_dir_all(&dir)
-        .and_then(|()| {
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&marker)
+    for name in ["visual/model.onnx", "textual/model.onnx"] {
+        let path = dir.join(name);
+        if !crate::onnx_proto::model_files_valid(&path, true) {
+            return Err(MlError::Model(format!(
+                "{}: invalid ONNX model or incomplete external weights",
+                path.display()
+            )));
+        }
+    }
+    let files: ExportFiles = files
+        .into_iter()
+        .map(|name| {
+            let path = dir.join(&name);
+            let size = file_size(&path).ok_or(MlError::MissingFile(path))?;
+            Ok((name, size))
         })
-        .map_err(|source| MlError::Io {
-            path: marker,
-            source,
-        })?;
-    Ok(dir)
+        .collect::<Result<_, MlError>>()?;
+    let marker = dir.join(COMPLETE_MARKER);
+    let io = file_error(&marker);
+    let mut temporary = tempfile::NamedTempFile::new_in(dir).map_err(&io)?;
+    let contents = serde_json::to_vec(&files).map_err(|e| MlError::Model(e.to_string()))?;
+    temporary.write_all(&contents).map_err(&io)?;
+    temporary.persist(&marker).map_err(|e| io(e.error))?;
+    Ok(())
 }
 
 fn read_json(path: &Path) -> Result<serde_json::Value, MlError> {
@@ -140,6 +226,55 @@ fn read_json(path: &Path) -> Result<serde_json::Value, MlError> {
         source,
     })?;
     serde_json::from_str(&text).map_err(|e| MlError::Model(format!("{}: {e}", path.display())))
+}
+
+#[cfg(test)]
+#[test]
+fn concurrent_clip_repair_and_offline_cache() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let downloads = AtomicUsize::new(0);
+    let list = || {
+        Ok(REQUIRED_FILES
+            .into_iter()
+            .chain(["visual/weights"])
+            .map(str::to_owned)
+            .collect())
+    };
+    let download = |name: &str, path: &Path, _| {
+        downloads.fetch_add(1, Ordering::Relaxed);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let data: &[u8] = if name.ends_with(".onnx") {
+            b"\x3a\x02\x08\x01"
+        } else {
+            b"{}"
+        };
+        std::fs::write(path, data).map_err(file_error(path))
+    };
+    std::fs::write(dir.join(COMPLETE_MARKER), []).unwrap();
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                let _lock = lock_cache(&dir.join(".download.lock")).unwrap();
+                ensure_export_with(dir, list, download).unwrap();
+            });
+        }
+    });
+    assert_eq!(downloads.load(Ordering::Relaxed), 7);
+    ensure_export_with(
+        dir,
+        || panic!("offline listing"),
+        |_, _, _| panic!("offline download"),
+    )
+    .unwrap();
+    std::fs::remove_file(dir.join("visual/weights")).unwrap();
+    std::fs::write(dir.join("config.json"), b"x").unwrap();
+    assert!(!export_cached(dir));
+    ensure_export_with(dir, || panic!("reuse the cache manifest"), download).unwrap();
+    assert_eq!(downloads.load(Ordering::Relaxed), 9);
+    assert!(export_cached(dir));
 }
 
 /// `_normalize`: L2-normalizes each row (norm floored at 1e-12), the norm

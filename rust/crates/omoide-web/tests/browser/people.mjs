@@ -1,5 +1,6 @@
 // P5-8: disposable profile, installed Chrome and real Rust APIs.
 import assert from 'node:assert/strict';
+import {contractSettings} from './contract.mjs';
 import {mkdir,writeFile} from 'node:fs/promises';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
@@ -9,14 +10,14 @@ const root=fileURLToPath(new URL('../../../../../',import.meta.url));
 const base=process.env.OMOIDE_WEB_TEST_URL || 'http://127.0.0.1:8136';
 const output=process.env.OMOIDE_WEB_TEST_OUTPUT || path.join(root,'out/web-smoke/p5-8/browser');
 await mkdir(output,{recursive:true});
-const settings=await fetch(base+'/api/config/').then(r=>r.json());
+const settings=await contractSettings(base);
 assert.equal(path.resolve(settings.general.data_dir).toLowerCase(),path.resolve(root,'out/web-smoke/p5-8/appdata/omoide').toLowerCase());
 assert.deepEqual(settings.general.media_dirs,[]);
 const python=process.env.OMOIDE_TEST_PYTHON || path.join(root,'.venv',process.platform==='win32'?'Scripts/python.exe':'bin/python');
 function reset(){execFileSync(python,[fileURLToPath(new URL('./people-fixture.py',import.meta.url)),'reset']);}
 reset();
 const browser=await chromium.launch({channel:'chrome',headless:process.env.HEADED!=='1'});
-const context=await browser.newContext({viewport:{width:1440,height:1000}});
+const context=await browser.newContext({locale:'en-US',viewport:{width:1440,height:1000}});
 await context.route('**/api/**',r=>r.continue({headers:{...r.request().headers(),'x-omoide-contract-tasks':'skip'}}));
 const page=await context.newPage();page.setDefaultTimeout(12000);
 const errors=[],requests=[],results=[];
@@ -80,9 +81,9 @@ try{
   reset();await page.goto(base+'/people');await page.getByLabel('Filter by name',{exact:true}).fill('Search Person 65');await page.waitForFunction(()=>document.querySelectorAll('[data-person-id]').length===1);await page.getByRole('button',{name:'Select',exact:true}).click();await page.getByRole('checkbox',{name:'Search Person 65',exact:true}).click();await page.getByRole('toolbar',{name:'Selected people',exact:true}).getByRole('button',{name:'Delete',exact:true}).click();await confirm('Delete Selected People','Delete');await page.getByText('Deleted 1 people; 0 skipped.',{exact:true}).waitFor();assert.equal((await api('/api/person/?name=Search%20Person%2065')).items.length,0);
  });
  await check('mobile light layout, presentation mode and disabled-people direct routes',async()=>{
-  const mobile=await browser.newContext({viewport:{width:390,height:844}});const p=await mobile.newPage();await p.addInitScript(()=>localStorage.setItem('themeMode','light'));await p.goto(base+'/person/1');await p.locator('.person-hero').waitFor();assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await p.screenshot({path:path.join(output,'person-mobile-light.png')});await mobile.close();
-  const ro=await browser.newContext();await ro.route('**/person/1',async r=>{const response=await r.fetch();let body=await response.text();body=body.replace(/("VITE_API_PRESENTATION_MODE"\s*:\s*)"[^"]*"/,'$1"true"');await r.fulfill({response,body});});const q=await ro.newPage();const writes=[];q.on('request',r=>{if(!['GET','HEAD','OPTIONS'].includes(r.method()))writes.push(r.url());});await q.goto(base+'/person/1');await q.locator('.person-hero').waitFor();assert.equal(await q.getByRole('button',{name:'Save person',exact:true}).count(),0);await q.getByRole('tab',{name:'Faces',exact:true}).click();await q.locator('[data-face-id]').first().waitFor();assert.equal(await q.locator('.face-select').count(),0);assert.deepEqual(writes,[]);await ro.close();
-  const off=await browser.newContext();await off.route('**/person/1',async r=>{const response=await r.fetch();await r.fulfill({response,body:(await response.text()).replace(/("VITE_API_ENABLE_PEOPLE"\s*:\s*)"[^"]*"/,'$1"false"')});});const o=await off.newPage();await o.goto(base+'/person/1');await o.getByRole('heading',{name:'People disabled!',exact:true}).waitFor();await off.close();
+  const mobile=await browser.newContext({locale:'en-US',viewport:{width:390,height:844}});const p=await mobile.newPage();await p.addInitScript(()=>localStorage.setItem('themeMode','light'));await p.goto(base+'/person/1');await p.locator('.person-hero').waitFor();assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await p.screenshot({path:path.join(output,'person-mobile-light.png')});await mobile.close();
+  const ro=await browser.newContext({locale:'en-US'});await ro.route('**/person/1',async r=>{const response=await r.fetch();let body=await response.text();body=body.replace(/("VITE_API_PRESENTATION_MODE"\s*:\s*)"[^"]*"/,'$1"true"');await r.fulfill({response,body});});const q=await ro.newPage();const writes=[];q.on('request',r=>{if(!['GET','HEAD','OPTIONS'].includes(r.method()))writes.push(r.url());});await q.goto(base+'/person/1');await q.locator('.person-hero').waitFor();assert.equal(await q.getByRole('button',{name:'Save person',exact:true}).count(),0);await q.getByRole('tab',{name:'Faces',exact:true}).click();await q.locator('[data-face-id]').first().waitFor();assert.equal(await q.locator('.face-select').count(),0);assert.deepEqual(writes,[]);await ro.close();
+  const off=await browser.newContext({locale:'en-US'});await off.route('**/person/1',async r=>{const response=await r.fetch();await r.fulfill({response,body:(await response.text()).replace(/("VITE_API_ENABLE_PEOPLE"\s*:\s*)"[^"]*"/,'$1"false"')});});const o=await off.newPage();await o.goto(base+'/person/1');await o.getByRole('heading',{name:'People disabled!',exact:true}).waitFor();await off.close();
  });
  assert.deepEqual(errors,[]);
 }finally{await writeFile(path.join(output,'report.json'),JSON.stringify({browser:browser.version(),results,errors,requests,notes:'Real Rust APIs. Deterministic synthetic sqlite-vec face/person vectors; no ML inference. Public tiles unused.'},null,2));await browser.close();}

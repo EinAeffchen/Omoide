@@ -61,21 +61,21 @@ pub fn MediaTags(tags: Vec<TagSimple>) -> Element {
             if !query.trim().is_empty() {
                 gloo_timers::future::TimeoutFuture::new(300).await;
             }
-            api.tag_options(&query, abort.signal()).await
+            let result = api.tag_options(&query, abort.signal()).await;
+            (query, result)
         }
     });
-    let available = options().and_then(Result::ok).unwrap_or_default();
+    let current = options().filter(|(requested, _)| requested == &query()).map(|(_, result)| result);
+    let loading = current.is_none();
+    let ready = current.as_ref().is_some_and(Result::is_ok);
+    let available = current.as_ref().and_then(|result| result.as_ref().ok()).cloned().unwrap_or_default();
     let choices = available
         .iter()
         .filter(|t| !tags.iter().any(|v| v.id == t.id))
         .map(|t| Choice::new(t.id.to_string(), &t.name))
         .collect();
     let add = use_callback(move |selection: AutocompleteSelection| {
-        if *busy.peek()
-            || options.pending()
-            || !options.read().as_ref().is_some_and(Result::is_ok)
-            || config.presentation_mode
-        {
+        if *busy.peek() || !ready || config.presentation_mode {
             return;
         }
         let existing = ctx
@@ -163,9 +163,9 @@ pub fn MediaTags(tags: Vec<TagSimple>) -> Element {
         });
     });
     rsx! {section{aria_label:crate::i18n::t("Media tags"),
-        if !config.presentation_mode{Autocomplete{id:"media-tag-search",label:crate::i18n::t("Add or create a tag"),value:query(),options:choices,oninput:move |v|query.set(v),onselect:move |s|add.call(s),allow_create:!options.pending() && options.read().as_ref().is_some_and(Result::is_ok),loading:options.pending(),disabled:busy()}
+        if !config.presentation_mode{Autocomplete{id:"media-tag-search",label:crate::i18n::t("Add or create a tag"),value:query(),options:choices,oninput:move |v|query.set(v),onselect:move |s|add.call(s),allow_create:ready,loading,disabled:busy()}
             p{class:"library-muted",{crate::i18n::t("Removed tags stay excluded from automatic tagging. Add a tag again to undo this.")}}
-            if let Some(Err(e))=options(){p{role:"alert",{crate::i18n::tr("Tag search failed: {0}", &[("0", format!("{:}", e))])}}}
+            if let Some(Err(e))=current{p{role:"alert",{crate::i18n::tr("Tag search failed: {0}", &[("0", format!("{:}", e))])}}}
         }
         if let Some(e)=error(){p{role:"alert","{e}"}}
         if tags.is_empty(){p{{crate::i18n::t("No tags assigned.")}}}

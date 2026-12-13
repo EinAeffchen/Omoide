@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use crate::MlError;
 use crate::cv::{Mat, copy_make_border};
-use crate::download::download_file;
+use crate::download::{download_checked, file_error, http_client, lock_cache};
 
 pub use arcface::ArcFace;
 pub use scrfd::{Detection, Scrfd};
@@ -40,38 +40,122 @@ pub fn detector_file(pack: &str) -> Option<&'static str> {
     }
 }
 
-/// `ensure_available("models", name, root=models_dir)`: an existing
-/// `<models_dir>/models/<name>` directory counts as installed; otherwise the
-/// pack zip is downloaded next to it (and kept, as Python does) and
-/// extracted.
+/// Installs or repairs the models used from an InsightFace pack.
 pub fn ensure_pack(models_dir: &Path, name: &str) -> Result<PathBuf, MlError> {
+    ensure_pack_from(models_dir, name, |zip, required| {
+        download_checked(
+            http_client(),
+            &format!("{MODEL_ZOO_URL}{name}.zip"),
+            zip,
+            |path| pack_archive(path, required).is_ok(),
+        )
+    })
+}
+
+fn ensure_pack_from(
+    models_dir: &Path,
+    name: &str,
+    download: impl FnOnce(&Path, &[&str]) -> Result<(), MlError>,
+) -> Result<PathBuf, MlError> {
+    let required: &[&str] = match name {
+        RECOGNITION_PACK => &["det_10g.onnx", RECOGNITION_MODEL],
+        "buffalo_s" => &["det_500m.onnx"],
+        _ => return Err(MlError::Model(format!("unknown InsightFace pack {name:?}"))),
+    };
     let root = models_dir.join("models");
     let dir = root.join(name);
-    if dir.exists() {
+    let valid =
+        |dir: &Path, file: &str| crate::onnx_proto::model_files_valid(&dir.join(file), false);
+    let complete = |dir: &Path| required.iter().all(|file| valid(dir, file));
+    if complete(&dir) {
         return Ok(dir);
     }
-    tracing::info!("download_path: {}", dir.display());
-    let zip_path = root.join(format!("{name}.zip"));
-    download_file(&format!("{MODEL_ZOO_URL}{name}.zip"), &zip_path)?;
-    // Extract next to the target and rename, so an interrupted extraction
-    // doesn't leave a directory that counts as installed (Python extracts in
-    // place, PLAN.md §16).
-    let tmp = root.join(format!("{name}.part"));
-    let io = |path: &Path| {
-        let path = path.to_path_buf();
-        move |source| MlError::Io { path, source }
-    };
-    if tmp.exists() {
-        std::fs::remove_dir_all(&tmp).map_err(io(&tmp))?;
+    let _lock = lock_cache(&root.join(format!(".{name}.lock")))?;
+    if complete(&dir) {
+        return Ok(dir);
     }
-    let file = std::fs::File::open(&zip_path).map_err(io(&zip_path))?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| MlError::Model(format!("{}: {e}", zip_path.display())))?;
-    archive
-        .extract(&tmp)
-        .map_err(|e| MlError::Model(format!("{}: {e}", zip_path.display())))?;
-    std::fs::rename(&tmp, &dir).map_err(io(&dir))?;
+    tracing::info!(directory = %dir.display(), "Repairing InsightFace models");
+    let zip_path = root.join(format!("{name}.zip"));
+    let staging = tempfile::tempdir_in(&root).map_err(file_error(&root))?;
+    let extracted = staging.path().join(name);
+    let extract = || {
+        pack_archive(&zip_path, required)?
+            .extract(&extracted)
+            .map_err(|e| MlError::Model(format!("{}: {e}", zip_path.display())))?;
+        if complete(&extracted) {
+            Ok(())
+        } else {
+            Err(MlError::Model(format!(
+                "{}: invalid InsightFace models",
+                zip_path.display()
+            )))
+        }
+    };
+    if extract().is_err() {
+        if extracted.is_dir() {
+            std::fs::remove_dir_all(&extracted).map_err(file_error(&extracted))?;
+        }
+        download(&zip_path, required)?;
+        extract()?;
+    }
+    if dir.is_dir() {
+        for file in required.iter().filter(|file| !valid(&dir, file)) {
+            let dest = dir.join(file);
+            std::fs::rename(extracted.join(file), &dest).map_err(file_error(&dest))?;
+        }
+    } else {
+        std::fs::rename(&extracted, &dir).map_err(file_error(&dir))?;
+    }
     Ok(dir)
+}
+
+fn pack_archive(path: &Path, required: &[&str]) -> Result<zip::ZipArchive<std::fs::File>, MlError> {
+    let file = std::fs::File::open(path).map_err(file_error(path))?;
+    let invalid = |e| MlError::Model(format!("{}: {e}", path.display()));
+    let mut archive = zip::ZipArchive::new(file).map_err(invalid)?;
+    for name in required {
+        let entry = archive.by_name(name).map_err(invalid)?;
+        if !entry.is_file() || entry.size() == 0 {
+            return Err(MlError::Model(format!(
+                "{}: invalid {name}",
+                path.display()
+            )));
+        }
+    }
+    Ok(archive)
+}
+
+#[cfg(test)]
+#[test]
+fn face_pack_repairs_from_cached_archive() {
+    use std::io::Write;
+
+    let models = tempfile::tempdir().unwrap();
+    let root = models.path().join("models");
+    let dir = root.join(RECOGNITION_PACK);
+    std::fs::create_dir_all(&dir).unwrap();
+    let onnx = b"\x3a\x02\x08\x01";
+    std::fs::write(dir.join("det_10g.onnx"), onnx).unwrap();
+    std::fs::write(dir.join(RECOGNITION_MODEL), b"\x3a\x02\x08").unwrap();
+    let mut archive =
+        zip::ZipWriter::new(std::fs::File::create(root.join("buffalo_l.zip")).unwrap());
+    for filename in ["det_10g.onnx", RECOGNITION_MODEL] {
+        archive
+            .start_file(filename, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(onnx).unwrap();
+    }
+    drop(archive.finish().unwrap());
+    for _ in 0..2 {
+        assert_eq!(
+            ensure_pack_from(models.path(), RECOGNITION_PACK, |_, _| panic!(
+                "offline repair"
+            ))
+            .unwrap(),
+            dir
+        );
+        assert_eq!(std::fs::read(dir.join(RECOGNITION_MODEL)).unwrap(), onnx);
+    }
 }
 
 /// An InsightFace `Face` after `FaceProcessor._analyze`: `bbox` is

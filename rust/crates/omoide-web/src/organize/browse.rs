@@ -53,14 +53,16 @@ pub fn TagsPage() -> Element {
     );
     let state = (pager.state)();
     rsx! {document::Title{{crate::i18n::t("Tags · Omoide")}}section{class:"page",h1{{crate::i18n::t("Tags")}}if state.items.is_empty() && state.initialized{p{{crate::i18n::t("No tags yet.")}}}
-        InfiniteList{item_count:state.items.len(),has_more:pager.has_more(),loading:state.loading,error:state.error,cursor_key:pager.cursor_key(),onloadmore:move |_|pager.more(),div{class:"search-tags-grid",for tag in state.items{TagResultCard{key:"{tag.id}",tag,ondelete:move |_|pager.reload()}}}}
+        InfiniteList{item_count:state.items.len(),has_more:pager.has_more(),loading:state.loading,error:state.error,cursor_key:pager.cursor_key(),onloadmore:move |_|pager.more(),div{class:"search-tags-grid",for tag in state.items{TagResultCard{key:"{tag.id}",hit:tag.into(),ondelete:move |_|pager.reload()}}}}
     }}
 }
 #[component]
 pub fn TagPage(id: String) -> Element {
     match id.parse::<i64>() {
         Ok(id) => rsx! {for key in [id]{TagDetail{key:"{key}",id}}},
-        Err(_) => rsx! {section{class:"page",h1{{crate::i18n::t("Tag")}}p{role:"alert",{crate::i18n::t("Invalid tag ID.")}}}},
+        Err(_) => {
+            rsx! {section{class:"page",h1{{crate::i18n::t("Tag")}}p{role:"alert",{crate::i18n::t("Invalid tag ID.")}}}}
+        }
     }
 }
 #[component]

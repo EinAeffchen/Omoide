@@ -10,6 +10,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::PyDateTime;
 
+/// One search result with counts and a bounded set of collage previews.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TagSearchHit {
+    #[serde(flatten)]
+    pub tag: crate::TagRead,
+    pub media_count: usize,
+    pub person_count: usize,
+}
+
+impl From<crate::TagRead> for TagSearchHit {
+    fn from(tag: crate::TagRead) -> Self {
+        Self {
+            media_count: tag.media.len(),
+            person_count: tag.persons.len(),
+            tag,
+        }
+    }
+}
+
 /// `{"status": "deleted"}` (`DELETE /api/albums/{id}`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StatusResponse {

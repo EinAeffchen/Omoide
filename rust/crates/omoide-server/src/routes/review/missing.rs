@@ -31,8 +31,17 @@ fn conditions(include_confirmed: bool, path_prefix: Option<String>) -> Filter {
             q.push(" AND media.missing_confirmed IS 0");
         }
         if let Some(prefix) = path_prefix.as_deref().filter(|p| !p.is_empty()) {
-            let pattern = format!("{}%", prefix.trim_end_matches(['/', '\\']));
-            q.push(" AND media.path LIKE ").push_bind(pattern);
+            let prefix = format!(
+                "{}/",
+                prefix.trim_end_matches(['/', '\\']).replace('\\', "/")
+            );
+            q.push(" AND substr(replace(media.path, '\\', '/'), 1, length(")
+                .push_bind(prefix.clone())
+                .push(")) = ")
+                .push_bind(prefix);
+            if cfg!(windows) {
+                q.push(" COLLATE NOCASE");
+            }
         }
     })
 }
@@ -187,10 +196,11 @@ pub async fn confirm_missing(
     }
     let targets = flagged(&state, &ids).await?;
     let deleted = with_session(&state, move |s, ctx| {
+        let mut deleted = 0;
         for id in &targets {
-            delete_record(ctx, s, *id).map_err(ApiError::internal)?;
+            deleted += usize::from(delete_record(ctx, s, *id).map_err(ApiError::internal)?);
         }
-        Ok(targets.len())
+        Ok(deleted)
     })
     .await?;
     tracing::info!("Confirmed deletion for {deleted} missing media");

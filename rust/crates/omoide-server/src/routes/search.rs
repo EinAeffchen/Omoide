@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{RawQuery, State};
-use axum::http::HeaderMap;
+use axum::extract::{RawQuery, State, rejection::BytesRejection};
+use axum::http::{HeaderMap, StatusCode};
 use omoide_db::vectors::vector_to_blob;
 use omoide_media::decode::{open_bytes, pillow_convert_rgb};
 use omoide_media::pyfmt::py_repr_f64;
@@ -21,16 +21,20 @@ use sqlx::{AssertSqlSafe, QueryBuilder, Sqlite, SqliteConnection};
 use crate::error::{ApiError, ApiResult};
 use crate::models::{
     CursorPage, MediaPreview, MediaPreviewRow, PERSON_COLUMNS, PREVIEW_COLUMNS, PersonRead,
-    PersonRow, SceneSearchResult, TagRead, TagSimple, person_reads, tag_reads,
+    PersonRow, SceneSearchResult, TagSearchHit, TagSimple, person_reads, tag_search_reads,
 };
 use crate::multipart::Form;
-use crate::pagination::{KeyKind, Page, SortKey, paginate};
+use crate::pagination::{KeyKind, Page, SortKey, paginate, paginate_with_lookahead};
 use crate::params::{Checks, QueryMap, py_float};
 use crate::state::AppState;
 
 /// `_MAX_KNN_RESULTS`: how many ANN results the global KNN path fetches
 /// (so how many pages are reachable).
 const MAX_KNN_RESULTS: i64 = 300;
+const MAX_SEARCH_PAGE_SIZE: i64 = 200;
+const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_IMAGE_REQUEST_BYTES: usize = MAX_IMAGE_BYTES + 64 * 1024;
+const FILENAME_CURSOR_PREFIX: &str = "filename:";
 
 /// `CombinedMediaSearchResult`.
 #[derive(Debug, Default, Serialize)]
@@ -220,24 +224,57 @@ fn person_media_filter_sql(person_ids: &[i64]) -> String {
 
 /// `_find_by_filename`: media whose filename, or filename without its last
 /// extension, equals the query (case-insensitive).
-async fn find_by_filename(c: &mut SqliteConnection, query: &str) -> ApiResult<Vec<MediaPreview>> {
+async fn find_by_filename(
+    c: &mut SqliteConnection,
+    query: &str,
+    order: &str,
+    limit: i64,
+    cursor: Option<&str>,
+) -> ApiResult<(Vec<MediaPreview>, Option<String>)> {
     if query.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     }
     let lower = query.to_lowercase();
     let escaped = lower
         .replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_");
-    let rows: Vec<MediaPreviewRow> = sqlx::query_as(AssertSqlSafe(format!(
-        "SELECT {PREVIEW_COLUMNS} FROM media \
-         WHERE lower(media.filename) = ? OR lower(media.filename) LIKE ? ESCAPE '\\'"
-    )))
-    .bind(&lower)
-    .bind(format!("{escaped}.%"))
-    .fetch_all(c)
+    const KEY: SortKey = SortKey::new("media.id", true, KeyKind::Int);
+    const DATE_KEYS: [SortKey; 2] = [
+        SortKey::new("media.inserted_at", false, KeyKind::DateTime),
+        SortKey::new("media.id", false, KeyKind::Int),
+    ];
+    let keys = if order == "date" {
+        &DATE_KEYS[..]
+    } else {
+        std::slice::from_ref(&KEY)
+    };
+    let tag = format!("{order}:{lower}");
+    let (rows, next) = paginate_with_lookahead::<MediaPreviewRow>(
+        c,
+        PREVIEW_COLUMNS,
+        "FROM media WHERE ",
+        |q| {
+            q.push("(lower(media.filename) = ")
+                .push_bind(lower.clone())
+                .push(" OR (lower(media.filename) LIKE ")
+                .push_bind(format!("{escaped}.%"))
+                .push(" ESCAPE '\\' AND instr(substr(media.filename, length(")
+                .push_bind(lower)
+                .push(") + 2), '.') = 0))");
+        },
+        Page {
+            keys,
+            cursor,
+            limit,
+            tag: &tag,
+        },
+    )
     .await?;
-    Ok(rows.into_iter().map(MediaPreview::from).collect())
+    Ok((
+        rows.into_iter().map(MediaPreview::from).collect(),
+        next.map(|cursor| format!("{FILENAME_CURSOR_PREFIX}{cursor}")),
+    ))
 }
 
 /// `PersonRead`s of the ids, in their order.
@@ -271,9 +308,22 @@ struct TextQuery {
 fn text_query(q: &QueryMap, checks: &mut Checks) -> TextQuery {
     TextQuery {
         query: q.get("query").unwrap_or("").to_string(),
-        limit: checks.query_int(q, "limit").unwrap_or(20),
+        limit: search_limit(q, checks),
         cursor: q.get("cursor").map(str::to_string),
     }
+}
+
+fn search_limit(q: &QueryMap, checks: &mut Checks) -> i64 {
+    checks
+        .query_int_in(q, "limit", 20, Some(1), Some(MAX_SEARCH_PAGE_SIZE))
+        .unwrap_or(20)
+}
+
+fn image_too_large() -> ApiError {
+    ApiError::new(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "Choose an image of 64 MiB or smaller.",
+    )
 }
 
 /// `POST /api/search/by-image` (read-only in presentation mode).
@@ -281,19 +331,30 @@ pub async fn search_by_image(
     State(state): State<Arc<AppState>>,
     RawQuery(query): RawQuery,
     headers: HeaderMap,
-    bytes: Bytes,
+    bytes: Result<Bytes, BytesRejection>,
 ) -> ApiResult<Json<Vec<MediaPreview>>> {
+    let bytes = bytes.map_err(|error| {
+        if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            image_too_large()
+        } else {
+            ApiError::new(error.status(), "Could not read the uploaded image.")
+        }
+    })?;
     let form = Form::parse(&headers, &bytes)?;
     let q = QueryMap::parse(query.as_deref());
     let mut checks = Checks::new();
-    let limit = checks.query_int(&q, "limit").unwrap_or(20);
-    let data = form.file("file", &mut checks).map(<[u8]>::to_vec);
+    let limit = search_limit(&q, &mut checks);
+    let data = form.file("file", &mut checks).unwrap_or_default();
     checks.finish()?;
+    if data.len() > MAX_IMAGE_BYTES {
+        return Err(image_too_large());
+    }
+    let data = data.to_vec();
     let _profile = state.profile_gate.read().await;
     let mut c = state.pool().begin().await?;
     let (index, _) = active_index(&state, &mut c).await?;
     let media_table = index.media();
-    let vec_blob = encode_image(&state, index, data.unwrap_or_default()).await?;
+    let vec_blob = encode_image(&state, index, data).await?;
     let max_dist = 2.0 - state.settings().ai.min_similarity_dist;
     let rows: Vec<(i64, f64)> = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT media_id, distance FROM {media_table} \
@@ -335,12 +396,19 @@ pub async fn search_combined(
     let mut c = state.pool().begin().await?;
 
     // an exact filename match takes priority over vector search
-    let filename_hits = find_by_filename(&mut c, query.trim()).await?;
-    if !filename_hits.is_empty() {
-        return Ok(Json(CombinedMediaSearchResult {
-            media: filename_hits,
-            ..Default::default()
-        }));
+    let filename_cursor = cursor
+        .as_deref()
+        .and_then(|c| c.strip_prefix(FILENAME_CURSOR_PREFIX));
+    if cursor.as_deref().is_none_or(str::is_empty) || filename_cursor.is_some() {
+        let (media, next_cursor) =
+            find_by_filename(&mut c, query.trim(), &order_by, limit, filename_cursor).await?;
+        if !media.is_empty() || filename_cursor.is_some() {
+            return Ok(Json(CombinedMediaSearchResult {
+                media,
+                next_cursor,
+                ..Default::default()
+            }));
+        }
     }
 
     let names = state.person_names.get(&mut c).await?;
@@ -717,12 +785,11 @@ pub async fn search_people(
     Ok(Json(CursorPage { items, next_cursor }))
 }
 
-/// `GET /api/search/tags`: tags by name (`ilike`, unescaped), with their
-/// media and persons.
+/// `GET /api/search/tags`: tags by name with counts and collage previews.
 pub async fn search_tags(
     State(state): State<Arc<AppState>>,
     RawQuery(query): RawQuery,
-) -> ApiResult<Json<CursorPage<TagRead>>> {
+) -> ApiResult<Json<CursorPage<TagSearchHit>>> {
     let q = QueryMap::parse(query.as_deref());
     let mut checks = Checks::new();
     let TextQuery {
@@ -739,7 +806,7 @@ pub async fn search_tags(
     }
     const KEYS: [SortKey; 1] = [SortKey::new("tag.id", false, KeyKind::Int)];
     let mut c = state.pool().acquire().await?;
-    let (tags, next_cursor) = paginate::<TagSimple>(
+    let (tags, next_cursor) = paginate_with_lookahead::<TagSimple>(
         &mut c,
         "tag.id, tag.name",
         "FROM tag WHERE ",
@@ -756,7 +823,7 @@ pub async fn search_tags(
         },
     )
     .await?;
-    let items = tag_reads(&mut c, &tags).await?;
+    let items = tag_search_reads(&mut c, &tags).await?;
     Ok(Json(CursorPage { items, next_cursor }))
 }
 

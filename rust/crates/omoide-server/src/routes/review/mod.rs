@@ -110,38 +110,42 @@ pub async fn review_rows(
     Ok((total, rows, next))
 }
 
-/// `records.delete_file` for a resolve: the record, the original and its
-/// thumbnail. `Ok(false)` when the file is not in a writable media dir
-/// (Python's 403, which the resolve handlers skip with a warning).
-pub fn delete_media_file(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileRemoval {
+    Deleted,
+    Missing,
+    ReadOnly,
+    Failed,
+}
+
+/// Remove the original before removing its record. Failed or prohibited
+/// filesystem operations leave the record available for another resolution.
+pub(crate) fn delete_media_file(
     ctx: &Context,
     s: &mut Session,
     media_id: i64,
     path: &str,
     thumbnail_path: Option<&str>,
-) -> Result<bool, TaskError> {
+) -> Result<FileRemoval, TaskError> {
     let original = Path::new(path);
     if let Err(e) = ctx.settings.general.ensure_media_path_writable(original) {
         tracing::warn!("Skipping delete for media id={media_id}: {e}");
-        return Ok(false);
+        return Ok(FileRemoval::ReadOnly);
     }
-    delete_record(ctx, s, media_id)?;
-    let thumb = ctx.thumb_dir().join(
-        thumbnail_path
-            .filter(|t| !t.is_empty())
-            .map_or_else(|| format!("{media_id}.jpg"), str::to_owned),
-    );
-    for (what, p) in [
-        ("original file", original.to_path_buf()),
-        ("thumbnail", thumb),
-    ] {
-        if let Err(e) = std::fs::remove_file(&p)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!("Failed to delete {what} {}: {e}", p.display());
+    let outcome = match std::fs::remove_file(original) {
+        Ok(()) => FileRemoval::Deleted,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => FileRemoval::Missing,
+        Err(e) => {
+            tracing::warn!(path = %original.display(), %e, "Failed to delete original file");
+            return Ok(FileRemoval::Failed);
         }
+    };
+    if delete_record(ctx, s, media_id)? && thumbnail_path.is_none_or(str::is_empty) {
+        omoide_tasks::media_processing::cleanup_deleted_files(vec![
+            ctx.thumb_dir().join(format!("{media_id}.jpg")),
+        ]);
     }
-    Ok(true)
+    Ok(outcome)
 }
 
 /// Blacklists the path (once) and deletes the record.
@@ -169,9 +173,9 @@ pub fn apply_action(
     for (id, path, thumb) in media {
         match action {
             "DELETE_FILES" => {
-                if !delete_media_file(ctx, s, *id, path, thumb.as_deref())
-                    .map_err(ApiError::internal)?
-                {
+                let outcome = delete_media_file(ctx, s, *id, path, thumb.as_deref())
+                    .map_err(ApiError::internal)?;
+                if matches!(outcome, FileRemoval::ReadOnly | FileRemoval::Failed) {
                     continue;
                 }
             }

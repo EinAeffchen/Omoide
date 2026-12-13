@@ -270,8 +270,7 @@ fn profiles_for(
     Ok(Some([min, max.clone(), max]))
 }
 
-/// The TensorRT provider for one model (fp32, engine and timing cache next to
-/// the model), or why it is skipped.
+/// The TensorRT provider for one model, or why it is skipped.
 #[cfg(not(feature = "tensorrt"))]
 fn tensorrt_dispatch(
     _model_path: &Path,
@@ -286,17 +285,22 @@ fn tensorrt_dispatch(
     options: &SessionOptions,
 ) -> Result<ExecutionProviderDispatch, String> {
     let profiles = tensorrt_profiles(model_path, options)?;
-    let mut trt = ep::TensorRT::default();
+    let fp16 = std::env::var("OMOIDE_TENSORRT_FP16")
+        .is_ok_and(|value| value == "1" || value.trim().eq_ignore_ascii_case("true"));
+    let mut trt = ep::TensorRT::default().with_fp16(fp16);
     if let Some([min, opt, max]) = &profiles {
         trt = trt
             .with_profile_min_shapes(min)
             .with_profile_opt_shapes(opt)
             .with_profile_max_shapes(max);
     }
-    let cache = model_path
+    let mut cache = model_path
         .parent()
         .unwrap_or(Path::new("."))
         .join("tensorrt");
+    if fp16 {
+        cache.push("fp16");
+    }
     match std::fs::create_dir_all(&cache) {
         Ok(()) => {
             let cache = cache.to_string_lossy().into_owned();

@@ -9,8 +9,8 @@ use std::sync::Arc;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
 use omoide_config::profiles::{active_profile, has_profile_files, read_bootstrap, write_bootstrap};
 use omoide_config::pypath::{expand_user, is_within, resolve_path_safe};
 use omoide_config::yaml::{Mapping, Value as Yaml};
@@ -139,9 +139,15 @@ pub async fn reload_settings_endpoint(State(state): State<Arc<AppState>>) -> Api
 }
 
 /// `GET /api/config/`: the settings with the computed paths.
-pub async fn get_settings(State(state): State<Arc<AppState>>) -> Json<Value> {
+pub async fn get_settings(State(state): State<Arc<AppState>>) -> Response {
     let _lease = state.profile_gate.read().await;
-    Json(state.settings().to_api_json())
+    let mut response = Json(state.settings().to_api_json()).into_response();
+    if state.contract_mode() {
+        response
+            .headers_mut()
+            .insert("x-omoide-contract-mode", HeaderValue::from_static("true"));
+    }
+    response
 }
 
 /// The settings model of `SaveSettingsRequest | AppSettings` and the

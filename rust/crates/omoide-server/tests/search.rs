@@ -41,6 +41,50 @@ fn file_part(name_params: &str, data: &[u8]) -> Vec<u8> {
 const MP: &str = "multipart/form-data; boundary=zzz";
 
 #[tokio::test(flavor = "multi_thread")]
+async fn filename_and_tag_pages_are_bounded_and_complete() {
+    let f = fixture().await;
+    f.exec("UPDATE media SET filename = CASE id WHEN 4 THEN 'trip.other.jpg' ELSE 'Trip.JPG' END")
+        .await;
+    f.exec("INSERT INTO tag (id, name) VALUES (8, 'spring break'), (9, 'spring rolls')")
+        .await;
+    for (url, field, expected) in [
+        (
+            "/api/search/combined?query=trip&order_by=date&limit=1",
+            "media",
+            vec![3, 2, 1],
+        ),
+        (
+            "/api/search/tags?query=spring&limit=1",
+            "items",
+            vec![9, 8, 7],
+        ),
+    ] {
+        let mut all = Vec::new();
+        let mut next = url.to_owned();
+        for _ in 0..4 {
+            let (status, _, page) = f.get(&next).await;
+            assert_eq!(status, StatusCode::OK, "{page}");
+            all.extend(media_ids(&page[field]));
+            let Some(cursor) = page["next_cursor"].as_str() else {
+                break;
+            };
+            next = format!("{url}&cursor={cursor}");
+        }
+        assert_eq!(all, expected);
+    }
+    for category in ["combined", "scenes", "person", "tags"] {
+        for limit in [-1, 0, 201] {
+            assert_eq!(
+                f.get(&format!("/api/search/{category}?query=trip&limit={limit}"))
+                    .await
+                    .0,
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn combined_without_vectors() {
     let f = fixture().await;
     let (status, _, r) = f.get("/api/search/combined").await;
@@ -230,4 +274,19 @@ async fn by_image_validation_and_uploads() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(r["detail"], "Invalid or corrupt image file.");
+
+    let oversized = vec![b'x'; 64 * 1024 * 1024 + 1];
+    let (status, _, r) = upload(
+        &f,
+        "/api/search/by-image",
+        MP,
+        file_part("name=\"file\"; filename=\"big.jpg\"", &oversized),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(r["detail"], "Choose an image of 64 MiB or smaller.");
+    // Enforce the transport limit before parsing multipart or reading the image.
+    let (status, _, r) = upload(&f, "/api/search/by-image", MP, vec![0; 65 * 1024 * 1024]).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(r["detail"], "Choose an image of 64 MiB or smaller.");
 }

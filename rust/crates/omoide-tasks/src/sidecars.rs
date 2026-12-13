@@ -113,10 +113,27 @@ pub fn import_sidecar(s: &mut Session, media_id: i64) -> Result<bool, SidecarErr
 
 /// `sync_sidecar`: automatic sidecar writes are opt-in.
 pub fn sync_sidecar(ctx: &Context, s: &mut Session, media_id: i64) -> Result<(), SidecarError> {
+    sync_sidecar_with(ctx, s, media_id, true)
+}
+
+pub fn sync_scanned_sidecar(
+    ctx: &Context,
+    s: &mut Session,
+    media_id: i64,
+) -> Result<(), SidecarError> {
+    sync_sidecar_with(ctx, s, media_id, false)
+}
+
+fn sync_sidecar_with(
+    ctx: &Context,
+    s: &mut Session,
+    media_id: i64,
+    recreate_removed: bool,
+) -> Result<(), SidecarError> {
     if !ctx.settings.general.write_xmp_sidecars {
         return Ok(());
     }
-    export_media_sidecar(ctx, s, media_id).map_err(|e| match e {
+    export_media_sidecar_with(ctx, s, media_id, recreate_removed).map_err(|e| match e {
         ExportError::Db(e) => SidecarError::Db(e),
         ExportError::Xmp(e) => SidecarError::Xmp(e.to_string()),
     })
@@ -150,9 +167,25 @@ pub fn export_media_sidecar(
     s: &mut Session,
     media_id: i64,
 ) -> Result<(), ExportError> {
+    export_media_sidecar_with(ctx, s, media_id, true)
+}
+
+fn export_media_sidecar_with(
+    ctx: &Context,
+    s: &mut Session,
+    media_id: i64,
+    recreate_removed: bool,
+) -> Result<(), ExportError> {
     let Some(mut media) = load_xmp_media(s, media_id)? else {
         return Ok(());
     };
+    if !recreate_removed
+        && media.xmp_state.as_ref().is_some_and(|state| {
+            state.get("sidecar_removed").and_then(Value::as_bool) == Some(true)
+        })
+    {
+        return Ok(());
+    }
     let people = s.run(move |c| {
         Box::pin(async move { tag_repo::person_names_of_media(c, media_id).await })
     })?;

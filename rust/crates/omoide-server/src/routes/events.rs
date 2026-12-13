@@ -18,7 +18,7 @@ use crate::pagination::{KeyKind, Page, SortKey, paginate};
 use crate::params::{Checks, QueryMap};
 use crate::pyjson::py_dt;
 use crate::routes::albums::{AlbumRead, insert_album, insert_links, read_album};
-use crate::routes::media::listing::{NEWEST_FIRST, preview_page};
+use crate::routes::media::listing::{NEWEST_FIRST, USABLE_COVER, preview_page};
 use crate::state::AppState;
 
 /// `EventRead`.
@@ -65,31 +65,18 @@ async fn event_row(c: &mut SqliteConnection, event_id: i64) -> sqlx::Result<Opti
     .await
 }
 
-/// `_event_read`: the cover's thumbnail (even an empty one), else the
-/// newest present media's.
+/// Prefer a usable explicit cover, then the newest usable event media.
 async fn event_read(c: &mut SqliteConnection, event: EventRow) -> sqlx::Result<EventRead> {
-    let mut cover_thumbnail = None;
-    if let Some(cover) = event.cover_media_id.filter(|id| *id != 0) {
-        let thumb: Option<Option<String>> =
-            sqlx::query_scalar("SELECT media.thumbnail_path FROM media WHERE media.id = ?")
-                .bind(cover)
-                .fetch_optional(&mut *c)
-                .await?;
-        cover_thumbnail = thumb.flatten();
-    }
-    if cover_thumbnail.is_none() {
-        cover_thumbnail = sqlx::query_scalar(
-            "SELECT media.thumbnail_path FROM media JOIN eventmedialink ON \
-             eventmedialink.media_id = media.id WHERE eventmedialink.event_id = ? AND \
-             media.thumbnail_path IS NOT NULL AND media.missing_since IS NULL \
-             ORDER BY media.created_at DESC LIMIT ? OFFSET ?",
-        )
-        .bind(event.id)
-        .bind(1)
-        .bind(0)
-        .fetch_optional(&mut *c)
-        .await?;
-    }
+    let cover_thumbnail = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT media.thumbnail_path FROM media JOIN eventmedialink ON
+         eventmedialink.media_id = media.id WHERE eventmedialink.event_id = ?
+         AND {USABLE_COVER} ORDER BY (media.id = ?) DESC,
+         media.created_at DESC, media.id DESC LIMIT 1"
+    )))
+    .bind(event.id)
+    .bind(event.cover_media_id)
+    .fetch_optional(&mut *c)
+    .await?;
     Ok(EventRead {
         id: event.id,
         title: event.title,

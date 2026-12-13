@@ -99,7 +99,8 @@ pub async fn detach_media_from_person(
     let media_id = checks.path_int("media_id", &media_id);
     checks.finish()?;
     let (person_id, media_id) = (person_id.unwrap_or_default(), media_id.unwrap_or_default());
-    let mut tx = state.pool().begin().await?;
+    let mut tx = state.pool().begin_with("BEGIN IMMEDIATE").await?;
+    require_appearance_parents(&mut tx, person_id, media_id).await?;
     let faces: Vec<i64> = sqlx::query_scalar(
         "SELECT face.id FROM face WHERE face.person_id = ? AND face.media_id = ?",
     )
@@ -224,7 +225,7 @@ pub async fn get_appearances(
     let mut checks = Checks::new();
     let person_id = checks.path_int("person_id", &person_id);
     let with_person_ids = checks.query_int_list(&q, "with_person_ids", false);
-    let tags: Vec<String> = q.get_all("tags").into_iter().map(str::to_owned).collect();
+    let tags = crate::routes::media::listing::tag_filters(&q);
     let limit = checks.query_int(&q, "limit");
     let cursor = q.get("cursor").map(str::to_owned);
     checks.finish()?;
@@ -262,18 +263,7 @@ pub async fn get_appearances(
             )
             .push_bind(required.len() as i64)
             .push(")");
-            if !tags.is_empty() {
-                q.push(
-                    " AND media.id IN (SELECT DISTINCT media.id FROM media \
-                     JOIN mediataglink AS mediataglink_1 ON media.id = mediataglink_1.media_id \
-                     JOIN tag ON tag.id = mediataglink_1.tag_id WHERE tag.name IN (",
-                );
-                let mut list = q.separated(", ");
-                for t in &tags {
-                    list.push_bind(t.clone());
-                }
-                q.push("))");
-            }
+            crate::routes::media::listing::bind_tag_filters(q, &tags);
         },
         Page {
             keys: &KEYS,
@@ -372,17 +362,8 @@ pub async fn add_media_appearance(
     let media_id = body.int(&mut checks, "media_id");
     checks.finish()?;
     let (person_id, media_id) = (person_id.unwrap_or_default(), media_id.unwrap_or_default());
-    let mut tx = state.pool().begin().await?;
-    if !person_exists(&mut tx, person_id).await? {
-        return Err(person_not_found());
-    }
-    let media: Option<i64> = sqlx::query_scalar("SELECT media.id FROM media WHERE media.id = ?")
-        .bind(media_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-    if media.is_none() {
-        return Err(ApiError::not_found("Media not found"));
-    }
+    let mut tx = state.pool().begin_with("BEGIN IMMEDIATE").await?;
+    require_appearance_parents(&mut tx, person_id, media_id).await?;
     let answer =
         |added: bool| json!({"person_id": person_id, "media_id": media_id, "added": added});
     let has_face: Option<i64> = sqlx::query_scalar(
@@ -422,4 +403,22 @@ pub async fn add_media_appearance(
     recalculate_appearance_counts(&mut tx, &[person_id]).await?;
     tx.commit().await?;
     Ok(Json(answer(true)))
+}
+
+async fn require_appearance_parents(
+    c: &mut sqlx::SqliteConnection,
+    person_id: i64,
+    media_id: i64,
+) -> ApiResult<()> {
+    if !person_exists(c, person_id).await? {
+        return Err(person_not_found());
+    }
+    let media: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM media WHERE id = ?)")
+        .bind(media_id)
+        .fetch_one(c)
+        .await?;
+    if !media {
+        return Err(ApiError::not_found("Media not found"));
+    }
+    Ok(())
 }

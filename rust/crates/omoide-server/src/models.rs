@@ -642,6 +642,52 @@ struct TagMediaRow {
 /// (both `lazy="selectin"`, in SQLAlchemy's statements and batches), then
 /// the persons' profile faces.
 pub async fn tag_reads(c: &mut SqliteConnection, tags: &[TagSimple]) -> sqlx::Result<Vec<TagRead>> {
+    read_tags(c, tags, false).await
+}
+
+#[derive(Debug, Serialize)]
+pub struct TagSearchHit {
+    #[serde(flatten)]
+    pub tag: TagRead,
+    pub media_count: i64,
+    pub person_count: i64,
+}
+
+pub async fn tag_search_reads(
+    c: &mut SqliteConnection,
+    tags: &[TagSimple],
+) -> sqlx::Result<Vec<TagSearchHit>> {
+    let previews = read_tags(c, tags, true).await?;
+    let ids: Vec<i64> = tags.iter().map(|tag| tag.id).collect();
+    let counts: std::collections::HashMap<i64, (i64, i64)> = sqlx::query_as::<_, (i64, i64, i64)>(
+        "SELECT id, (SELECT count(*) FROM mediataglink WHERE tag_id = tag.id),
+           (SELECT count(*) FROM persontaglink WHERE tag_id = tag.id)
+           FROM tag WHERE id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(serde_json::json!(ids).to_string())
+    .fetch_all(c)
+    .await?
+    .into_iter()
+    .map(|(id, media, persons)| (id, (media, persons)))
+    .collect();
+    Ok(previews
+        .into_iter()
+        .map(|tag| {
+            let (media_count, person_count) = counts.get(&tag.id).copied().unwrap_or_default();
+            TagSearchHit {
+                tag,
+                media_count,
+                person_count,
+            }
+        })
+        .collect())
+}
+
+async fn read_tags(
+    c: &mut SqliteConnection,
+    tags: &[TagSimple],
+    previews_only: bool,
+) -> sqlx::Result<Vec<TagRead>> {
     use std::collections::HashMap;
     let mut persons: HashMap<i64, Vec<PersonRow>> = HashMap::new();
     let mut media: HashMap<i64, Vec<MediaRow>> = HashMap::new();
@@ -656,6 +702,13 @@ pub async fn tag_reads(c: &mut SqliteConnection, tags: &[TagSimple]) -> sqlx::Re
             list.push_bind(t.id);
         }
         q.push(")");
+        if previews_only {
+            q.push(
+                " AND person.id IN (SELECT person_id FROM persontaglink
+                    WHERE tag_id = tag_1.id ORDER BY person_id LIMIT 4)
+                    ORDER BY tag_1.id, person.id",
+            );
+        }
         let rows: Vec<TagPersonRow> = q.build_query_as().fetch_all(&mut *c).await?;
         for r in rows {
             persons.entry(r.tag_1_id).or_default().push(r.person);
@@ -672,6 +725,13 @@ pub async fn tag_reads(c: &mut SqliteConnection, tags: &[TagSimple]) -> sqlx::Re
             list.push_bind(t.id);
         }
         q.push(")");
+        if previews_only {
+            q.push(
+                " AND media.id IN (SELECT media_id FROM mediataglink
+                    WHERE tag_id = tag_1.id ORDER BY media_id LIMIT 4)
+                    ORDER BY tag_1.id, media.id",
+            );
+        }
         let rows: Vec<TagMediaRow> = q.build_query_as().fetch_all(&mut *c).await?;
         for r in rows {
             media.entry(r.tag_1_id).or_default().push(r.media);

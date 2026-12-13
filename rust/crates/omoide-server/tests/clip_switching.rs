@@ -120,7 +120,7 @@ impl Profile {
         }
         panic!(
             "task {id} timed out in {:?}",
-            tasks::status(&mut *pool.acquire().await.unwrap(), id).await
+            tasks::status(&mut pool.acquire().await.unwrap(), id).await
         );
     }
 
@@ -147,7 +147,7 @@ async fn recovery_requires_confirmation_and_cancel_keeps_the_active_index() {
     let pool = f.state.pool();
     f.media(1, Path::new("original.jpg"), None).await;
     embeddings::put_media_embedding(
-        &mut *pool.acquire().await.unwrap(),
+        &mut pool.acquire().await.unwrap(),
         Index::legacy(original),
         1,
         &[0.1; 512],
@@ -195,6 +195,37 @@ async fn recovery_requires_confirmation_and_cancel_keeps_the_active_index() {
     assert_eq!(catalog["active"], json!(original));
     assert_eq!(catalog["pending"]["status"], "cancelled");
     pool.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires a cached default CLIP export and ONNX Runtime"]
+async fn accepts_large_image_with_cached_clip() {
+    let cache = PathBuf::from(std::env::var_os("OMOIDE_CLIP_TEST_CACHE").unwrap());
+    let f = Profile::new(Some(cache)).await;
+    let upload = large_upload(f._dir.path());
+    let (status, results) = f
+        .request(
+            "POST",
+            "/api/search/by-image?limit=2",
+            "multipart/form-data; boundary=cliptest",
+            upload,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{results}");
+    assert_eq!(results, json!([]));
+}
+
+fn large_upload(root: &Path) -> Vec<u8> {
+    let upload = root.join("large-upload.bmp");
+    image::RgbImage::from_pixel(1080, 1080, image::Rgb([210, 40, 12]))
+        .save(&upload)
+        .unwrap();
+    let upload = std::fs::read(upload).unwrap();
+    assert!(upload.len() > 3 * 1024 * 1024);
+    let mut body = b"--cliptest\r\nContent-Disposition: form-data; name=\"file\"; filename=\"large-upload.bmp\"\r\nContent-Type: image/bmp\r\n\r\n".to_vec();
+    body.extend_from_slice(&upload);
+    body.extend_from_slice(b"\r\n--cliptest--\r\n");
+    body
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -253,6 +284,7 @@ async fn real_search_across_model_changes() {
     assert_eq!(status, StatusCode::OK, "{job}");
     f.task(job["id"].as_str().unwrap(), "completed").await;
 
+    let upload = large_upload(root);
     let verify = || async {
         let (status, results) = f
             .json(
@@ -268,15 +300,12 @@ async fn real_search_across_model_changes() {
             .await;
         assert_eq!(status, StatusCode::OK, "{scene}");
         assert_eq!(scene["items"].as_array().unwrap().len(), 2);
-        let mut body = b"--cliptest\r\nContent-Disposition: form-data; name=\"file\"; filename=\"photo.png\"\r\nContent-Type: image/png\r\n\r\n".to_vec();
-        body.extend(std::fs::read(&photo).unwrap());
-        body.extend_from_slice(b"\r\n--cliptest--\r\n");
         let (status, closest) = f
             .request(
                 "POST",
                 "/api/search/by-image?limit=2",
                 "multipart/form-data; boundary=cliptest",
-                body,
+                upload.clone(),
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{closest}");

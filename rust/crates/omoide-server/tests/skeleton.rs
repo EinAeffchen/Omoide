@@ -110,10 +110,9 @@ async fn fixture() -> Fixture {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn unmatched_paths_fall_back_like_starlette() {
+async fn api_fallback_and_frontend_deep_links() {
     let f = fixture().await;
-    // any GET: the SPA with the runtime config, also an API path with the wrong slash
-    for uri in ["/", "/some/page", "/api/nope", "/api/media/1/stream/"] {
+    for uri in ["/", "/some/page", "/medium/1", "/apiary"] {
         let (status, headers, body) = f.get(uri).await;
         assert_eq!(status, StatusCode::OK, "{uri}");
         assert_eq!(
@@ -132,12 +131,19 @@ async fn unmatched_paths_fall_back_like_starlette() {
             f.state.version
         )));
     }
-    // other methods: JSON 405
-    for (method, uri) in [
-        ("POST", "/api/nope"),
-        ("DELETE", "/some/page"),
-        ("POST", "/api/media/1/stream"),
-    ] {
+    for uri in ["/api", "/api/", "/api/nope", "/api/media/1/stream/"] {
+        let (status, headers, body) = f.get(uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+        assert_eq!(json_of(&body), json!({"detail": "Not Found"}));
+        let (status, headers, body) = f
+            .send(Request::head(uri).body(Body::empty()).unwrap())
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+        assert!(body.is_empty());
+    }
+    for (method, uri) in [("DELETE", "/some/page"), ("POST", "/api/media/1/stream")] {
         let (status, headers, body) = f
             .send(
                 Request::builder()

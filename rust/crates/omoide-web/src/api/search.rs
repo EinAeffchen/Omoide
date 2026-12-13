@@ -1,6 +1,6 @@
 //! Typed search payloads; the generated combined schema has untyped arrays.
 use super::{ApiClient, ApiError, Method, Query};
-use omoide_types::{CursorPage, MediaPreview, PersonRead, SceneSearchResult, TagRead};
+use omoide_types::{CursorPage, MediaPreview, PersonRead, SceneSearchResult, TagSearchHit};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,7 +34,7 @@ impl SearchCategory {
 pub enum SearchItem {
     Media(MediaPreview),
     Person(PersonRead),
-    Tag(TagRead),
+    Tag(TagSearchHit),
     Scene(SceneSearchResult),
 }
 impl SearchItem {
@@ -42,7 +42,7 @@ impl SearchItem {
         match self {
             Self::Media(v) => v.id,
             Self::Person(v) => v.id,
-            Self::Tag(v) => v.id,
+            Self::Tag(v) => v.tag.id,
             Self::Scene(v) => v.scene_id,
         }
     }
@@ -110,7 +110,7 @@ impl ApiClient {
                     .request(Method::Get, "/api/search/tags")
                     .query(params)
                     .abort_signal(signal)
-                    .read::<CursorPage<TagRead>>()
+                    .read::<CursorPage<TagSearchHit>>()
                     .await?;
                 SearchPage {
                     items: p.items.into_iter().map(SearchItem::Tag).collect(),

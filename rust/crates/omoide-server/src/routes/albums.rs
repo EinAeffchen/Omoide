@@ -19,7 +19,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::models::{CursorPage, MediaPreview};
 use crate::params::{Checks, QueryMap};
 use crate::pyjson::utc_dt;
-use crate::routes::media::listing::{NEWEST_FIRST, preview_page};
+use crate::routes::media::listing::{NEWEST_FIRST, USABLE_COVER, preview_page};
 use crate::state::AppState;
 
 /// `AlbumRead`.
@@ -65,31 +65,19 @@ async fn album_row(c: &mut SqliteConnection, album_id: i64) -> sqlx::Result<Opti
     .await
 }
 
-/// `_cover_thumbnail`: the chosen cover's thumbnail, else the newest
-/// added present media's.
+/// Prefer a usable explicit cover, then the most recently added usable item.
 async fn cover_thumbnail(
     c: &mut SqliteConnection,
     album: &AlbumRow,
 ) -> sqlx::Result<Option<String>> {
-    if let Some(cover) = album.cover_media_id.filter(|id| *id != 0) {
-        let thumb: Option<Option<String>> =
-            sqlx::query_scalar("SELECT media.thumbnail_path FROM media WHERE media.id = ?")
-                .bind(cover)
-                .fetch_optional(&mut *c)
-                .await?;
-        if let Some(Some(t)) = thumb.filter(|t| t.as_deref().is_some_and(|t| !t.is_empty())) {
-            return Ok(Some(t));
-        }
-    }
-    sqlx::query_scalar(
-        "SELECT media.thumbnail_path FROM media JOIN albummedialink ON \
-         albummedialink.media_id = media.id WHERE albummedialink.album_id = ? AND \
-         media.thumbnail_path IS NOT NULL AND media.missing_since IS NULL \
-         ORDER BY albummedialink.created_at DESC LIMIT ? OFFSET ?",
-    )
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT media.thumbnail_path FROM media JOIN albummedialink ON
+         albummedialink.media_id = media.id WHERE albummedialink.album_id = ?
+         AND {USABLE_COVER} ORDER BY (media.id = ?) DESC,
+         albummedialink.created_at DESC, media.id DESC LIMIT 1"
+    )))
     .bind(album.id)
-    .bind(1)
-    .bind(0)
+    .bind(album.cover_media_id)
     .fetch_optional(c)
     .await
 }
@@ -229,11 +217,13 @@ pub async fn update_album(
     let album_id = checks.path_int("album_id", &album_id);
     let body = Body::parse(&headers, &bytes, &mut checks)?;
     let name = album_name(&body, &mut checks, false);
-    let description = body.opt_str(&mut checks, "description");
+    let description = body
+        .opt_str(&mut checks, "description")
+        .filter(|_| body.has("description"));
     let cover = body.opt_int(&mut checks, "cover_media_id");
     checks.finish()?;
     let album_id = album_id.unwrap_or_default();
-    let (name, description, cover) = (name.flatten(), description.flatten(), cover.flatten());
+    let (name, description, cover) = (name.flatten(), description, cover.flatten());
     let mut tx = state.pool().begin().await?;
     if album_row(&mut tx, album_id).await?.is_none() {
         return Err(album_not_found());

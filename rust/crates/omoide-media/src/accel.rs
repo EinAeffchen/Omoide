@@ -3,7 +3,7 @@
 //!
 //! Candidates in order: `h264_nvenc`/`cuda`, `h264_qsv`/`qsv`,
 //! `h264_videotoolbox`/`videotoolbox`, `h264_amf`/`d3d11va`. The first
-//! encoder that ffmpeg lists and that encodes one 16×16 black frame (first
+//! encoder that ffmpeg lists and that encodes one 256×256 black frame (first
 //! without, then with its `-hwaccel`) wins.
 
 use std::collections::BTreeSet;
@@ -79,7 +79,7 @@ pub fn parse_hwaccels(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// `_probe_ffmpeg_encoder`: can `encoder` encode one tiny frame?
+/// `_probe_ffmpeg_encoder`: can this encoder handle a small supported frame?
 fn probe_encoder(ffmpeg: &Path, encoder: &str, hwaccel: Option<&str>) -> bool {
     let mut args = vec!["-hide_banner", "-loglevel", "error"];
     if let Some(hwaccel) = hwaccel {
@@ -89,7 +89,7 @@ fn probe_encoder(ffmpeg: &Path, encoder: &str, hwaccel: Option<&str>) -> bool {
         "-f",
         "lavfi",
         "-i",
-        "color=c=black:s=16x16:d=0.1",
+        "color=c=black:s=256x256:d=0.1",
         "-frames:v",
         "1",
         "-c:v",

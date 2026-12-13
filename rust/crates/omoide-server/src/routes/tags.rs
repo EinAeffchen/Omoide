@@ -276,21 +276,20 @@ pub async fn remove_tag_from_media(
     Ok(no_content())
 }
 
-/// `POST /api/tags/person/{person_id}/{tag_id}`. Linking twice violates
-/// the primary key (500, like Python's `IntegrityError`).
+/// `POST /api/tags/person/{person_id}/{tag_id}`. An existing link is kept.
 pub async fn add_tag_to_person(
     State(state): State<Arc<AppState>>,
     UrlPath((person_id, tag_id)): UrlPath<(String, String)>,
 ) -> ApiResult<Response> {
     let (person_id, tag_id) = path_ids(("person_id", &person_id), ("tag_id", &tag_id))?;
-    let mut tx = state.pool().begin().await?;
+    let mut tx = state.pool().begin_with("BEGIN IMMEDIATE").await?;
     if !person_exists(&mut tx, person_id).await? {
         return Err(person_not_found());
     }
     if tag_simple(&mut tx, tag_id).await?.is_none() {
         return Err(tag_not_found());
     }
-    sqlx::query("INSERT INTO persontaglink (person_id, tag_id) VALUES (?, ?)")
+    sqlx::query("INSERT INTO persontaglink (person_id, tag_id) VALUES (?, ?) ON CONFLICT(person_id, tag_id) DO NOTHING")
         .bind(person_id)
         .bind(tag_id)
         .execute(&mut *tx)
@@ -305,12 +304,20 @@ pub async fn remove_tag_from_person(
     UrlPath((person_id, tag_id)): UrlPath<(String, String)>,
 ) -> ApiResult<Response> {
     let (person_id, tag_id) = path_ids(("person_id", &person_id), ("tag_id", &tag_id))?;
+    let mut tx = state.pool().begin_with("BEGIN IMMEDIATE").await?;
+    if !person_exists(&mut tx, person_id).await? {
+        return Err(person_not_found());
+    }
+    if tag_simple(&mut tx, tag_id).await?.is_none() {
+        return Err(tag_not_found());
+    }
     sqlx::query(
         "DELETE FROM persontaglink WHERE persontaglink.person_id = ? AND persontaglink.tag_id = ?",
     )
     .bind(person_id)
     .bind(tag_id)
-    .execute(&state.pool())
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(no_content())
 }

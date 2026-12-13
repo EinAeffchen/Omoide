@@ -27,6 +27,7 @@ ndarray-npy.workspace = true
 caseless.workspace = true
 indexmap.workspace = true
 sha2.workspace = true
+tempfile.workspace = true
 omoide-config = { workspace = true, default-features = false }
 
 [features]

@@ -142,8 +142,9 @@ and a separate image tag for the latter. ARM64 GPU execution needs an ARM64
 NVIDIA host; CPU emulation does not validate native GPU execution.
 
 With `processors.prefer_gpu` enabled, TensorRT is preferred, followed by CUDA
-and CPU fallback. Generated engines
-and timing caches live beside each model in `tensorrt/` directories below
+and CPU fallback. TensorRT uses FP32 by default. Set `OMOIDE_TENSORRT_FP16=1`
+in the server's process environment to opt into FP16. Generated FP16 engines
+and timing caches use `tensorrt/fp16/` beside each model. FP32 uses `tensorrt/` below
 `/app/data/.omoide/models`, so the existing data mount preserves them across
 container replacement. First use builds the engines. Native compile caches
 are separated by architecture and CPU/GPU flavor. Provider libraries are

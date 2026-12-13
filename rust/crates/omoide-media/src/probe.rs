@@ -47,7 +47,8 @@ fn run(arg: &std::ffi::OsStr, timeout: Duration) -> Result<Value, String> {
         "-show_streams".as_ref(),
         arg,
     ];
-    let output = run_silent(ffprobe_binary(), args, timeout).map_err(|e| e.to_string())?;
+    let binary = ffprobe_binary().ok_or("ffprobe is not installed or on PATH")?;
+    let output = run_silent(binary, args, timeout).map_err(|e| e.to_string())?;
     if !output.success() {
         let stderr = output.stderr.trim();
         return Err(if stderr.is_empty() {

@@ -276,8 +276,8 @@ const RESOLVE_ACTIONS: [&str; 4] = [
 ];
 
 /// `POST /api/duplicates/resolve` (`ResolveDuplicatesRequest`): marks the
-/// group's pairs as not duplicate, or keeps the master and deletes or
-/// blacklists the rest; the group is removed either way.
+/// group's pairs as distinct, or keeps the master and resolves the other
+/// members. Failed file deletions leave their members in the group.
 pub async fn resolve_duplicate_group(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -295,14 +295,15 @@ pub async fn resolve_duplicate_group(
         action.unwrap_or_default(),
     );
     let mut c = state.pool().acquire().await?;
-    let member_ids: BTreeSet<i64> = sqlx::query_scalar::<_, i64>(
-        "SELECT duplicatemedia.media_id FROM duplicatemedia WHERE duplicatemedia.group_id = ?",
+    let members: Vec<(i64, String, Option<String>)> = sqlx::query_as(
+        "SELECT media.id, media.path, media.thumbnail_path FROM duplicatemedia
+         JOIN media ON media.id = duplicatemedia.media_id
+         WHERE duplicatemedia.group_id = ? ORDER BY media.id",
     )
     .bind(group_id)
     .fetch_all(&mut *c)
-    .await?
-    .into_iter()
-    .collect();
+    .await?;
+    let member_ids: BTreeSet<i64> = members.iter().map(|(id, _, _)| *id).collect();
     if member_ids.is_empty() {
         return Err(ApiError::not_found("Duplicate group not found."));
     }
@@ -314,6 +315,9 @@ pub async fn resolve_duplicate_group(
     }
     drop(c);
     let mut skipped_read_only = 0i64;
+    let mut failed_files = 0i64;
+    let mut deleted_files = 0i64;
+    let kept_files;
     if action == "MARK_NOT_DUPLICATE" {
         let sorted: Vec<i64> = member_ids.iter().copied().collect();
         let mut tx = state.pool().begin().await?;
@@ -354,6 +358,10 @@ pub async fn resolve_duplicate_group(
         }
         delete_group(&mut tx, group_id).await?;
         tx.commit().await?;
+        kept_files = members
+            .iter()
+            .filter(|(_, path, _)| std::path::Path::new(path).is_file())
+            .count() as i64;
     } else {
         let Some(master) = master else {
             return Err(ApiError::new(
@@ -366,55 +374,52 @@ pub async fn resolve_duplicate_group(
                 "Master media ID not found in the specified group.",
             ));
         }
-        let others: Vec<i64> = member_ids
-            .iter()
-            .copied()
-            .filter(|id| *id != master)
-            .collect();
-        let mut q = QueryBuilder::new(
-            "SELECT media.id, media.path, media.thumbnail_path FROM media WHERE media.id IN (",
-        );
-        let mut list = q.separated(", ");
-        for id in &others {
-            list.push_bind(*id);
-        }
-        q.push(")");
-        let media: Vec<(i64, String, Option<String>)> = {
-            let mut c = state.pool().acquire().await?;
-            q.build_query_as().fetch_all(&mut *c).await?
-        };
-        skipped_read_only = with_session(&state, move |s, ctx| {
-            let mut skipped = 0;
-            for (id, path, thumb) in &media {
-                match action.as_str() {
-                    "DELETE_FILES" => {
-                        if !delete_media_file(ctx, s, *id, path, thumb.as_deref())
-                            .map_err(ApiError::internal)?
-                        {
-                            skipped += 1;
+        (skipped_read_only, failed_files, deleted_files, kept_files) =
+            with_session(&state, move |s, ctx| {
+                use super::FileRemoval;
+                let mut skipped = 0;
+                let mut failed = 0;
+                let mut deleted = 0;
+                for (id, path, thumb) in members.iter().filter(|(id, _, _)| *id != master) {
+                    match action.as_str() {
+                        "DELETE_FILES" => {
+                            match delete_media_file(ctx, s, *id, path, thumb.as_deref())
+                                .map_err(ApiError::internal)?
+                            {
+                                FileRemoval::Deleted => deleted += 1,
+                                FileRemoval::ReadOnly => skipped += 1,
+                                FileRemoval::Failed => failed += 1,
+                                FileRemoval::Missing => {}
+                            }
                         }
+                        "DELETE_RECORDS" => {
+                            delete_record(ctx, s, *id).map_err(ApiError::internal)?;
+                        }
+                        _ => blacklist_record(ctx, s, *id, path).map_err(ApiError::internal)?,
                     }
-                    "DELETE_RECORDS" => {
-                        delete_record(ctx, s, *id).map_err(ApiError::internal)?;
-                    }
-                    _ => blacklist_record(ctx, s, *id, path).map_err(ApiError::internal)?,
                 }
-            }
-            Ok(skipped)
-        })
-        .await?;
-        let mut tx = state.pool().begin().await?;
-        delete_group(&mut tx, group_id).await?;
-        tx.commit().await?;
+                let kept = members
+                    .iter()
+                    .filter(|(_, path, _)| std::path::Path::new(path).is_file())
+                    .count() as i64;
+                Ok((skipped, failed, deleted, kept))
+            })
+            .await?;
+        if skipped_read_only == 0 && failed_files == 0 {
+            let mut tx = state.pool().begin().await?;
+            delete_group(&mut tx, group_id).await?;
+            tx.commit().await?;
+        }
     }
-    let mut message = format!("Group {group_id} resolved successfully.");
-    if skipped_read_only > 0 {
-        message.push_str(&format!(
-            " {skipped_read_only} file(s) were kept because they live on a read-only media directory."
-        ));
-    }
+    let group_remaining = skipped_read_only > 0 || failed_files > 0;
+    let message = if group_remaining {
+        format!("Group {group_id} still contains unresolved duplicates.")
+    } else {
+        format!("Group {group_id} resolved successfully.")
+    };
     Ok(Json(
-        json!({"message": message, "skipped_read_only": skipped_read_only}),
+        json!({"message": message, "skipped_read_only": skipped_read_only, "failed_files": failed_files,
+               "deleted_files": deleted_files, "kept_files": kept_files, "group_remaining": group_remaining}),
     ))
 }
 

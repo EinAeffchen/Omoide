@@ -1,6 +1,7 @@
 // Release-only P5-12 benchmark. Real synthetic DB pages, assembled into one
 // explicit response fixture to measure 10,000 loaded cards independently of IO.
 import assert from 'node:assert/strict';
+import {contractSettings} from './contract.mjs';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
@@ -9,7 +10,7 @@ const root = fileURLToPath(new URL('../../../../../', import.meta.url));
 const base = process.env.OMOIDE_WEB_TEST_URL || 'http://127.0.0.1:8137';
 const output = path.join(root, 'out/web-smoke/p5-12/browser');
 await mkdir(output, {recursive:true});
-const settings = await fetch(base+'/api/config/').then(r=>r.json());
+const settings = await contractSettings(base);
 assert.equal(path.resolve(settings.general.data_dir).toLowerCase(), path.resolve(root,'out/web-smoke/p5-12/appdata/omoide').toLowerCase());
 assert.deepEqual(settings.general.media_dirs, []);
 const items = []; let cursor;
@@ -22,7 +23,7 @@ do {
 } while(cursor);
 assert.equal(items.length, 10000); assert.equal(new Set(items.map(m=>m.id)).size,10000);
 const browser = await chromium.launch({channel:'chrome',headless:true});
-const context = await browser.newContext({viewport:{width:1440,height:1000}});
+const context = await browser.newContext({locale:'en-US',viewport:{width:1440,height:1000}});
 await context.route('**/api/**',r=>r.continue({headers:{...r.request().headers(),'x-omoide-contract-tasks':'skip'}}));
 await context.route('**/api/media/images?*',r=>r.fulfill({json:{items,next_cursor:null}}));
 const page = await context.newPage(); page.setDefaultTimeout(20000);

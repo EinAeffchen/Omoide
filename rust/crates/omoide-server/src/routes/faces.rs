@@ -186,13 +186,21 @@ pub async fn delete_faces(
     tx.commit().await?;
     state.person_names.invalidate();
     let thumb_dir = state.settings().general.thumb_dir();
+    let mut cleanup_failures = 0;
     for thumbnail in thumbnails {
         let path = thumb_dir.join(&thumbnail);
         if let Err(e) = std::fs::remove_file(&path)
             && e.kind() != std::io::ErrorKind::NotFound
         {
-            return Err(ApiError::internal(e));
+            tracing::warn!(path = %path.display(), %e, "Could not delete face thumbnail");
+            cleanup_failures += 1;
         }
+    }
+    if cleanup_failures > 0 {
+        return Ok(Json(json!({
+            "message": "Faces deleted. Some thumbnails could not be removed.",
+            "thumbnail_cleanup_failures": cleanup_failures,
+        })));
     }
     Ok(Json(json!({"message": "Faces deleted successfully"})))
 }
@@ -237,8 +245,7 @@ pub struct PersonMinimal {
 }
 
 /// `POST /api/faces/create_person` (`face_ids`, `name` embedded): a new
-/// person from the faces, the first one as profile face. 201 with the id
-/// only (`name` stays null in the answer, F154).
+/// person from the faces, the first one as profile face.
 pub async fn create_person_from_faces(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -263,9 +270,9 @@ pub async fn create_person_from_faces(
         .map(|f| f.media_id)
         .collect::<HashSet<_>>()
         .len() as i64;
-    let person_id: i64 = sqlx::query_scalar(
+    let (person_id, name): (i64, Option<String>) = sqlx::query_as(
         "INSERT INTO person (name, age, gender, views, is_favorite, profile_face_id, \
-         appearance_count) VALUES (?, NULL, NULL, 0, 0, ?, ?) RETURNING id",
+         appearance_count) VALUES (?, NULL, NULL, 0, 0, ?, ?) RETURNING id, name",
     )
     .bind(name.flatten())
     .bind(faces[0].id)
@@ -283,7 +290,7 @@ pub async fn create_person_from_faces(
         StatusCode::CREATED,
         Json(PersonMinimal {
             id: person_id,
-            name: None,
+            name,
         }),
     )
         .into_response())

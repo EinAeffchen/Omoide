@@ -385,6 +385,13 @@ impl OpenedImage {
         self.decode_scaled(self.draft_scale(size))
     }
 
+    /// Decode a JPEG preview with DCT scaling. This also covers embedded
+    /// RAW JPEGs. Already decoded previews and other formats keep their
+    /// usual decode path.
+    pub(crate) fn decode_preview(&self, size: (u32, u32)) -> Result<DynamicImage, DecodeError> {
+        self.decode_scaled(self.preview_scale(size))
+    }
+
     /// `image.draft("L", size)` then `load()`: like [`Self::decode_draft`],
     /// but a YCbCr/RGB JPEG decodes straight to grayscale (Pillow switches
     /// the raw mode to `L`, so libjpeg returns the luma). Other formats
@@ -407,7 +414,14 @@ impl OpenedImage {
     /// down to 8, 4, 2 or 1 (1 for other formats and for RAW previews,
     /// which Python has already loaded).
     pub fn draft_scale(&self, (rw, rh): (u32, u32)) -> u32 {
-        if self.container != Container::Jpeg || self.loaded || rw == 0 || rh == 0 {
+        if self.loaded {
+            return 1;
+        }
+        self.preview_scale((rw, rh))
+    }
+
+    fn preview_scale(&self, (rw, rh): (u32, u32)) -> u32 {
+        if self.container != Container::Jpeg || rw == 0 || rh == 0 {
             return 1;
         }
         let scale = (self.width / rw).min(self.height / rh);

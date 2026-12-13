@@ -204,15 +204,23 @@ pub fn runtime_config_script(state: &AppState) -> String {
     )
 }
 
-/// The router's fallback: Starlette tries `/{full_path:path}` (GET only)
-/// last, so every unmatched GET gets the SPA, including API paths with the
-/// wrong trailing slash, and every other method a JSON 405.
+/// Unmatched API paths return the same error shape as API handlers.
+/// Unmatched frontend GET and HEAD paths serve the SPA.
 pub async fn fallback(State(state): State<Arc<AppState>>, req: Request<Body>) -> Response {
     if !matches!(*req.method(), Method::GET | Method::HEAD) {
         let mut r = method_not_allowed();
         r.headers_mut()
             .insert(header::ALLOW, HeaderValue::from_static("GET"));
         return r;
+    }
+    let path = req.uri().path();
+    if path == "/api" || path.starts_with("/api/") {
+        let response = ApiError::not_found("Not Found").into_response();
+        return if req.method() == Method::HEAD {
+            response.map(|_| Body::empty())
+        } else {
+            response
+        };
     }
     let index = state.settings().general.static_dir.join("index.html");
     // F139: read as UTF-8 (Python uses the locale encoding); text mode's

@@ -50,7 +50,7 @@ impl SearchStore {
         for state in self.cache.borrow_mut().values_mut() {
             state
                 .items
-                .retain(|v| !matches!(v,SearchItem::Tag(t) if t.id==id));
+                .retain(|v| !matches!(v,SearchItem::Tag(t) if t.tag.id==id));
         }
     }
 }

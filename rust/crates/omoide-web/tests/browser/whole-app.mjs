@@ -1,6 +1,7 @@
 // P5-13: release build + real Rust APIs and actual CLIP inference. Only public
 // map tiles are fixtures; no API success responses are intercepted.
 import assert from 'node:assert/strict';
+import {contractSettings} from './contract.mjs';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
@@ -10,7 +11,7 @@ const root=fileURLToPath(new URL('../../../../../',import.meta.url));
 const base=process.env.OMOIDE_WEB_TEST_URL || 'http://127.0.0.1:8138';
 const output=path.join(root,'out/web-smoke/p5-13/browser');await mkdir(output,{recursive:true});
 const api=async route=>{const r=await fetch(base+route);assert(r.ok,`${route}: ${r.status}`);return r.json();};
-const settings=await api('/api/config/');
+const settings=await contractSettings(base);
 assert.equal(path.resolve(settings.general.data_dir).toLowerCase(),path.resolve(root,'out/web-smoke/p5-13/appdata/omoide').toLowerCase());
 assert(path.resolve(settings.general.models_dir).startsWith(path.resolve(root,'out/web-smoke/p5-13')+path.sep));assert.deepEqual(settings.general.media_dirs,[]);assert.equal(settings.scan.auto_scan,false);assert.equal(settings.processors.prefer_gpu,false);
 assert.equal(settings.ai.min_search_dist,0,'Synthetic fixtures require broad search recall (max distance = 2 - setting)');
@@ -36,7 +37,7 @@ assert.equal(vectors.media_embeddings.count,3);assert.equal(vectors.scene_embedd
 for(const value of Object.values(vectors))assert(value.norms.every(n=>Math.abs(n-1)<.0001));
 const tasks=await api('/api/tasks/completed');assert(tasks.some(t=>t.task_type==='run_processor_for_media'&&t.status==='completed'&&t.processed===3));
 const browser=await chromium.launch({channel:'chrome',headless:true});
-const context=await browser.newContext({viewport:{width:1440,height:1000}});
+const context=await browser.newContext({locale:'en-US',viewport:{width:1440,height:1000}});
 await context.route('**/api/**',r=>r.continue({headers:{...r.request().headers(),'x-omoide-contract-tasks':'skip'}}));
 await context.route('**/*.tile.openstreetmap.org/**',r=>r.fulfill({contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=','base64')}));
 const page=await context.newPage();page.setDefaultTimeout(20000);

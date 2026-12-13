@@ -114,12 +114,8 @@ static FFMPEG_PATH_DEFAULT: OnceLock<PathBuf> = OnceLock::new();
 /// `_inject_into_path(bin_dir)`.
 fn inject_into_path(bin_dir: &Path) {
     let mut dirs = injected_dirs().lock().unwrap_or_else(|e| e.into_inner());
-    let on_path = env::var_os("PATH")
-        .map(|p| env::split_paths(&p).any(|d| d == bin_dir))
-        .unwrap_or(false);
-    if !on_path && !dirs.iter().any(|d| d == bin_dir) {
-        dirs.insert(0, bin_dir.to_path_buf());
-    }
+    dirs.retain(|dir| dir != bin_dir);
+    dirs.insert(0, bin_dir.to_path_buf());
     if env::var_os("FFMPEG_PATH").is_none() {
         let _ = FFMPEG_PATH_DEFAULT.set(bin_dir.to_path_buf());
     }
@@ -136,25 +132,24 @@ fn ffmpeg_path_env() -> Option<OsString> {
     }
 }
 
-/// `shutil.which(cmd)` over the injected directories, then `PATH`. On
-/// Windows, like CPython, the current directory comes first (unless
-/// `NoDefaultCurrentDirectoryInExePath` is set) and `PATHEXT` extensions
-/// are tried.
+/// Search the provisioned directories and explicit `PATH` entries.
 pub fn which(cmd: &str) -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = injected_dirs()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    if cfg!(windows) && env::var_os("NoDefaultCurrentDirectoryInExePath").is_none() {
-        dirs.insert(0, PathBuf::from("."));
-    }
     if let Some(path) = env::var_os("PATH") {
-        dirs.extend(env::split_paths(&path));
+        dirs.extend(env::split_paths(&path).filter(|dir| !dir.as_os_str().is_empty()));
     }
+    find_on_path(cmd, &dirs)
+}
+
+fn find_on_path(cmd: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     let names = candidate_names(cmd);
     dirs.iter()
         .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
         .find(|p| is_executable(p))
+        .and_then(|p| std::path::absolute(p).ok())
 }
 
 fn candidate_names(cmd: &str) -> Vec<String> {
@@ -209,14 +204,17 @@ pub fn find_existing_ffmpeg(custom_path: Option<&Path>) -> Option<PathBuf> {
             candidate.join("ffmpeg")
         };
         if executable.exists() {
-            return Some(executable);
+            return std::path::absolute(executable).ok();
         }
         let exe = candidate.join("ffmpeg.exe");
         if exe.exists() {
-            return Some(exe);
+            return std::path::absolute(exe).ok();
         }
     }
-    which("ffmpeg")
+    env::current_exe()
+        .ok()
+        .and_then(|exe| find_on_path("ffmpeg", &[exe.parent()?.to_path_buf()]))
+        .or_else(|| which("ffmpeg"))
 }
 
 /// `_locate_binary(root)`: the first `ffmpeg.exe`, else `ffmpeg`, anywhere
@@ -338,11 +336,9 @@ pub fn ensure_ffmpeg_available(custom_path: Option<&Path>, data_dir: &Path) -> O
     Some(binary)
 }
 
-/// The `ffprobe` Python's bare `"ffprobe"` resolves to: next to the injected
-/// ffmpeg, else on `PATH`, else the bare name (the spawn then fails like
-/// Python's).
-pub fn ffprobe_binary() -> PathBuf {
-    which("ffprobe").unwrap_or_else(|| PathBuf::from("ffprobe"))
+/// The companion next to a selected ffmpeg, or the one on `PATH`.
+pub fn ffprobe_binary() -> Option<PathBuf> {
+    which("ffprobe")
 }
 
 #[cfg(test)]
@@ -393,6 +389,33 @@ mod tests {
         std::fs::write(&bin, b"").unwrap();
         assert_eq!(find_existing_ffmpeg(Some(&bin)), Some(bin.clone()));
         assert_eq!(find_existing_ffmpeg(Some(tmp.path())), Some(bin));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn packaged_pair_precedes_path_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let unrelated = temp.path().join("cwd");
+        let packaged = temp.path().join("packaged");
+        let system = temp.path().join("system");
+        for directory in [&unrelated, &packaged, &system] {
+            std::fs::create_dir(directory).unwrap();
+            for name in ["ffmpeg.exe", "ffprobe.exe"] {
+                std::fs::write(directory.join(name), b"fixture").unwrap();
+            }
+        }
+        for name in ["ffmpeg", "ffprobe"] {
+            let binary = format!("{name}.EXE");
+            let selected = find_on_path(name, &[packaged.clone(), system.clone()]).unwrap();
+            assert_eq!(selected.parent(), Some(packaged.as_path()));
+            assert_eq!(selected.file_name(), Some(binary.as_ref()));
+            assert_eq!(
+                find_on_path(name, std::slice::from_ref(&system))
+                    .unwrap()
+                    .parent(),
+                Some(system.as_path())
+            );
+        }
     }
 
     #[test]

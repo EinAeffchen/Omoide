@@ -75,7 +75,7 @@ pub fn load_photo_scene(path: &Path) -> Result<PhotoScene, DecodeError> {
             .div_ceil(2)
             .max(if swaps_axes { target_w } else { target_h }),
     );
-    let decoded = exif_transpose(image.decode_draft(draft)?, orientation);
+    let decoded = exif_transpose(image.decode_preview(draft)?, orientation);
     let decoded = pillow_convert_rgb(&decoded);
     let gray = pillow_convert_l(&image::DynamicImage::ImageRgb8(decoded.clone()));
     let rgb = if decoded.dimensions() != (target_w, target_h) {

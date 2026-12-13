@@ -524,9 +524,8 @@ pub struct PreparedThumbnail {
 }
 
 /// `_apply_thumbnail_orientation(img)` + `img.thumbnail((360, -1))` +
-/// `convert("RGB")` for an opened photo (decoded at full size: by then
-/// Pillow has loaded the pixels, and `draft` never scales for a `-1`
-/// height anyway).
+/// `convert("RGB")` for an opened photo. JPEGs can decode at a reduced
+/// scale when only the thumbnail is needed.
 pub fn prepare_photo_thumbnail(
     opened: &OpenedImage,
     auto_rotate: bool,
@@ -548,6 +547,14 @@ pub fn prepare_photo_thumbnail_from(
     } else {
         None
     };
+    let orientation = if auto_rotate { opened.orientation() } else { 1 };
+    let (w, h) = opened.size();
+    let swaps_axes = matches!(orientation, 5..=8);
+    let target = if swaps_axes {
+        thumbnail_size(h, w)
+    } else {
+        thumbnail_size(w, h)
+    };
     let (img, cmyk) = match cmyk {
         // Carried as RGBA bytes so the EXIF transpose can move it.
         Some((w, h, px)) => (
@@ -556,14 +563,18 @@ pub fn prepare_photo_thumbnail_from(
         ),
         None => match decoded {
             Some(img) => (img, false),
-            None => (opened.decode()?, false),
+            None => {
+                let img = if let Some((tw, th)) = target {
+                    let (tw, th) = if swaps_axes { (th, tw) } else { (tw, th) };
+                    opened.decode_preview((tw.saturating_mul(2), th.saturating_mul(2)))?
+                } else {
+                    opened.decode()?
+                };
+                (img, false)
+            }
         },
     };
-    let img = if auto_rotate {
-        exif_transpose(img, opened.orientation())
-    } else {
-        img
-    };
+    let img = exif_transpose(img, orientation);
     let pil = if cmyk {
         let (w, h) = (img.width(), img.height());
         PilImage::new8(Mode::Cmyk, w, h, 4, img.into_rgba8().into_raw())
@@ -574,7 +585,7 @@ pub fn prepare_photo_thumbnail_from(
         };
         PilImage::from_dynamic(img, palette, one_bit)
     };
-    let pil = match thumbnail_size(pil.width as u32, pil.height as u32) {
+    let pil = match target {
         Some((tw, th)) if (pil.width, pil.height) != (tw as usize, th as usize) => {
             pil.resize(tw as usize, th as usize)
         }
@@ -700,9 +711,12 @@ pub fn generate_thumbnail(
         .map_err(|e| format!("Unexpected error generating thumbnail: {e}"))?;
     let thumb_path = folder.join(format!("{media_id}.jpg"));
     if is_video {
+        let staging =
+            tempfile::tempdir_in(&folder).map_err(|e| format!("Unable to stage thumbnail: {e}"))?;
         let mut last_error = None;
         let mut produced = false;
         for seek in ["1", "0"] {
+            let output = staging.path().join(format!("frame-{seek}.jpg"));
             let args: Vec<String> = [
                 "-hide_banner",
                 "-loglevel",
@@ -716,7 +730,7 @@ pub fn generate_thumbnail(
                 "-vframes",
                 "1",
                 "-y",
-                &thumb_path.to_string_lossy(),
+                &output.to_string_lossy(),
             ]
             .map(str::to_owned)
             .into();
@@ -737,7 +751,8 @@ pub fn generate_thumbnail(
                 }
                 Ok(out) if !out.success() => {
                     let mut argv = vec!["ffmpeg".to_owned()];
-                    argv.extend(args);
+                    argv.extend(args[..args.len() - 1].iter().cloned());
+                    argv.push(thumb_path.to_string_lossy().into_owned());
                     last_error = Some(format!(
                         "ffmpeg failed to generate thumbnail: Command '{}' returned non-zero exit status {}.",
                         py_list_repr(&argv),
@@ -756,7 +771,12 @@ pub fn generate_thumbnail(
                 }
                 Ok(_) => {}
             }
-            if thumb_path.exists() {
+            if output
+                .metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+            {
+                std::fs::rename(&output, &thumb_path)
+                    .map_err(|e| format!("Unable to replace thumbnail: {e}"))?;
                 produced = true;
                 break;
             }
@@ -821,6 +841,53 @@ mod tests {
         // F90 fixed: Pillow gives (360, 270) and (360, 120000)
         assert_eq!(thumbnail_size(40, 30), None);
         assert_eq!(thumbnail_size(3, 1000), None);
+    }
+
+    #[test]
+    fn short_clip_replaces_old_thumbnail_and_failed_retry_keeps_it() {
+        let Some(ffmpeg) = crate::ffmpeg::which("ffmpeg") else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("short.mp4");
+        let status = std::process::Command::new(&ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=blue:s=64x48:d=0.12",
+                "-c:v",
+                "mpeg4",
+            ])
+            .arg(&video)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let thumbs = dir.path().join("thumbs");
+        let old = thumbs.join("media/1/42.jpg");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, b"previous thumbnail").unwrap();
+        assert!(
+            generate_thumbnail(
+                &ffmpeg,
+                &thumbs,
+                100,
+                42,
+                &dir.path().join("missing.mp4"),
+                true,
+                false
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&old).unwrap(), b"previous thumbnail");
+        let result = generate_thumbnail(&ffmpeg, &thumbs, 100, 42, &video, true, false).unwrap();
+        assert_eq!(result, "media/1/42.jpg");
+        let thumbnail = image::open(old).unwrap().into_rgb8();
+        assert_eq!(thumbnail.dimensions(), (64, 48));
+        assert!(thumbnail.get_pixel(0, 0)[2] > 200);
     }
 
     #[test]

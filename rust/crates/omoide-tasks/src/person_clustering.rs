@@ -51,6 +51,8 @@ pub struct FaceBatch {
     pub ids: Vec<i64>,
     pub embeddings: Vec<f32>,
     pub dim: usize,
+    last_scanned_id: Option<i64>,
+    scanned: usize,
 }
 
 impl FaceBatch {
@@ -68,7 +70,11 @@ pub fn fetch_faces(
     seed: Option<SeedFilter>,
 ) -> Result<FaceBatch, TaskError> {
     let rows = s.run(move |c| Box::pin(repo::unassigned_faces(c, last_id, limit, seed)))?;
-    let mut batch = FaceBatch::default();
+    let mut batch = FaceBatch {
+        last_scanned_id: rows.last().map(|(id, _)| *id),
+        scanned: rows.len(),
+        ..FaceBatch::default()
+    };
     for (id, blob) in rows {
         let Some(v) = vector_from_stored(StoredVector::Blob(&blob)) else {
             continue;
@@ -286,20 +292,13 @@ fn add_processed(s: &mut Session, task_id: &str, n: usize) -> Result<(), TaskErr
     Ok(())
 }
 
-fn set_processed(
-    s: &mut Session,
-    task_id: &str,
-    processed: i64,
-    total: Option<i64>,
-) -> Result<(), TaskError> {
+fn add_total(s: &mut Session, task_id: &str, total: i64) -> Result<(), TaskError> {
     let id = task_id.to_string();
     s.run(move |c| {
         Box::pin(async move {
             sqlx::query(
-                "UPDATE processingtask SET processed = ?, total = COALESCE(?, total) \
-                 WHERE id = ? AND status != ?",
+                "UPDATE processingtask SET total = COALESCE(total, 0) + ? WHERE id = ? AND status != ?",
             )
-            .bind(processed)
             .bind(total)
             .bind(&id)
             .bind(status::CANCELLED)
@@ -389,10 +388,9 @@ fn merge_pair(s: &mut Session, id_a: i64, id_b: i64) -> Result<Option<i64>, Task
     }
     Ok(s.tx(move |c| {
         Box::pin(async move {
-            let (Some(count_a), Some(count_b)) = (
-                repo::appearance_count(&mut *c, id_a).await?,
-                repo::appearance_count(&mut *c, id_b).await?,
-            ) else {
+            let Some((count_a, count_b)) =
+                repo::merge_appearance_counts(&mut *c, id_a, id_b).await?
+            else {
                 return Ok(None);
             };
             let (keep, drop) = if count_b > count_a {
@@ -400,8 +398,9 @@ fn merge_pair(s: &mut Session, id_a: i64, id_b: i64) -> Result<Option<i64>, Task
             } else {
                 (id_a, id_b)
             };
-            persons::merge_person_into(&mut *c, drop, keep).await?;
-            Ok(Some(keep))
+            Ok(persons::merge_person_into(&mut *c, drop, keep)
+                .await?
+                .then_some(keep))
         })
     })?)
 }
@@ -409,20 +408,8 @@ fn merge_pair(s: &mut Session, id_a: i64, id_b: i64) -> Result<Option<i64>, Task
 /// `merge_similar_persons(task_id, candidates)`: each candidate is merged
 /// into the first of its `person_merge_search_k` nearest persons whose
 /// centroid similarity reaches `person_merge_percent_similarity`; the kept
-/// person is queued again. Returns the merge count. Clears the task's
-/// progress entry at the end, like Python's `finally`.
+/// person is queued again. Returns the merge count.
 pub fn merge_similar_persons(
-    s: &mut Session,
-    fr: &FaceRecognitionSettings,
-    task_id: &str,
-    candidates: &[i64],
-) -> Result<usize, TaskError> {
-    let result = merge_similar_inner(s, fr, task_id, candidates);
-    clear_task_progress(task_id);
-    result
-}
-
-fn merge_similar_inner(
     s: &mut Session,
     fr: &FaceRecognitionSettings,
     task_id: &str,
@@ -462,16 +449,30 @@ fn merge_similar_inner(
         if is_task_cancelled(s, task_id) {
             return Ok(total_merged);
         }
-        if !s.run(move |c| Box::pin(repo::person_exists(c, person_id)))? {
-            continue;
-        }
-        if !s.run(move |c| Box::pin(repo::has_person_embedding(c, person_id)))? {
-            s.tx(move |c| Box::pin(persons::rebuild_person_embedding(c, person_id)))?;
-            if !s.run(move |c| Box::pin(repo::has_person_embedding(c, person_id)))? {
-                continue;
-            }
-        }
-        let rows = s.run(move |c| Box::pin(repo::nearest_persons(c, person_id, search_k)))?;
+        let rows = s.run(move |c| {
+            Box::pin(async move {
+                match repo::merge_candidate(&mut *c, person_id).await? {
+                    None => Ok(Some(Vec::new())),
+                    Some(false) => Ok(None),
+                    Some(true) => repo::nearest_persons(c, person_id, search_k)
+                        .await
+                        .map(Some),
+                }
+            })
+        })?;
+        let rows = match rows {
+            Some(rows) => rows,
+            None => s.tx(move |c| {
+                Box::pin(async move {
+                    persons::rebuild_person_embedding(&mut *c, person_id).await?;
+                    if repo::has_person_embedding(&mut *c, person_id).await? {
+                        repo::nearest_persons(c, person_id, search_k).await
+                    } else {
+                        Ok(Vec::new())
+                    }
+                })
+            })?,
+        };
         let mut merged = false;
         for (candidate, distance) in rows {
             let Some(candidate) = candidate else { continue };
@@ -668,7 +669,11 @@ pub fn match_unassigned_to_existing(
             Box::pin(async move {
                 repo::bulk_assign(&mut *c, &by_person).await?;
                 let ids: Vec<i64> = by_person.iter().map(|(p, _)| *p).collect();
-                persons::recalculate_appearance_counts(c, &ids).await
+                persons::recalculate_appearance_counts(&mut *c, &ids).await?;
+                for id in ids {
+                    persons::rebuild_person_embedding(&mut *c, id).await?;
+                }
+                Ok(())
             })
         })?;
         tracing::info!("Matched {count} faces to existing persons.");
@@ -680,8 +685,8 @@ pub fn match_unassigned_to_existing(
 }
 
 /// `match_remaining_single_faces`: every unassigned face (any quality) is
-/// matched against the prototypes loaded once. The task's counts are
-/// repointed at this pass. Returns (matched, scanned, cancelled).
+/// matched against the prototypes loaded once. Its work is added to the
+/// seed phase's counters. Returns (matched, scanned, cancelled).
 pub fn match_remaining_single_faces(
     s: &mut Session,
     fr: &FaceRecognitionSettings,
@@ -695,21 +700,21 @@ pub fn match_remaining_single_faces(
     );
     let protos = load_prototypes(s, fr)?;
     let remaining = s.run(|c| Box::pin(repo::count_unassigned(c, None)))?;
-    set_processed(s, task_id, 0, Some(remaining))?;
+    add_total(s, task_id, remaining)?;
     let (mut scanned_total, mut matched_total) = (0usize, 0usize);
     let mut last_id = 0;
     let mut cancelled = false;
     loop {
         let batch = fetch_faces(s, last_id, batch_size, None)?;
-        let Some(&last) = batch.ids.last() else { break };
+        let Some(last) = batch.last_scanned_id else {
+            break;
+        };
         last_id = last;
-        let (still, _) = match_unassigned_to_existing(s, fr, task_id, &batch, &protos)?;
-        if is_task_cancelled(s, task_id) {
-            cancelled = true;
-        }
-        let scanned = batch.ids.len();
+        let (still, stopped) = match_unassigned_to_existing(s, fr, task_id, &batch, &protos)?;
+        cancelled = stopped || is_task_cancelled(s, task_id);
+        let scanned = batch.scanned;
         scanned_total += scanned;
-        matched_total += scanned - still.len();
+        matched_total += batch.ids.len() - still.len();
         set_task_progress(
             task_id,
             Some(&format!(
@@ -717,7 +722,7 @@ pub fn match_remaining_single_faces(
             )),
             Some("matching_known_persons"),
         );
-        set_processed(s, task_id, scanned_total as i64, None)?;
+        add_processed(s, task_id, scanned)?;
         if cancelled {
             tracing::info!("Task {task_id} cancelled during leftover matching; stopping pass.");
             break;
@@ -800,9 +805,14 @@ pub fn run_person_clustering(
     let mut batch_index = 0;
     let mut new_persons: Vec<i64> = Vec::new();
     loop {
+        if is_task_cancelled(s, task_id) {
+            return finalize_cancelled(s, task_id);
+        }
         tracing::info!("--- Starting new Clustering Batch ---");
         let batch = fetch_faces(s, last_id, batch_size, Some(seed))?;
-        let Some(&last) = batch.ids.last() else { break };
+        let Some(last) = batch.last_scanned_id else {
+            break;
+        };
         last_id = last;
         let n = batch.ids.len();
         tracing::info!("Processing batch of {n} faces...");
@@ -849,12 +859,12 @@ pub fn run_person_clustering(
                 Some("clustering_unassigned"),
             );
         }
-        add_processed(s, task_id, n)?;
+        add_processed(s, task_id, batch.scanned)?;
         tracing::info!(
             "Finished batch {batch_index} in {:.1}s",
             started.elapsed().as_secs_f64()
         );
-        if (n as i64) < batch_size {
+        if (batch.scanned as i64) < batch_size {
             break;
         }
         set_task_progress(
@@ -879,11 +889,13 @@ pub fn run_person_clustering(
         tracing::info!("Clustering task {task_id} cancelled during matching phase.");
         return finalize_cancelled(s, task_id);
     }
+    set_task_progress(task_id, None, Some("rebuilding_relationships"));
+    rebuild_person_relationships(s)?;
     let id = task_id.to_string();
     s.run(move |c| Box::pin(async move { tasks::finish(c, &id, status::COMPLETED).await }))?;
     tracing::info!("FINISHED CLUSTERING!");
+    clear_task_progress(task_id);
     drop(lock);
-    rebuild_person_relationships(s)?;
     Ok(())
 }
 

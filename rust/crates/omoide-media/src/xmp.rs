@@ -201,13 +201,20 @@ impl Element {
 
 /// `ET.fromstring(data)` for UTF-8 documents.
 pub fn parse(data: &[u8]) -> Result<Element, XmpError> {
-    let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
+    parse_document(data).map(|(root, _)| root)
+}
+
+fn parse_document(data: &[u8]) -> Result<(Element, std::ops::Range<usize>), XmpError> {
+    let without_bom = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
+    let bom_len = data.len() - without_bom.len();
+    let data = without_bom;
     let text = std::str::from_utf8(data)
         .map_err(|_| XmpError::Parse("not well-formed (invalid token)".into()))?;
     let perr = |e: &dyn std::fmt::Display| XmpError::Parse(e.to_string());
     let mut reader = NsReader::from_str(text);
     let mut stack: Vec<Element> = Vec::new();
     let mut root: Option<Element> = None;
+    let mut root_span = 0..0;
     let mut data = String::new();
     // ElementTree's TreeBuilder: character data goes to the open element's
     // text until a child closes, then to that child's tail.
@@ -238,11 +245,15 @@ pub fn parse(data: &[u8]) -> Result<Element, XmpError> {
     };
 
     loop {
+        let start = reader.buffer_position() as usize + bom_len;
         let event = reader.read_event().map_err(|e| perr(&e))?;
         match event {
             Event::Start(ref e) | Event::Empty(ref e) => {
                 if root.is_some() && stack.is_empty() {
                     return Err(XmpError::Parse("junk after document element".into()));
+                }
+                if stack.is_empty() {
+                    root_span.start = start;
                 }
                 let (res, local) = reader.resolver_mut().resolve(e.name(), true);
                 let tag = QName {
@@ -333,15 +344,30 @@ pub fn parse(data: &[u8]) -> Result<Element, XmpError> {
                 }
                 data.push(ch);
             }
+            Event::Comment(_) | Event::PI(_) if !stack.is_empty() => {
+                flush(&mut stack, &mut data, tail_mode);
+                let end = reader.buffer_position() as usize;
+                let mut node = Element::new(QName {
+                    ns: None,
+                    local: "#markup".into(),
+                });
+                node.text = Some(text[start - bom_len..end].to_owned());
+                stack.last_mut().expect("open element").children.push(node);
+                tail_mode = true;
+            }
             Event::Comment(_) | Event::PI(_) | Event::Decl(_) => {}
             Event::DocType(_) => return Err(XmpError::Parse("DOCTYPE not supported".into())),
             Event::Eof => break,
+        }
+        if root.is_some() && root_span.end == 0 {
+            root_span.end = reader.buffer_position() as usize + bom_len;
         }
     }
     if !stack.is_empty() {
         return Err(XmpError::Parse("no element found".into()));
     }
-    root.ok_or_else(|| XmpError::Parse("no element found".into()))
+    root.map(|root| (root, root_span))
+        .ok_or_else(|| XmpError::Parse("no element found".into()))
 }
 
 fn escape_cdata(s: &str) -> String {
@@ -360,6 +386,10 @@ fn escape_attrib(s: &str) -> String {
 
 /// `ET.tostring(root, encoding="utf-8", xml_declaration=True)`.
 pub fn serialize(root: &Element) -> Vec<u8> {
+    serialize_document(root, b"<?xml version='1.0' encoding='utf-8'?>\n", &[])
+}
+
+fn serialize_document(root: &Element, prefix: &[u8], suffix: &[u8]) -> Vec<u8> {
     // _namespaces: uri → prefix, in discovery order (tags, then attribute
     // names, element by element in document order).
     let mut namespaces: Vec<(String, String)> = Vec::new();
@@ -399,6 +429,13 @@ pub fn serialize(root: &Element) -> Vec<u8> {
         qname: &dyn Fn(&QName) -> String,
         decls: Option<&[(String, String)]>,
     ) {
+        if e.tag.local == "#markup" && e.tag.ns.is_none() {
+            out.push_str(e.text.as_deref().unwrap_or_default());
+            if let Some(tail) = &e.tail {
+                out.push_str(&escape_cdata(tail));
+            }
+            return;
+        }
         let tag = qname(&e.tag);
         out.push('<');
         out.push_str(&tag);
@@ -427,9 +464,13 @@ pub fn serialize(root: &Element) -> Vec<u8> {
             out.push_str(&escape_cdata(tail));
         }
     }
-    let mut out = String::from("<?xml version='1.0' encoding='utf-8'?>\n");
-    write(&mut out, root, &qname, Some(&sorted));
-    out.into_bytes()
+    let mut body = String::new();
+    write(&mut body, root, &qname, Some(&sorted));
+    let mut out = Vec::with_capacity(prefix.len() + body.len() + suffix.len());
+    out.extend(prefix);
+    out.extend(body.as_bytes());
+    out.extend(suffix);
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -463,6 +504,10 @@ pub fn pathlib(path: &Path) -> PathBuf {
 /// `read_tree(path)`: at most 16 MiB, no DOCTYPE/ENTITY, at least one
 /// `rdf:Description` below the root.
 pub fn read_tree(path: &Path) -> Result<Element, XmpError> {
+    read_document(path).map(|(root, _, _)| root)
+}
+
+fn read_document(path: &Path) -> Result<(Element, Vec<u8>, Vec<u8>), XmpError> {
     let data = std::fs::read(path)?;
     let upper = data.to_ascii_uppercase();
     if data.len() > 16 * 1024 * 1024
@@ -473,11 +518,11 @@ pub fn read_tree(path: &Path) -> Result<Element, XmpError> {
             "Unsupported or oversized XMP document".into(),
         ));
     }
-    let root = parse(&data)?;
+    let (root, span) = parse_document(&data)?;
     if root.descendants(&QName::q("rdf:Description")).is_empty() {
         return Err(XmpError::Value("XMP has no RDF description".into()));
     }
-    Ok(root)
+    Ok((root, data[..span.start].to_vec(), data[span.end..].to_vec()))
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -727,8 +772,21 @@ pub struct XmpMedia {
 /// without a sidecar or change. On error `media` is left untouched.
 pub fn import_sidecar(media: &mut XmpMedia) -> Result<bool, XmpError> {
     let path = sidecar_path(Path::new(&media.path));
-    if !path.is_file() {
-        return Ok(false);
+    match path.metadata() {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if media
+                .xmp_state
+                .as_ref()
+                .is_some_and(|state| state.contains_key("stamp"))
+            {
+                // Keep the imported values as local metadata and release sidecar ownership.
+                media.xmp_state = Some(Map::from_iter([("sidecar_removed".into(), json!(true))]));
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        Err(error) => return Err(error.into()),
     }
     let stamp = mtime_ns(&path)?;
     let path_str = path.to_string_lossy().into_owned();
@@ -907,11 +965,14 @@ pub fn export_sidecar(
     let path = sidecar_path(Path::new(&media.path));
     ensure_writable(Path::new(&media.path)).map_err(XmpError::Permission)?;
     ensure_writable(&path).map_err(XmpError::Permission)?;
-    let mut root = if path.exists() {
-        read_tree(&path)?
-    } else {
-        new_tree()
+    let original = match read_document(&path) {
+        Ok(document) => Some(document),
+        Err(XmpError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
     };
+    let mut root = original
+        .as_ref()
+        .map_or_else(new_tree, |(root, _, _)| root.clone());
     let names: Vec<String> = person_names
         .iter()
         .filter(|n| !n.trim().is_empty())
@@ -927,7 +988,7 @@ pub fn export_sidecar(
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
-    set_value(
+    set_export_value(
         &mut root,
         "dc:subject",
         Some(SetContent::List(&subject)),
@@ -941,13 +1002,13 @@ pub fn export_sidecar(
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
-    set_value(
+    set_export_value(
         &mut root,
         "lr:hierarchicalSubject",
         Some(SetContent::List(&hierarchical)),
         "rdf:Bag",
     );
-    set_value(
+    set_export_value(
         &mut root,
         "Iptc4xmpExt:PersonInImage",
         Some(SetContent::List(&names)),
@@ -962,13 +1023,13 @@ pub fn export_sidecar(
         rating
     }
     .to_string();
-    set_value(
+    set_export_value(
         &mut root,
         "xmp:Rating",
         Some(SetContent::Text(&rating)),
         "rdf:Bag",
     );
-    set_value(
+    set_export_value(
         &mut root,
         "xmp:Label",
         media.label.as_deref().map(SetContent::Text),
@@ -980,7 +1041,7 @@ pub fn export_sidecar(
     ] {
         if let Some(text) = text {
             let items = [text.clone()];
-            set_value(&mut root, name, Some(SetContent::List(&items)), "rdf:Alt");
+            set_export_value(&mut root, name, Some(SetContent::List(&items)), "rdf:Alt");
         }
     }
     if let Some(exif) = &media.exif {
@@ -996,39 +1057,63 @@ pub fn export_sidecar(
                     (value.abs() - degrees) * 60.0,
                     if value >= 0.0 { positive } else { negative }
                 );
-                set_value(&mut root, name, Some(SetContent::Text(&text)), "rdf:Bag");
+                set_export_value(&mut root, name, Some(SetContent::Text(&text)), "rdf:Bag");
             }
         }
-        set_value(
+        set_export_value(
             &mut root,
             "photoshop:City",
             exif.city.as_deref().map(SetContent::Text),
             "rdf:Bag",
         );
-        set_value(
+        set_export_value(
             &mut root,
             "photoshop:Country",
             exif.country.as_deref().map(SetContent::Text),
             "rdf:Bag",
         );
-        set_value(
-            &mut root,
-            "Iptc4xmpCore:Location",
-            exif.city.as_deref().map(SetContent::Text),
-            "rdf:Bag",
-        );
     }
-    let data = serialize(&root);
-    if path.exists() && std::fs::read(&path)? == data {
-        return Ok(path);
+    match original {
+        Some((before, prefix, suffix)) if before != root => {
+            atomic_write(&path, &serialize_document(&root, &prefix, &suffix))?;
+        }
+        None => atomic_write(&path, &serialize(&root))?,
+        Some(_) => {}
     }
-    atomic_write(&path, &data)?;
     // Do not reimport our own exported people keywords as local tags.
     let mut state = media.xmp_state.clone().unwrap_or_default();
+    state.remove("sidecar_removed");
     state.insert("stamp".into(), json!(mtime_ns(&path)?));
     state.insert("path".into(), json!(path.to_string_lossy()));
     media.xmp_state = Some(state);
     Ok(path)
+}
+
+/// Compare the exported property in its RDF value form before editing the tree.
+fn set_export_value(
+    root: &mut Element,
+    name: &str,
+    content: Option<SetContent<'_>>,
+    container: &str,
+) {
+    let existing = values(root, name);
+    let unchanged = match &content {
+        None => existing.is_empty(),
+        Some(SetContent::Text(text)) => existing == [*text],
+        Some(SetContent::List(items)) if container == "rdf:Bag" => {
+            let canonical = |values: &[String]| {
+                values
+                    .iter()
+                    .cloned()
+                    .collect::<std::collections::BTreeSet<_>>()
+            };
+            canonical(&existing) == canonical(items)
+        }
+        Some(SetContent::List(items)) => existing == *items,
+    };
+    if !unchanged {
+        set_value(root, name, content, container);
+    }
 }
 
 /// `update_exif_gps` for a RAW original: the location goes into the
@@ -1041,11 +1126,14 @@ pub fn write_gps_sidecar(
 ) -> Result<PathBuf, XmpError> {
     let target = sidecar_path(media_path);
     ensure_writable(&target).map_err(XmpError::Permission)?;
-    let mut root = if target.exists() {
-        read_tree(&target)?
-    } else {
-        new_tree()
+    let original = match read_document(&target) {
+        Ok(document) => Some(document),
+        Err(XmpError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
     };
+    let mut root = original
+        .as_ref()
+        .map_or_else(new_tree, |(root, _, _)| root.clone());
     let (lat, lon) = (py_repr_f64(lat), py_repr_f64(lon));
     set_value(
         &mut root,
@@ -1059,7 +1147,11 @@ pub fn write_gps_sidecar(
         Some(SetContent::Text(&lon)),
         "rdf:Bag",
     );
-    atomic_write(&target, &serialize(&root))?;
+    let data = match original {
+        Some((_, prefix, suffix)) => serialize_document(&root, &prefix, &suffix),
+        None => serialize(&root),
+    };
+    atomic_write(&target, &data)?;
     Ok(target)
 }
 
@@ -1330,7 +1422,7 @@ mod tests {
     fn export_people_places_preserves_unknown_and_original() {
         let mut f = Fixture::new();
         let original = f.original();
-        let path = f.write(r#"<xmp:CreatorTool>Tinge</xmp:CreatorTool><xmpMM:DerivedFrom stRef:documentID="source"/>"#);
+        let path = f.write(r#"<xmp:CreatorTool>Tinge</xmp:CreatorTool><xmpMM:DerivedFrom stRef:documentID="source"/><Iptc4xmpCore:Location>Shibuya</Iptc4xmpCore:Location>"#);
         f.media.is_favorite = true;
         f.media.rating = Some(5);
         f.media.tags.push("landscape".into());
@@ -1351,7 +1443,7 @@ mod tests {
         assert_eq!(values(&root, "Iptc4xmpExt:PersonInImage"), ["Alice & Bob"]);
         assert_eq!(values(&root, "photoshop:City"), ["Tokyo"]);
         assert_eq!(values(&root, "photoshop:Country"), ["Japan"]);
-        assert_eq!(values(&root, "Iptc4xmpCore:Location"), ["Tokyo"]);
+        assert_eq!(values(&root, "Iptc4xmpCore:Location"), ["Shibuya"]);
         assert_eq!(
             coordinate(&values(&root, "exif:GPSLatitude")[0], true).unwrap(),
             -35.5
@@ -1478,14 +1570,51 @@ mod tests {
     }
 
     #[test]
-    fn serializer_matches_element_tree() {
+    fn serializer_preserves_internal_comments() {
         let root = parse(
             b"<a xmlns=\"urn:d\" xmlns:u=\"urn:u\" u:k=\"1&#10;2\">t1<!--c--><b/>t2&lt;z&gt;</a>",
         )
         .unwrap();
         assert_eq!(
             String::from_utf8(serialize(&root)).unwrap(),
-            "<?xml version='1.0' encoding='utf-8'?>\n<ns0:a xmlns:ns0=\"urn:d\" xmlns:ns1=\"urn:u\" ns1:k=\"1&#10;2\">t1<ns0:b />t2&lt;z&gt;</ns0:a>"
+            "<?xml version='1.0' encoding='utf-8'?>\n<ns0:a xmlns:ns0=\"urn:d\" xmlns:ns1=\"urn:u\" ns1:k=\"1&#10;2\">t1<!--c--><ns0:b />t2&lt;z&gt;</ns0:a>"
         );
+    }
+
+    #[test]
+    fn unchanged_export_keeps_packet_and_removal_releases_ownership() {
+        let mut f = Fixture::new();
+        let path = f.write(r#"<!-- app comment --><xmp:Rating>4</xmp:Rating><dc:subject><rdf:Bag><rdf:li>external</rdf:li></rdf:Bag></dc:subject>"#);
+        let xml = std::fs::read_to_string(&path).unwrap();
+        let wrapped =
+            format!("<?xpacket begin='packet'?>\n{xml}\n<!-- external -->\n<?xpacket end='w'?>");
+        std::fs::write(&path, &wrapped).unwrap();
+        assert!(import_sidecar(&mut f.media).unwrap());
+        let stamp = mtime_ns(&path).unwrap();
+        export_sidecar(&mut f.media, &[], &writable).unwrap();
+        assert_eq!(mtime_ns(&path).unwrap(), stamp);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), wrapped);
+        f.media.is_favorite = false;
+        f.media.title = Some("Local title".into());
+        export_sidecar(&mut f.media, &[], &writable).unwrap();
+        let updated = std::fs::read_to_string(&path).unwrap();
+        assert!(updated.starts_with("<?xpacket begin='packet'?>"));
+        assert!(updated.ends_with("<!-- external -->\n<?xpacket end='w'?>"));
+        assert!(updated.contains("<!-- app comment -->"));
+        assert_eq!(
+            values(&parse(updated.as_bytes()).unwrap(), "xmp:Rating"),
+            ["4"]
+        );
+        std::fs::remove_file(&path).unwrap();
+        assert!(import_sidecar(&mut f.media).unwrap());
+        assert_eq!(f.media.tags, ["external"]);
+        assert_eq!(
+            f.media.xmp_state.as_ref().unwrap().get("sidecar_removed"),
+            Some(&json!(true))
+        );
+        f.write("<xmp:Rating>0</xmp:Rating>");
+        assert!(import_sidecar(&mut f.media).unwrap());
+        assert_eq!(f.media.tags, ["external"]);
+        assert_eq!(f.media.title.as_deref(), Some("Local title"));
     }
 }

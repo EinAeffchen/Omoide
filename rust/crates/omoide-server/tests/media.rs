@@ -10,6 +10,36 @@ use common::{fixture, ids};
 use serde_json::{Value, json};
 
 #[tokio::test(flavor = "multi_thread")]
+async fn normalized_tag_filters_do_not_repeat_media_and_embedding_status_uses_vectors() {
+    let f = fixture().await;
+    f.exec("INSERT INTO tag (id, name) VALUES (8, 'travel')")
+        .await;
+    f.exec("INSERT INTO mediataglink (media_id, tag_id) VALUES (1, 8), (2, 8)")
+        .await;
+    f.exec(
+        "INSERT INTO personmedialink (person_id, media_id, created_at) VALUES(5, 1, '2026-02-01')",
+    )
+    .await;
+    for uri in ["/api/media/?", "/api/person/5/media-appearances?"] {
+        let query = format!("{uri}tags=%20spring%20%2Ctravel&tags=spring&tags=&limit=1");
+        let (_, _, first) = f.get(&query).await;
+        assert_eq!(ids(&first), [2]);
+        let cursor = first["next_cursor"].as_str().unwrap();
+        let (_, _, next) = f.get(&format!("{query}&cursor={cursor}")).await;
+        assert_eq!(ids(&next), [1]);
+    }
+    let uri = "/api/media/2/processors/embedding_extractor";
+    assert_eq!(f.get(uri).await.2["embeddings_created"], false);
+    sqlx::query("INSERT INTO media_embeddings (media_id, embedding) VALUES (?, ?)")
+        .bind(2)
+        .bind(omoide_db::vectors::vector_to_blob(&[1.0; 512]))
+        .execute(&f.state.pool())
+        .await
+        .unwrap();
+    assert_eq!(f.get(uri).await.2["embeddings_created"], true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn library_filters_and_extended_orders_apply_before_paging() {
     let f = fixture().await;
     f.exec("UPDATE media SET width=4000, height=3000, size=100, views=3 WHERE id=1")

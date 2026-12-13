@@ -18,6 +18,133 @@ const GRAPH_NODE: u64 = 1;
 const NODE_NAME: u64 = 3;
 const GRAPH_INPUT: u64 = 11;
 
+/// Check the model envelope and, when requested, the external initializers.
+/// Internal tensor data is skipped without reading the weights into memory.
+pub(crate) fn model_files_valid(path: &Path, external: bool) -> bool {
+    inspect_model(path, external).unwrap_or(false)
+}
+
+fn inspect_model(path: &Path, external: bool) -> std::io::Result<bool> {
+    let file = File::open(path)?;
+    let end = file.metadata()?.len();
+    let mut reader = BufReader::new(file);
+    let mut pos = 0;
+    while pos < end {
+        let Some((field, wire)) = read_key(&mut reader, &mut pos)? else {
+            return Ok(false);
+        };
+        if field != MODEL_GRAPH || wire != 2 {
+            if skip(&mut reader, &mut pos, wire)?.is_none() {
+                return Ok(false);
+            }
+            continue;
+        }
+        let Some(graph_end) = message_end(&mut reader, &mut pos, end)? else {
+            return Ok(false);
+        };
+        return if external {
+            check_initializers(
+                &mut reader,
+                &mut pos,
+                graph_end,
+                path.parent().unwrap_or(Path::new(".")),
+            )
+        } else {
+            Ok(graph_end > pos)
+        };
+    }
+    Ok(false)
+}
+
+fn message_end(r: &mut impl Read, pos: &mut u64, end: u64) -> std::io::Result<Option<u64>> {
+    let len = read_varint(r, pos)?;
+    Ok(len
+        .and_then(|len| pos.checked_add(len))
+        .filter(|&p| p <= end))
+}
+
+fn check_initializers(
+    r: &mut (impl Read + Seek),
+    pos: &mut u64,
+    end: u64,
+    dir: &Path,
+) -> std::io::Result<bool> {
+    while *pos < end {
+        let Some((field, wire)) = read_key(r, pos)? else {
+            return Ok(false);
+        };
+        if field == 5 && wire == 2 {
+            let Some(tensor_end) = message_end(r, pos, end)? else {
+                return Ok(false);
+            };
+            if !check_external_tensor(r, pos, tensor_end, dir)? {
+                return Ok(false);
+            }
+        } else if skip(r, pos, wire)?.is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(*pos == end)
+}
+
+fn check_external_tensor(
+    r: &mut (impl Read + Seek),
+    pos: &mut u64,
+    end: u64,
+    dir: &Path,
+) -> std::io::Result<bool> {
+    let mut location = None;
+    let mut offset = 0u64;
+    let mut length = None;
+    while *pos < end {
+        let Some((field, wire)) = read_key(r, pos)? else {
+            return Ok(false);
+        };
+        if field == 13 && wire == 2 {
+            let Some(entry_end) = message_end(r, pos, end)? else {
+                return Ok(false);
+            };
+            let Ok(len) = usize::try_from(entry_end - *pos) else {
+                return Ok(false);
+            };
+            if len > 8192 {
+                return Ok(false);
+            }
+            let mut entry = vec![0; len];
+            r.read_exact(&mut entry)?;
+            *pos = entry_end;
+            if let Some(entries) = fields(&entry)
+                && let [(1, Field::Bytes(key)), (2, Field::Bytes(value))] = entries.as_slice()
+                && let Ok(value) = std::str::from_utf8(value)
+            {
+                match *key {
+                    b"location" => location = Some(value.to_owned()),
+                    b"offset" => match value.parse() {
+                        Ok(value) => offset = value,
+                        Err(_) => return Ok(false),
+                    },
+                    b"length" => length = value.parse::<u64>().ok(),
+                    _ => {}
+                }
+            }
+        } else if skip(r, pos, wire)?.is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(*pos == end
+        && location.is_none_or(|location| {
+            let relative = Path::new(&location);
+            relative
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+                && crate::download::file_size(&dir.join(relative)).is_some_and(|size| {
+                    length.map_or(offset < size, |length| {
+                        offset.checked_add(length).is_some_and(|end| end <= size)
+                    })
+                })
+        }))
+}
+
 /// A graph input: its name and dimensions (`None` for a symbolic or unset
 /// dimension).
 #[derive(Debug, Clone, PartialEq, Eq)]

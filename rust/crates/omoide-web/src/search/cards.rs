@@ -8,7 +8,7 @@ use crate::{
     ui::{Button, ButtonVariant, Dialog, Icon, IconKind},
 };
 use dioxus::prelude::*;
-use omoide_types::{PersonRead, SceneSearchResult, TagRead};
+use omoide_types::{PersonRead, SceneSearchResult, TagSearchHit};
 
 #[component]
 pub fn PersonResultCard(
@@ -54,7 +54,12 @@ pub fn PersonResultCard(
     }}
 }
 #[component]
-pub fn TagResultCard(tag: TagRead, ondelete: EventHandler<i64>) -> Element {
+pub fn TagResultCard(hit: TagSearchHit, ondelete: EventHandler<i64>) -> Element {
+    let TagSearchHit {
+        tag,
+        media_count,
+        person_count,
+    } = hit;
     let api = use_context::<ApiClient>();
     let config = use_context::<RuntimeConfig>();
     let store = use_search_store();
@@ -64,8 +69,6 @@ pub fn TagResultCard(tag: TagRead, ondelete: EventHandler<i64>) -> Element {
     let mut error = use_signal(|| None::<String>);
     let id = tag.id;
     let name = tag.name.clone();
-    let media_count = tag.media.len();
-    let person_count = tag.persons.len();
     let previews = tag
         .media
         .iter()
