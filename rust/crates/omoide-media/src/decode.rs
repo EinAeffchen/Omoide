@@ -821,6 +821,50 @@ mod tests {
         assert_eq!(embedded_jpeg(b"not a tiff"), None);
     }
 
+    /// L4: a RAW embedded JPEG keeps Python's full-size `decode`/`draft`
+    /// (pHash, parity) and scales only through `decode_preview`; rawler's
+    /// already decoded previews never scale.
+    #[test]
+    fn raw_preview_scales_only_through_decode_preview() {
+        use image::GenericImageView;
+        let img = DynamicImage::ImageRgb8(RgbImage::from_fn(1600, 800, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, ((x + y) % 256) as u8])
+        }));
+        let mut jpeg = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut jpeg), ImageFormat::Jpeg)
+            .unwrap();
+        let mut opened = open_bytes(Path::new("preview.dng"), jpeg).unwrap();
+        opened.loaded = true; // as `open_raw` leaves it
+        assert_eq!(opened.draft_scale((400, 200)), 1);
+        assert_eq!(opened.preview_scale((400, 200)), 4);
+        assert_eq!(opened.preview_scale((0, 200)), 1);
+        assert_eq!(opened.decode().unwrap().dimensions(), (1600, 800));
+        assert_eq!(
+            opened.decode_draft((400, 200)).unwrap().dimensions(),
+            (1600, 800)
+        );
+        assert_eq!(
+            opened.decode_preview((400, 200)).unwrap().dimensions(),
+            (400, 200)
+        );
+
+        let fallback = OpenedImage {
+            path: PathBuf::from("preview.cr3"),
+            container: Container::RawPreview,
+            width: 64,
+            height: 32,
+            orientation: 1,
+            data: Vec::new(),
+            preview: Some(DynamicImage::new_rgb8(64, 32)),
+            loaded: true,
+        };
+        assert_eq!(fallback.preview_scale((8, 4)), 1);
+        assert_eq!(
+            fallback.decode_preview((8, 4)).unwrap().dimensions(),
+            (64, 32)
+        );
+    }
+
     #[test]
     fn transpose_matches_pillow_definitions() {
         // 3×2 image with distinct pixels: value = 10·y + x.

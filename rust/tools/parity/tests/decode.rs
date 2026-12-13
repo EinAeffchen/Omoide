@@ -4,7 +4,10 @@
 //! (`out/frames/<id>.png` + `frames.json`, from `dump_parity_fixtures.py`).
 //!
 //! §5.2 target: mean abs diff ≤ 0.5 and max ≤ 8 per frame; the actual
-//! numbers are printed. `source_size` in `frames.json` is the size after
+//! numbers are printed. A RAW embedded JPEG decodes with DCT scaling where
+//! Python had already loaded it at full size (F102, L4), so those frames
+//! allow a max of [`RAW_PREVIEW_MAX`] at the same mean and a gray plane
+//! (the blur input) at half size. `source_size` in `frames.json` is the size after
 //! `draft()`, i.e. the decode size. HEIF needs libheif: set `OMOIDE_LIBHEIF_PATH`, e.g.
 //! to pillow-heif's own `.venv/Lib/site-packages/pillow_heif.libs/libheif-*.dll`;
 //! without it HEIF items are skipped.
@@ -13,10 +16,13 @@
 
 use std::collections::BTreeMap;
 
-use omoide_media::decode::open_image;
+use omoide_media::decode::{Container, open_image};
 use omoide_media::frames::load_photo_scene;
 use parity::{MediaKind, fixtures_dir, load_manifest};
 use serde::Deserialize;
+
+/// Max per-channel difference for a scaled RAW embedded JPEG preview.
+const RAW_PREVIEW_MAX: u8 = 24;
 
 #[derive(Deserialize)]
 struct FrameMeta {
@@ -57,6 +63,9 @@ fn photo_frames_match_python() {
         }
         let opened = open_image(&item.path).unwrap_or_else(|e| panic!("{}: {e}", item.id));
         let tag = format!("{} ({ext})", item.id);
+        // A RAW file opened as its embedded JPEG.
+        let raw_preview =
+            opened.container() == Container::Jpeg && !matches!(ext.as_str(), "jpg" | "jpeg");
         // Python records `image.size` after draft(): the decode size.
         let (w0, h0) = opened.size();
         let decoded = [1, 2, 4, 8]
@@ -88,7 +97,10 @@ fn photo_frames_match_python() {
         if stored != (want.source_size[0], want.source_size[1]) {
             failures.push(format!("{tag}: gray {gw}x{gh} is not the decode size"));
         }
-        if scene.gray.dimensions() != (gw, gh) {
+        // Python loaded RAW previews at full size; Rust may decode at half.
+        let half = (gw.div_ceil(2), gh.div_ceil(2));
+        if scene.gray.dimensions() != (gw, gh) && !(raw_preview && scene.gray.dimensions() == half)
+        {
             failures.push(format!(
                 "{tag}: gray {:?} vs {gw}x{gh}",
                 scene.gray.dimensions()
@@ -130,7 +142,8 @@ fn photo_frames_match_python() {
         }
         worst_mean = worst_mean.max(mean);
         worst_max = worst_max.max(max);
-        if mean > 0.5 || max > 8 {
+        let max_limit = if raw_preview { RAW_PREVIEW_MAX } else { 8 };
+        if mean > 0.5 || max > max_limit {
             failures.push(format!("{tag}: mean {mean:.4}, max {max}"));
         }
     }

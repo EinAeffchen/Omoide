@@ -90,6 +90,60 @@ pub fn load_photo_scene(path: &Path) -> Result<PhotoScene, DecodeError> {
 mod tests {
     use super::*;
 
+    /// L4: an oriented RAW whose only preview is an IFD0 JPEG. The scene
+    /// decodes it at half scale (oriented, processing size, close to the
+    /// full decode); the opened image still decodes at full size for pHash.
+    #[test]
+    fn raw_preview_scene_is_scaled_and_oriented() {
+        use image::GenericImageView;
+        let img = image::DynamicImage::ImageRgb8(RgbImage::from_fn(3000, 1600, |x, y| {
+            image::Rgb([(x / 12 % 256) as u8, (y / 7 % 256) as u8, 128])
+        }));
+        let mut jpeg = Vec::new();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut jpeg),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+        // II*, IFD0 at 8: Orientation 6, JPEGInterchangeFormat(Length).
+        let entry = |tag: u16, typ: u16, value: u32| {
+            let mut e = tag.to_le_bytes().to_vec();
+            e.extend(typ.to_le_bytes());
+            e.extend(1u32.to_le_bytes());
+            e.extend(value.to_le_bytes());
+            e
+        };
+        let jpeg_at = 8 + 2 + 3 * 12 + 4;
+        let mut data = vec![b'I', b'I', 42, 0, 8, 0, 0, 0, 3, 0];
+        data.extend(entry(274, 3, 6));
+        data.extend(entry(513, 4, jpeg_at));
+        data.extend(entry(514, 4, jpeg.len() as u32));
+        data.extend(0u32.to_le_bytes());
+        data.extend(&jpeg);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("oriented.dng");
+        std::fs::write(&path, data).unwrap();
+
+        let scene = load_photo_scene(&path).unwrap();
+        assert_eq!(scene.image.orientation(), 6);
+        let full = scene.image.decode().unwrap();
+        assert_eq!(full.dimensions(), (3000, 1600));
+        // Half scale (1500×800), turned upright.
+        assert_eq!(scene.gray.dimensions(), (800, 1500));
+        let want = fit_processing_size(pillow_convert_rgb(&exif_transpose(full, 6)));
+        assert_eq!(scene.rgb.dimensions(), want.dimensions());
+        assert_eq!(want.dimensions(), (682, 1280));
+        let mean = scene
+            .rgb
+            .as_raw()
+            .iter()
+            .zip(want.as_raw())
+            .map(|(a, b)| f64::from(a.abs_diff(*b)))
+            .sum::<f64>()
+            / want.as_raw().len() as f64;
+        assert!(mean < 1.0, "scene differs from the full decode by {mean}");
+    }
+
     #[test]
     fn processing_size_matches_python() {
         assert_eq!(processing_size(1080, 1620), (853, 1280));
