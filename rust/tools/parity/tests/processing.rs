@@ -6,10 +6,11 @@
 //! with the same settings and compares the result with Python's database:
 //! - `media`: processing flags, `processing_error`, missing marks exactly;
 //!   `laplacian_score` exactly for photos, within 2 % for videos (frames
-//!   are decoded by the ffmpeg CLI instead of OpenCV, F86)
+//!   are decoded by the ffmpeg CLI instead of OpenCV, F86) and within 3 %
+//!   for RAW photos (embedded JPEG previews decode at half scale, F102)
 //! - `scene`: start/end times and thumbnail paths exactly
-//! - `media_embeddings` / `scene_embeddings`: cosine ≥ 0.9999 (photos) and
-//!   ≥ 0.995 (video frames, F86)
+//! - `media_embeddings` / `scene_embeddings`: cosine ≥ 0.9999 (photos),
+//!   ≥ 0.998 (RAW photos, F102) and ≥ 0.995 (video frames, F86)
 //! - `exifdata`: one row per media, flags exactly; the values equal
 //!   `out/exif/exif.json`'s `fixed` record (Python with the port's EXIF
 //!   fixes) for manifest items
@@ -19,7 +20,8 @@
 //!   and their bytes where the crop was downscaled (F111: Python upscaled
 //!   crops narrower than 320 px)
 //! - `mediataglink` / `taggingfeature` (run `full`): the links with their
-//!   scores and sources, the cached tagging vectors by cosine
+//!   scores and sources, the cached tagging vectors by cosine (RAW photos
+//!   with F102's allowance: scores within 5e-3, vectors ≥ 0.998)
 //! - the task row: status, `processed`, `total` (forced runs: `total =
 //!   processed`, F108)
 //!
@@ -437,7 +439,7 @@ fn compare_tags(run: &str, got: &Snapshot, want: &Snapshot, r: &mut Report) {
             }
             if let (Some(a), Some(b)) = (gs, ws) {
                 score_max = score_max.max((a - b).abs());
-                if (a - b).abs() > 1e-4 {
+                if (a - b).abs() > if is_raw(name) { 5e-3 } else { 1e-4 } {
                     r.fail(format!("{run}: {name} {tag} score {a} vs {b}"));
                 }
             } else if gs != ws {
@@ -452,6 +454,11 @@ fn compare_tags(run: &str, got: &Snapshot, want: &Snapshot, r: &mut Report) {
                         (&g.0, g.1, g.2, g.3.len()),
                         (&w.0, w.1, w.2, w.3.len())
                     ));
+                } else if is_raw(name) {
+                    let c = cosine(&g.3, &w.3);
+                    if c < 0.998 {
+                        r.fail(format!("{run}: {name} RAW tagging feature cosine {c:.6}"));
+                    }
                 } else {
                     feat_min = feat_min.min(cosine(&g.3, &w.3));
                 }
@@ -485,6 +492,17 @@ fn python_snapshot(fx: &Fixture, db: &str) -> Snapshot {
     let snap = snapshot(&rt, &pool);
     rt.block_on(pool.close());
     snap
+}
+
+/// RAW photos: their embedded JPEG previews decode at half scale for frames
+/// (F102, L4), so blur, CLIP and tagging move slightly (measured on 130 RAW
+/// files: blur within 2.8 %, CLIP cosine ≥ 0.998).
+fn is_raw(name: &str) -> bool {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "arw" | "cr2" | "cr3" | "dng" | "nef" | "nrw" | "orf" | "pef" | "raf" | "rw2" | "srw"
+    )
 }
 
 fn cosine(a: &[f32], b: &[f32]) -> f64 {
@@ -564,6 +582,11 @@ fn compare(
         }
         let (g, w) = (got.laplacian[id], want.laplacian[id]);
         match (g, w, duration) {
+            (Some(g), Some(w), None) if is_raw(name) => {
+                if (g - w).abs() / w.abs().max(1e-9) > 0.03 {
+                    r.fail(format!("{run}: {name} RAW laplacian {g} vs {w}"));
+                }
+            }
             (Some(g), Some(w), None) if g != w => {
                 r.fail(format!("{run}: {name} laplacian {g} vs {w}"))
             }
@@ -596,7 +619,7 @@ fn compare(
                     }
                 } else {
                     photo_min = photo_min.min(c);
-                    if c < 0.9999 {
+                    if c < if is_raw(name) { 0.998 } else { 0.9999 } {
                         r.fail(format!("{run}: {name} embedding cosine {c:.6}"));
                     }
                 }

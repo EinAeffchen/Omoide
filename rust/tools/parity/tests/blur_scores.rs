@@ -1,4 +1,4 @@
-//! P3-9: the `compute_blur_scores` task against Python (`out/blur/` from
+//! P3-9: the `compute_blur_scores` task against Python (`out/blur_scores/` from
 //! `dump_blur_fixtures.py`): every media's `laplacian_score` (thumbnail
 //! for even ids, the original otherwise, -1 when neither decodes) and the
 //! task's status and counts.
@@ -19,9 +19,9 @@ use serde_json::Value;
 #[ignore = "decodes fixture media; run with --ignored"]
 fn blur_scores_match_python() {
     let Some(root) = fixtures_dir() else { return };
-    let out = root.join("out/blur");
+    let out = root.join("out/blur_scores");
     let Ok(meta) = std::fs::read_to_string(out.join("blur.json")) else {
-        eprintln!("SKIP: out/blur missing (dump_blur_fixtures.py)");
+        eprintln!("SKIP: out/blur_scores missing (dump_blur_fixtures.py)");
         return;
     };
     let meta: Value = serde_json::from_str(&meta).unwrap();

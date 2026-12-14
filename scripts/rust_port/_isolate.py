@@ -194,3 +194,29 @@ def assert_isolated(root: Path) -> None:
         absolute = Path(os.path.abspath(path))
         if root != absolute and root not in absolute.parents:
             raise RuntimeError(f"{label} escaped isolation: {absolute} (root {root})")
+
+
+def stable_hdbscan_mst_sort() -> None:
+    """Sort hdbscan's minimum spanning tree edges with a stable sort (F362).
+
+    ``hdbscan_`` orders the MST with ``np.argsort``, whose default sort is
+    numpy's SIMD quicksort: equal edge weights (common, because mutual
+    reachability distances repeat core distances) come out in an order that
+    depends on the CPU (AVX2, AVX-512, ARM), and the condensed tree follows
+    it. The Rust port sorts stably, so the references patch the same rule in.
+    Only ``hdbscan.hdbscan_`` sees the change; every other ``np.argsort``
+    keeps numpy's default.
+    """
+    import types
+
+    import numpy
+    import hdbscan.hdbscan_ as hdbscan_module
+
+    def argsort(values, *args, **kwargs):
+        kwargs["kind"] = "stable"
+        return numpy.argsort(values, *args, **kwargs)
+
+    proxy = types.ModuleType("numpy_stable_argsort")
+    proxy.__getattr__ = lambda name: getattr(numpy, name)
+    proxy.argsort = argsort
+    hdbscan_module.np = proxy

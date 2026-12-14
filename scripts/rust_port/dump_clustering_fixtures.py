@@ -33,7 +33,9 @@ Writes `fixtures/out/clustering/`:
   Python's score and time
 
 The port's fix is patched in (PLAN.md §16.1): F121, the leftover matching
-pass recalculates the matched persons' `appearance_count`.
+pass recalculates the matched persons' `appearance_count`. hdbscan sorts its
+spanning tree stably, as the port does (F362: numpy's default order for
+equal weights depends on the CPU).
 
     .venv/Scripts/python -I -W ignore scripts/rust_port/dump_clustering_fixtures.py [--full]
 """
@@ -51,7 +53,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _isolate import REPO_ROOT, assert_isolated, isolate  # noqa: E402
+from _isolate import REPO_ROOT, assert_isolated, isolate, stable_hdbscan_mst_sort  # noqa: E402
 
 FIXTURES = REPO_ROOT / "docs" / "rust-port" / "fixtures"
 OUT = FIXTURES / "out" / "clustering"
@@ -183,6 +185,7 @@ def main() -> None:
     from app.tasks.person_clustering import run_person_clustering
 
     assert_isolated(root)
+    stable_hdbscan_mst_sort()
     db_path = Path(settings.general.database_dir) / "omoide.db"
     db_path.parent.mkdir(parents=True, exist_ok=True)
 

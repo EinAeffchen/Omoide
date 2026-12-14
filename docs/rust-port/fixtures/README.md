@@ -13,6 +13,20 @@ All generators run on a **copy** of the default development profile
 - the models dir and thumbnails are directory junctions to the real ones, so
   missing models are downloaded once into the real models dir (as the app does)
 
+The Python app left the repository at the cutover, so the generators run in an
+environment built from the pinned v0.7.9 reference
+(`scripts/rust_port/python_reference.py` extracts it to
+`out/python-reference-v0.7.9`): `uv sync --frozen` in that folder, with
+`UV_PROJECT_ENVIRONMENT` pointing wherever the environment should live. Use
+that interpreter wherever the table says `.venv/Scripts/python` or
+`uv run python`. The default profile's `config.yaml` must be readable by
+PyYAML (F361).
+
+Replacing an item: `real_1141` (F323) was replaced on 2026-12-14 by
+`real_1144`, another original of the same camera and size from the default
+profile; its manifest `source` records this. Only that entry changed, and
+every generator that reads the manifest was rerun.
+
 | Generator | Output | Plan task |
 |---|---|---|
 | `uv run python -W ignore scripts/rust_port/record_api.py` | `api/NNN_*.json` + `api/index.json` (request/response pairs; replay in file order; uploads recorded with their source file since P4-2) | P0-3 |
@@ -30,7 +44,7 @@ All generators run on a **copy** of the default development profile
 | `.venv/Scripts/python -I -W ignore scripts/rust_port/dump_scan_fixtures.py` | `out/scan/` (`library/`: the manifest media plus edge cases (broken/truncated JPEGs, thumbnail-looking and hidden files, `notes.txt`, an unsettled `future.jpg`, XMP sidecars in both naming conventions, RAW derivatives); `staging/`: files moved in and out; `scan.json`: the reset and per-step operations, settings, task rows with failures, `media`/`exifdata`/`tag`/`mediataglink` rows and thumbnail SHA-256s after each of 5 steps (scan, cleanup + rescan, recovery, auto cleanup with and without grace), and `python_bugs` (F114's `TypeError`). Fixes F90/F91/F99/F114 patched in. The Rust test replays the steps in place and restores the library) | P3-7 |
 | `.venv/Scripts/python -I -W ignore scripts/rust_port/dump_clustering_fixtures.py [--full]` | `out/clustering/` (`base.db`: the faces of `out/processing/faces.db` without exact duplicate embeddings; `clustering.json`: per algorithm (HDBSCAN, Chinese Whispers) the steps `initial` and `rerun` with their SQL ops, the task row and the person/face/centroid/relationship/link state after each run). With `--full`: a copy of the Full profile's database (SQLite backup from a read-only connection) with all faces unassigned, in `%TEMP%/omoide-port-full/` (base, labels, Python's assignments), and `full.json` with Python's `score_identification.py` scores. Needs `out/processing/` (`dump_processing_fixtures.py`) and, for `--full`, E:\Full | `rust/tools/parity/tests/clustering.rs` (`clustering_matches_python`, `full_identification_not_worse`) |
 | `.venv/Scripts/python -I -W ignore scripts/rust_port/dump_duplicates_fixtures.py` | `out/duplicates/` (`base.db` = `out/processing/scanned.db`; `duplicates.json`: per step the settings, SQL ops, task row and resulting `phash`/groups/members/blacklist: `keep`, `keep_again`, `remove`, `blacklist`, `remove_smallest`, `delete` on the read-only processing library) | `rust/tools/parity/tests/duplicates.rs` |
-| `.venv/Scripts/python -I -W ignore scripts/rust_port/dump_blur_fixtures.py` | `out/blur/` (`base.db` without blur scores, `thumbnails/` for the even media ids, `blur.json`: task row and every `laplacian_score`) | `rust/tools/parity/tests/blur_scores.rs` |
+| `.venv/Scripts/python -I -W ignore scripts/rust_port/dump_blur_fixtures.py` | `out/blur_scores/` (`base.db` without blur scores, `thumbnails/` for the even media ids, `blur.json`: task row and every `laplacian_score`) | `rust/tools/parity/tests/blur_scores.rs` |
 | `.venv/Scripts/python -I -W ignore scripts/rust_port/dump_organize_fixtures.py` | `out/organize/` (`base.db`; `organize.json`: synthetic EXIF/time ops and per step (`geocode_batches`, `geocode`, `events`, `events_renamed`, `events_plain`) the task row, `exifdata` places, events and links) | `rust/tools/parity/tests/organize.rs` |
 | `.venv/Scripts/python -I -W ignore scripts/rust_port/dump_conversion_fixtures.py` | `out/conversion/` (`library/`: ten small ffmpeg test videos; `base.db`; `conversion.json`: per step (`keep`, `keep_again`, `replace_readonly`, `replace`, `single`, `single_missing`) task row, failures, `converted/` and library listings with codecs, media rows; `{LIB}` placeholders). F129 patched | `rust/tools/parity/tests/conversion.rs` |
 | `.venv/Scripts/python -I -W ignore scripts/rust_port/dump_backfill_fixtures.py` | `out/backfill/` (`base.db` = `out/processing/faces.db`; `backfill.json`: ops, task rows and face values for `quality` and `timestamps`; uses `out/processing/faces/thumbnails` and the real models). F130 patched | `rust/tools/parity/tests/backfill.rs` |

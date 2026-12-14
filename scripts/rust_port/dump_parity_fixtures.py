@@ -50,7 +50,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _isolate import python_source_root, prepare_reference_static
-from _isolate import REPO_ROOT, assert_isolated, isolate_with_profile_copy, unlink_dirs  # noqa: E402
+from _isolate import REPO_ROOT, assert_isolated, isolate_with_profile_copy, stable_hdbscan_mst_sort, unlink_dirs  # noqa: E402
 
 FIXTURES = REPO_ROOT / "docs" / "rust-port" / "fixtures"
 MEDIA = FIXTURES / "media"
@@ -595,6 +595,7 @@ def dump_cluster(db_path: Path) -> None:
     emb = np.stack([vector_from_stored(r[1]) for r in rows]).astype(np.float32)
     persons = [r[2] for r in rows]
 
+    stable_hdbscan_mst_sort()  # F362
     captured: list = []
     original = ca.hdbscan.HDBSCAN
 

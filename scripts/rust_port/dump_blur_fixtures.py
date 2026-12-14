@@ -7,7 +7,8 @@ blur scores) and writes a JPEG thumbnail (Pillow, 360 px wide, q85) at the
 sources run: the thumbnail, and the original (JPEG draft decode, PNG,
 HEIC, RAW, videos and broken files give -1).
 
-Writes `fixtures/out/blur/`:
+Writes `fixtures/out/blur_scores/` (not `out/blur/`, which holds the
+`dump_parity_fixtures.py --sections blur` reference):
 - `base.db`, `thumbnails/` (the thumbnails, by `thumbnail_path`)
 - `blur.json`: the task row and every media's `laplacian_score`
 
@@ -25,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _isolate import REPO_ROOT, assert_isolated, isolate  # noqa: E402
 
 FIXTURES = REPO_ROOT / "docs" / "rust-port" / "fixtures"
-OUT = FIXTURES / "out" / "blur"
+OUT = FIXTURES / "out" / "blur_scores"
 SOURCE_DB = FIXTURES / "out" / "processing" / "scanned.db"
 LIBRARY = FIXTURES / "out" / "processing" / "library"
 
