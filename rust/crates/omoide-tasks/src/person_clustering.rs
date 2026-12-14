@@ -98,15 +98,28 @@ pub fn fetch_faces(
     Ok(batch)
 }
 
-/// `_cluster_embeddings`: Chinese Whispers in the desktop build
-/// (`is_binary`), HDBSCAN otherwise.
+/// How a batch of unassigned faces is clustered.
+///
+/// Python used Chinese Whispers in the desktop build only because HDBSCAN
+/// wasn't reliable in the frozen binary. The port runs HDBSCAN everywhere
+/// (F356): on a Full-profile copy it made 12 identification errors instead
+/// of 20, split far fewer people, and ran 6× faster. Chinese Whispers stays
+/// for the Python parity tests, which check the rest of the pipeline exactly
+/// on its deterministic labels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClusterAlgorithm {
+    Hdbscan,
+    ChineseWhispers,
+}
+
+/// `_cluster_embeddings`.
 pub fn cluster_labels(
     fr: &FaceRecognitionSettings,
-    is_binary: bool,
+    algorithm: ClusterAlgorithm,
     batch: &FaceBatch,
 ) -> Result<Vec<i64>, TaskError> {
     let n = batch.ids.len();
-    if is_binary {
+    if algorithm == ClusterAlgorithm::ChineseWhispers {
         let cw = CwSettings {
             k_neighbors: fr.cw_k_neighbors.max(0) as usize,
             threshold: fr.cw_threshold,
@@ -881,6 +894,16 @@ pub fn run_person_clustering(
     ctx: &Context,
     task_id: &str,
 ) -> Result<(), TaskError> {
+    run_person_clustering_with(s, ctx, task_id, ClusterAlgorithm::Hdbscan)
+}
+
+/// [`run_person_clustering`] with another [`ClusterAlgorithm`] (parity tests).
+pub fn run_person_clustering_with(
+    s: &mut Session,
+    ctx: &Context,
+    task_id: &str,
+    algorithm: ClusterAlgorithm,
+) -> Result<(), TaskError> {
     let fr = &ctx.settings.face_recognition;
     let seed = seed_filter(fr);
     let id = task_id.to_string();
@@ -938,7 +961,7 @@ pub fn run_person_clustering(
         if n as i64 >= min_faces_required {
             tracing::info!("Batch {batch_index}: running on {n} unassigned faces");
             let cluster_started = Instant::now();
-            let labels = cluster_labels(fr, ctx.settings.general.is_binary, &batch)?;
+            let labels = cluster_labels(fr, algorithm, &batch)?;
             let (clusters, noise) = summarize_labels(&labels);
             tracing::info!(
                 "Batch {batch_index}: done in {:.1}s (clusters={clusters} noise={noise:.2})",

@@ -20,6 +20,7 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 - Updated translations cover the Rust library, viewer, Activity panel, and Configuration screens.
 - Faster processing for RAW photos with full-size embedded previews (such as CR2, DNG, NEF), and faster thumbnail regeneration for large JPEGs.
 - Faster person clustering and merging of similar persons in large libraries, with the same results.
+- The desktop app groups faces into people with the same method as the Docker image. On a large test library this made fewer wrong assignments (12 instead of 20), kept far fewer people split across several entries, and clustered about 6× faster. Existing people are kept; new faces are grouped with the new method. Its settings now appear under Face Recognition → Manual on the desktop too.
 
 ### Fixed
 

@@ -132,7 +132,6 @@ pub fn set_value(draft: &mut Value, section: &str, key: &str, value: Value) {
 }
 pub fn show_field(field: &FieldDef, draft: &Value, mode: &str) -> bool {
     let binary = draft["general"]["is_binary"].as_bool().unwrap_or_default();
-    let docker = draft["general"]["is_docker"].as_bool().unwrap_or_default();
     if field.section == "general" && binary && ["port", "domain"].contains(&field.key.as_str()) {
         return false;
     }
@@ -146,10 +145,9 @@ pub fn show_field(field: &FieldDef, draft: &Value, mode: &str) -> bool {
         if mode != "manual" {
             return false;
         }
-        if field.key.starts_with("cw_") && !binary {
-            return false;
-        }
-        if field.key.starts_with("hdbscan_") && !docker {
+        // Clustering always runs HDBSCAN (F356); the Chinese Whispers
+        // settings are kept in the config but do nothing.
+        if field.key.starts_with("cw_") {
             return false;
         }
         if field.key == "face_sharpness_min_variance"

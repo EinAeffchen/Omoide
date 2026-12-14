@@ -42,7 +42,6 @@ fn library() -> Lib {
     let dir = tempfile::tempdir().unwrap();
     let mut settings = AppSettings::default();
     settings.general.data_dir = dir.path().to_path_buf();
-    settings.general.is_binary = true; // Chinese Whispers
     std::fs::create_dir_all(settings.general.database_path().parent().unwrap()).unwrap();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -213,6 +212,9 @@ fn invalid_seed_page_does_not_hide_later_faces() {
     let face_settings = &mut Arc::make_mut(&mut lib.ctx.settings).face_recognition;
     face_settings.cluster_batch_size = 4;
     face_settings.person_min_face_count = 2;
+    // HDBSCAN needs small clusters allowed to split a page of four faces.
+    face_settings.hdbscan_min_cluster_size = 2;
+    face_settings.hdbscan_min_samples = 1;
     lib.rt.block_on(async {
         let mut connection = lib.pool.acquire().await.unwrap();
         for face_id in 1..=4 {

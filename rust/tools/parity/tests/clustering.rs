@@ -30,7 +30,7 @@ use std::time::Instant;
 use omoide_config::{AppSettings, RuntimeEnv, os_app_config_dir, settings_from_mapping};
 use omoide_db::SqlitePool;
 use omoide_db::repo::tasks;
-use omoide_tasks::person_clustering::run_person_clustering;
+use omoide_tasks::person_clustering::{ClusterAlgorithm, run_person_clustering_with};
 use omoide_tasks::processor::Context;
 use omoide_tasks::session::Session;
 use parity::fixtures_dir;
@@ -99,6 +99,9 @@ struct Db {
     rt: tokio::runtime::Runtime,
     pool: SqlitePool,
     ctx: Context,
+    /// Python's algorithm for the run: Chinese Whispers in its desktop
+    /// build. The app itself always runs HDBSCAN (F356).
+    algorithm: ClusterAlgorithm,
 }
 
 impl Db {
@@ -119,7 +122,17 @@ impl Db {
             settings: Arc::new(st),
             ffmpeg: None,
         };
-        Db { rt, pool, ctx }
+        let algorithm = if is_binary {
+            ClusterAlgorithm::ChineseWhispers
+        } else {
+            ClusterAlgorithm::Hdbscan
+        };
+        Db {
+            rt,
+            pool,
+            ctx,
+            algorithm,
+        }
     }
 
     fn exec(&self, sql: &str) {
@@ -147,7 +160,7 @@ impl Db {
             .run(|c| Box::pin(async move { tasks::create(c, "cluster_persons").await }))
             .unwrap();
         let started = Instant::now();
-        run_person_clustering(&mut s, &self.ctx, &id).unwrap();
+        run_person_clustering_with(&mut s, &self.ctx, &id, self.algorithm).unwrap();
         let secs = started.elapsed().as_secs_f64();
         let task = self.rt.block_on(async {
             let row = sqlx::query(
