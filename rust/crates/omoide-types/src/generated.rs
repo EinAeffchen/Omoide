@@ -996,6 +996,21 @@ pub struct StatsTotals {
     pub tags: i64,
     pub albums: i64,
     pub events: i64,
+    /// Media the library galleries show (all except unreadable files)
+    #[serde(default)]
+    pub library_media: i64,
+    /// Images the Images gallery shows
+    #[serde(default)]
+    pub library_images: i64,
+    /// Videos the Videos gallery shows
+    #[serde(default)]
+    pub library_videos: i64,
+    /// Stored media whose file is missing (still shown, listed in Review)
+    #[serde(default)]
+    pub missing_media: i64,
+    /// Stored media that failed to process (hidden, listed in Review)
+    #[serde(default)]
+    pub broken_media: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

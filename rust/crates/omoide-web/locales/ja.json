@@ -1068,6 +1068,7 @@
   "{0} faces selected": "{0}件の顔を選択中",
   "{0} faces selected.": "{0}件の顔を選択中。",
   "{0} failed": "{0}件失敗",
+  "{0} files are stored: {1} unreadable ones are hidden from the library and {2} missing ones are still shown.": "保存済みのファイルは{0}件です。読み込めない{1}件はライブラリに表示されず、見つからない{2}件は引き続き表示されます。",
   "{0} groups · {1} files · {2} total · {3} reclaimable": "{0}グループ · {1}ファイル · 合計{2} · 解放可能{3}",
   "{0} items": "{0}件",
   "{0} items ": "{0}件 ",

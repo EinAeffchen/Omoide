@@ -11926,6 +11926,36 @@
           "events": {
             "type": "integer",
             "title": "Events"
+          },
+          "library_media": {
+            "type": "integer",
+            "title": "Library Media",
+            "description": "Media the library galleries show (all except unreadable files)",
+            "default": 0
+          },
+          "library_images": {
+            "type": "integer",
+            "title": "Library Images",
+            "description": "Images the Images gallery shows",
+            "default": 0
+          },
+          "library_videos": {
+            "type": "integer",
+            "title": "Library Videos",
+            "description": "Videos the Videos gallery shows",
+            "default": 0
+          },
+          "missing_media": {
+            "type": "integer",
+            "title": "Missing Media",
+            "description": "Stored media whose file is missing (still shown, listed in Review)",
+            "default": 0
+          },
+          "broken_media": {
+            "type": "integer",
+            "title": "Broken Media",
+            "description": "Stored media that failed to process (hidden, listed in Review)",
+            "default": 0
           }
         },
         "type": "object",

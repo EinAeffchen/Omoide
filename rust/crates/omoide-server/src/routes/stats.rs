@@ -25,6 +25,13 @@ pub struct StatsTotals {
     tags: i64,
     albums: i64,
     events: i64,
+    // F169: the counts above include every stored media; the galleries hide
+    // unreadable (broken) files and keep missing ones.
+    library_media: i64,
+    library_images: i64,
+    library_videos: i64,
+    missing_media: i64,
+    broken_media: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -123,6 +130,33 @@ pub async fn get_stats(State(state): State<Arc<AppState>>) -> ApiResult<Json<Lib
         tags: scalar(c, "SELECT count(tag.id) FROM tag").await?,
         albums: scalar(c, "SELECT count(album.id) FROM album").await?,
         events: scalar(c, "SELECT count(event.id) FROM event").await?,
+        library_media: scalar(
+            c,
+            "SELECT count(media.id) FROM media WHERE media.processing_error IS NULL",
+        )
+        .await?,
+        library_images: scalar(
+            c,
+            "SELECT count(media.id) FROM media \
+             WHERE media.duration IS NULL AND media.processing_error IS NULL",
+        )
+        .await?,
+        library_videos: scalar(
+            c,
+            "SELECT count(media.id) FROM media \
+             WHERE media.duration IS NOT NULL AND media.processing_error IS NULL",
+        )
+        .await?,
+        missing_media: scalar(
+            c,
+            "SELECT count(media.id) FROM media WHERE media.missing_since IS NOT NULL",
+        )
+        .await?,
+        broken_media: scalar(
+            c,
+            "SELECT count(media.id) FROM media WHERE media.processing_error IS NOT NULL",
+        )
+        .await?,
     };
 
     let years: Vec<(Option<String>, Option<i64>, Option<i64>)> = sqlx::query_as(

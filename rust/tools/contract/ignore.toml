@@ -59,3 +59,9 @@ expected_replace = [["Ã—", "×"], ["â€™", "’"]]
 reason = "Q6: record timestamps are UTC and the Rust API marks them with a Z suffix (Python sends naive values)"
 targets = ["rust"]
 utc_suffix = ["/**/inserted_at", "/**/missing_since"]
+
+[[rule]]
+reason = "F169/LATER-6: Rust adds library counts (what the galleries show) and missing/broken counts next to the stored totals; the stored totals stay exact"
+routes = ["GET /api/stats"]
+targets = ["rust"]
+ignore = ["/totals/library_media", "/totals/library_images", "/totals/library_videos", "/totals/missing_media", "/totals/broken_media"]

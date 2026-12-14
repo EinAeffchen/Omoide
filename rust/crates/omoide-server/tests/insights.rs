@@ -9,7 +9,7 @@
 mod common;
 
 use axum::http::StatusCode;
-use common::fixture;
+use common::{fixture, ids};
 use serde_json::json;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -21,7 +21,8 @@ async fn stats_count_the_library() {
         r["totals"],
         json!({"media": 4, "images": 3, "videos": 1, "favorites": 0, "size_bytes": 40,
                "video_seconds": 12.5, "with_gps": 1, "persons": 1, "faces": 2, "tags": 1,
-               "albums": 0, "events": 0})
+               "albums": 0, "events": 0, "library_media": 4, "library_images": 3,
+               "library_videos": 1, "missing_media": 0, "broken_media": 0})
     );
     assert_eq!(
         r["per_year"],
@@ -43,6 +44,34 @@ async fn stats_count_the_library() {
         .await;
     let (_, _, r) = f.get("/api/stats/cameras").await;
     assert_eq!(r, json!([{"make": "SONY", "model": "A7", "count": 1}]));
+
+    // F169: stored totals keep every media; the library counts match what
+    // the galleries list (broken files hidden, missing ones still shown).
+    f.exec("UPDATE media SET processing_error = 'decode failed' WHERE id = 2")
+        .await;
+    f.exec("UPDATE media SET missing_since = '2026-02-01 00:00:00.000000' WHERE id = 3")
+        .await;
+    let (_, _, r) = f.get("/api/stats").await;
+    let t = &r["totals"];
+    assert_eq!(
+        (
+            t["media"].as_i64(),
+            t["images"].as_i64(),
+            t["videos"].as_i64()
+        ),
+        (Some(4), Some(3), Some(1))
+    );
+    assert_eq!(
+        (t["missing_media"].as_i64(), t["broken_media"].as_i64()),
+        (Some(1), Some(1))
+    );
+    let all = ids(&f.get("/api/media/?limit=100").await.2);
+    let images = ids(&f.get("/api/media/images?limit=100").await.2);
+    let videos = ids(&f.get("/api/media/videos?limit=100").await.2);
+    assert!(!all.contains(&2) && all.contains(&3), "{all:?}");
+    assert_eq!(t["library_media"].as_i64(), Some(all.len() as i64));
+    assert_eq!(t["library_images"].as_i64(), Some(images.len() as i64));
+    assert_eq!(t["library_videos"].as_i64(), Some(videos.len() as i64));
 }
 
 #[tokio::test(flavor = "multi_thread")]

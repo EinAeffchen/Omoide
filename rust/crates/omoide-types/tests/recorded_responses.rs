@@ -41,11 +41,32 @@ fn roundtrip<T: DeserializeOwned + Serialize>(json: &Value) -> Result<Value, Str
 
 /// Structural equality; `ordered` also compares object key order. Numbers
 /// compare by value (Python's `1e-05` is serde's `1e-5`).
+/// Fields the Rust API added after the Python recordings, by object path:
+/// they deserialize to their default and must be the only extra keys.
+const RUST_ADDITIONS: &[(&str, &[&str])] = &[(
+    // F169 (LATER-6): library counts next to the stored ones.
+    "$.totals",
+    &[
+        "library_media",
+        "library_images",
+        "library_videos",
+        "missing_media",
+        "broken_media",
+    ],
+)];
+
 fn same(a: &Value, b: &Value, path: &str, ordered: bool) -> Result<(), String> {
     match (a, b) {
         (Value::Object(x), Value::Object(y)) => {
+            let added = RUST_ADDITIONS
+                .iter()
+                .find(|(p, _)| *p == path)
+                .map_or(&[][..], |(_, keys)| *keys);
             let kx: Vec<_> = x.keys().collect();
-            let ky: Vec<_> = y.keys().collect();
+            let ky: Vec<_> = y
+                .keys()
+                .filter(|k| x.contains_key(*k) || !added.contains(&k.as_str()))
+                .collect();
             let (mut sx, mut sy) = (kx.clone(), ky.clone());
             sx.sort();
             sy.sort();

@@ -1068,6 +1068,7 @@
   "{0} faces selected": "{0} Gesichter ausgewählt",
   "{0} faces selected.": "{0} Gesichter ausgewählt.",
   "{0} failed": "{0} fehlgeschlagen",
+  "{0} files are stored: {1} unreadable ones are hidden from the library and {2} missing ones are still shown.": "{0} Dateien sind gespeichert: {1} nicht lesbare sind in der Bibliothek ausgeblendet, {2} fehlende werden weiterhin angezeigt.",
   "{0} groups · {1} files · {2} total · {3} reclaimable": "{0} Gruppen · {1} Dateien · {2} insgesamt · {3} freigebbar",
   "{0} items": "{0} Elemente",
   "{0} items ": "{0} Elemente ",

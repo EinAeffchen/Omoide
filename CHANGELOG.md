@@ -13,6 +13,7 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Changed
 
+- Statistics count what the library shows. Unreadable and missing files are reported separately, with links to review them.
 - New calligraphy branding with ivory logos in dark mode, ink logos in light mode, warm paper and charcoal surfaces, terracotta controls and serif page headings.
 - Matching browser favicons, home-screen icons and desktop application icons.
 - Clearer relationship graphs with direct connections by default, readable portrait spacing, person highlighting, photo filters and zoom controls.
