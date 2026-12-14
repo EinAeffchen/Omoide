@@ -15,6 +15,7 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 - Back up your profile folder before upgrading. Existing libraries open in place, and the database upgrade runs on first start and can resume if interrupted.
 - Libraries created before per-model CLIP indexes ask once to confirm which CLIP model created their vectors. Until then, semantic search, auto-tagging and new embeddings are paused. Configuration → AI suggests the likely model.
+- Rolling back to 0.7.x is supported. If you switch to a different CLIP model in 1.0, files embedded after the switch have no vectors that 0.7.x can use.
 - Face models are still downloaded from InsightFace on first use, under InsightFace's non-commercial research terms.
 - Third-party terms are in THIRD_PARTY_NOTICES.md, and the license texts of all bundled Rust crates are in THIRD_PARTY_LICENSES.md. Both ship with every package.
 
@@ -45,6 +46,7 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Fixed
 
+- Rolling back to Omoide 0.7.x after upgrading keeps semantic search complete: media embedded by 1.0 are also written where 0.7.x looks for them, as long as the library keeps the CLIP model it had before the upgrade.
 - Olympus and OM System ORF photos import with their full-size preview and camera details.
 - Saved configuration files can be read again by Omoide 0.7.x, so rolling back to an older version keeps working after changing settings such as automatic video conversion.
 - Camera names no longer show stray characters for cameras that pad them with hidden bytes, such as some Samsung models.

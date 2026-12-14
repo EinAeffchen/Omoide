@@ -283,3 +283,43 @@ fn legacy_suggestion_prefers_configured_then_unique_then_default() {
     };
     assert_eq!(empty.suggest(ClipModel::default()), None);
 }
+
+#[tokio::test]
+async fn adopted_index_mirrors_to_legacy_tables_until_switched() {
+    let (_dir, pool) = profile().await;
+    let model = ClipModel::RobertaBaseVitB32;
+    let mut c = pool.acquire().await.unwrap();
+    embeddings::put_media_embedding(&mut c, Index::legacy(model), 2, &[0.1; 512])
+        .await
+        .unwrap();
+    clip_index::initialize(&pool, model).await.unwrap();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let adopted = clip_index::adopt(&mut tx, model).await.unwrap();
+    // Mirrors the selection update in `routes::clip::switch`.
+    sqlx::query("UPDATE clip_selection SET active_id=?, legacy_resolved=1, legacy_owner=?")
+        .bind(adopted.id())
+        .bind(adopted.id())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert!(clip_index::mirrors_legacy(&mut tx, adopted).await.unwrap());
+    assert!(
+        !clip_index::mirrors_legacy(&mut tx, Index::legacy(model))
+            .await
+            .unwrap()
+    );
+    let other = clip_index::ensure(&mut tx, ClipModel::VitB32)
+        .await
+        .unwrap();
+    assert!(!clip_index::mirrors_legacy(&mut tx, other).await.unwrap());
+    sqlx::query("UPDATE clip_selection SET active_id=?")
+        .bind(other.id())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert!(!clip_index::mirrors_legacy(&mut tx, adopted).await.unwrap());
+    assert!(!clip_index::mirrors_legacy(&mut tx, other).await.unwrap());
+    tx.rollback().await.unwrap();
+    drop(c);
+    pool.close().await;
+}

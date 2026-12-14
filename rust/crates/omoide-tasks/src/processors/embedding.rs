@@ -40,9 +40,9 @@ impl EmbeddingExtractor {
             return Ok(Arc::clone(clip));
         }
         let s = &ctx.settings;
-        let index = self.index.ok_or_else(|| {
-            ProcessorError::Other(clip_index::NO_ACTIVE_INDEX.into())
-        })?;
+        let index = self
+            .index
+            .ok_or_else(|| ProcessorError::Other(clip_index::NO_ACTIVE_INDEX.into()))?;
         let clip = get_index_encoder(
             index.model,
             &ctx.models_dir(),
@@ -138,9 +138,7 @@ impl MediaProcessor for EmbeddingExtractor {
         scenes: &Scenes,
     ) -> Result<bool, ProcessorError> {
         let Some(index) = self.index else {
-            return Err(ProcessorError::Other(
-                clip_index::NO_ACTIVE_INDEX.into(),
-            ));
+            return Err(ProcessorError::Other(clip_index::NO_ACTIVE_INDEX.into()));
         };
         let id = media.id;
         let done = if index.id() == 0 {
@@ -271,10 +269,17 @@ impl EmbeddingExtractor {
                 {
                     return Ok(false);
                 }
-                for (scene, vector) in scene_vectors {
-                    embeddings::put_scene_embedding(&mut *c, index, scene, id, &vector).await?;
+                let mut targets = vec![index];
+                if clip_index::mirrors_legacy(&mut *c, index).await? {
+                    targets.push(Index::legacy(index.model));
                 }
-                embeddings::put_media_embedding(&mut *c, index, id, &vector).await?;
+                for target in targets {
+                    for (scene, vector) in &scene_vectors {
+                        embeddings::put_scene_embedding(&mut *c, target, *scene, id, vector)
+                            .await?;
+                    }
+                    embeddings::put_media_embedding(&mut *c, target, id, &vector).await?;
+                }
                 if index.id() > 0 {
                     clip_index::record_coverage(&mut *c, index, id).await?;
                 }

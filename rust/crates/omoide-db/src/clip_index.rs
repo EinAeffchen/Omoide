@@ -389,6 +389,16 @@ pub async fn adopt(c: &mut SqliteConnection, model: ClipModel) -> sqlx::Result<I
     Ok(index)
 }
 
+/// Whether new vectors for `index` must also go to the pre-registry tables.
+/// True while `index` is active and was adopted from them: Omoide 0.7.x reads
+/// only those tables and skips media flagged `embeddings_created`, so this
+/// keeps a rollback's semantic search complete for media embedded afterwards.
+pub async fn mirrors_legacy(c: &mut SqliteConnection, index: Index) -> sqlx::Result<bool> {
+    Ok(selection(c).await?.is_some_and(|s| {
+        index.id > 0 && s.legacy_owner == Some(index.id) && s.active_id == Some(index.id)
+    }))
+}
+
 /// Recreate empty legacy tables for compatibility after reclaiming their rows.
 pub async fn reclaim_legacy(c: &mut SqliteConnection, dimension: usize) -> sqlx::Result<i64> {
     let before: i64 = sqlx::query_scalar("PRAGMA freelist_count")
