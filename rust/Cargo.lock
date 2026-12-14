@@ -4655,6 +4655,7 @@ dependencies = [
  "rawler",
  "reqwest 0.13.5",
  "serde_json",
+ "sha2 0.11.3",
  "tar",
  "tempfile",
  "thiserror 2.0.21",

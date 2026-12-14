@@ -170,6 +170,20 @@ fn open_raw(path: &Path, data: Vec<u8>) -> Result<OpenedImage, DecodeError> {
         opened.loaded = true;
         return Ok(opened);
     }
+    // CR3, RAF and RW2: LibRaw's preview is a complete JPEG with its own
+    // EXIF, which Pillow opened with that EXIF's orientation (F359).
+    if let Some(range) = container_preview_jpeg(&data) {
+        let jpeg = data[range].to_vec();
+        let mut opened = open_bytes(path, jpeg)?;
+        opened.loaded = true;
+        // CR3's JPEG track has no EXIF; LibRaw adds the camera's (CMT1).
+        if opened.orientation == 1 {
+            opened.orientation = crate::exif::read_image_exif(&data)
+                .and_then(|e| e.orientation())
+                .unwrap_or(1);
+        }
+        return Ok(opened);
+    }
     let source = rawler::rawsource::RawSource::new_from_slice(&data);
     let decoder = rawler::get_decoder(&source).map_err(|e| err(e.to_string()))?;
     let params = rawler::decoders::RawDecodeParams::default();
@@ -190,6 +204,115 @@ fn open_raw(path: &Path, data: Vec<u8>) -> Result<OpenedImage, DecodeError> {
         preview: Some(preview),
         loaded: true,
     })
+}
+
+/// The full JPEG preview LibRaw's `extract_thumb` returns for containers
+/// that are not plain TIFF (F359): RAF's header pointer, RW2's `JpgFromRaw`
+/// (IFD0 tag 0x2E) and CR3's largest JPEG track. `None` for other data or
+/// when the bytes there are not a JPEG.
+pub fn container_preview_jpeg(data: &[u8]) -> Option<std::ops::Range<usize>> {
+    let jpeg = |start: usize, len: usize| {
+        let end = start.checked_add(len)?;
+        (len > 3 && data.get(start..start + 3)? == [0xFF, 0xD8, 0xFF] && end <= data.len())
+            .then_some(start..end)
+    };
+    let be32 = |o: usize| Some(u32::from_be_bytes(data.get(o..o + 4)?.try_into().ok()?) as usize);
+    if data.starts_with(b"FUJIFILMCCD-RAW") {
+        return jpeg(be32(84)?, be32(88)?);
+    }
+    if data.starts_with(b"IIU\0") {
+        let le16 =
+            |o: usize| Some(u16::from_le_bytes(data.get(o..o + 2)?.try_into().ok()?) as usize);
+        let le32 =
+            |o: usize| Some(u32::from_le_bytes(data.get(o..o + 4)?.try_into().ok()?) as usize);
+        let ifd = le32(4)?;
+        for i in 0..le16(ifd)?.min(512) {
+            let entry = ifd + 2 + 12 * i;
+            if le16(entry)? == 0x2E {
+                return jpeg(le32(entry + 8)?, le32(entry + 4)?);
+            }
+        }
+        return None;
+    }
+    if data.get(4..8) == Some(b"ftyp") && data.get(8..12) == Some(b"crx ") {
+        return cr3_largest_jpeg(data).and_then(|(start, len)| jpeg(start, len));
+    }
+    None
+}
+
+/// ISO BMFF boxes `(type, payload range)` in `data[range]`.
+pub(crate) fn bmff_boxes(
+    data: &[u8],
+    range: std::ops::Range<usize>,
+) -> Vec<([u8; 4], std::ops::Range<usize>)> {
+    let mut out = Vec::new();
+    let mut at = range.start;
+    while at + 8 <= range.end {
+        let size = u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+        let kind: [u8; 4] = data[at + 4..at + 8].try_into().unwrap();
+        let (header, size) = match size {
+            0 => (8, range.end - at),
+            1 => match data.get(at + 8..at + 16) {
+                Some(b) => (16, u64::from_be_bytes(b.try_into().unwrap()) as usize),
+                None => break,
+            },
+            n => (8, n),
+        };
+        let Some(end) = at
+            .checked_add(size)
+            .filter(|&e| size >= header && e <= range.end)
+        else {
+            break;
+        };
+        out.push((kind, at + header..end));
+        at = end;
+    }
+    out
+}
+
+/// CR3: `(offset, size)` of the first sample of the largest track whose
+/// sample is a JPEG (track 1 holds the full-size camera JPEG).
+fn cr3_largest_jpeg(data: &[u8]) -> Option<(usize, usize)> {
+    let child = |range: std::ops::Range<usize>, kind: &[u8; 4]| {
+        bmff_boxes(data, range)
+            .into_iter()
+            .find(|(k, _)| k == kind)
+            .map(|(_, r)| r)
+    };
+    let be32 = |o: usize| Some(u32::from_be_bytes(data.get(o..o + 4)?.try_into().ok()?) as usize);
+    let moov = child(0..data.len(), b"moov")?;
+    let mut best: Option<(usize, usize)> = None;
+    for (kind, trak) in bmff_boxes(data, moov) {
+        if &kind != b"trak" {
+            continue;
+        }
+        let Some(stbl) = child(trak, b"mdia")
+            .and_then(|r| child(r, b"minf"))
+            .and_then(|r| child(r, b"stbl"))
+        else {
+            continue;
+        };
+        // stsz: version/flags, sample_size, count, [sizes]
+        let Some(size) = child(stbl.clone(), b"stsz").and_then(|r| match be32(r.start + 4)? {
+            0 => be32(r.start + 12),
+            n => Some(n),
+        }) else {
+            continue;
+        };
+        let offset = match child(stbl.clone(), b"co64") {
+            Some(r) => data
+                .get(r.start + 8..r.start + 16)
+                .map(|b| u64::from_be_bytes(b.try_into().unwrap()) as usize),
+            None => child(stbl, b"stco").and_then(|r| be32(r.start + 8)),
+        };
+        let Some(offset) = offset else { continue };
+        if data.get(offset..offset + 3) == Some(&[0xFF, 0xD8, 0xFF][..])
+            && best.is_none_or(|(_, s)| size > s)
+        {
+            best = Some((offset, size));
+        }
+    }
+    best
 }
 
 /// The orientation LibRaw writes into the preview: the container's IFD0
@@ -826,6 +949,92 @@ pub fn pillow_convert_rgb(img: &DynamicImage) -> RgbImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tiny_jpeg(w: u32, h: u32) -> Vec<u8> {
+        let img = DynamicImage::ImageRgb8(RgbImage::new(w, h));
+        let mut out = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut out), ImageFormat::Jpeg)
+            .unwrap();
+        out
+    }
+
+    /// F359: RAF's header pointer, RW2's `JpgFromRaw` and CR3's largest JPEG
+    /// track are found; other bytes there are not taken for a JPEG.
+    #[test]
+    fn container_preview_jpeg_reads_raf_rw2_and_cr3() {
+        let jpeg = tiny_jpeg(32, 16);
+        let len = jpeg.len() as u32;
+
+        let mut raf = b"FUJIFILMCCD-RAW 0201FF383501".to_vec();
+        raf.resize(84, 0);
+        raf.extend(100u32.to_be_bytes());
+        raf.extend(len.to_be_bytes());
+        raf.resize(100, 0);
+        raf.extend(&jpeg);
+        assert_eq!(container_preview_jpeg(&raf), Some(100..100 + jpeg.len()));
+        raf[100] = 0;
+        assert_eq!(container_preview_jpeg(&raf), None);
+
+        // IIU\0, IFD0 at 8 with one UNDEFINED entry 0x2E → the JPEG at 26
+        let mut rw2 = b"IIU\0".to_vec();
+        rw2.extend(8u32.to_le_bytes());
+        rw2.extend(1u16.to_le_bytes());
+        rw2.extend(0x2Eu16.to_le_bytes());
+        rw2.extend(7u16.to_le_bytes());
+        rw2.extend(len.to_le_bytes());
+        rw2.extend(26u32.to_le_bytes());
+        rw2.extend(0u32.to_le_bytes());
+        assert_eq!(rw2.len(), 26);
+        rw2.extend(&jpeg);
+        assert_eq!(container_preview_jpeg(&rw2), Some(26..26 + jpeg.len()));
+
+        // ftyp crx | moov(trak(mdia(minf(stbl(stsz, co64)))) ×2) | mdat:
+        // a small JPEG track, then a larger one, then a non-JPEG track.
+        let bx = |kind: &[u8; 4], payload: Vec<u8>| {
+            let mut out = ((payload.len() + 8) as u32).to_be_bytes().to_vec();
+            out.extend(kind);
+            out.extend(payload);
+            out
+        };
+        let trak = |offset: u64, size: u32| {
+            let mut stsz = vec![0; 4];
+            stsz.extend(size.to_be_bytes());
+            stsz.extend(1u32.to_be_bytes());
+            let mut co64 = vec![0; 4];
+            co64.extend(1u32.to_be_bytes());
+            co64.extend(offset.to_be_bytes());
+            let stbl = bx(b"stbl", [bx(b"stsz", stsz), bx(b"co64", co64)].concat());
+            bx(b"trak", bx(b"mdia", bx(b"minf", stbl)))
+        };
+        let small = tiny_jpeg(8, 8);
+        let ftyp = bx(b"ftyp", b"crx \0\0\0\x01".to_vec());
+        let moov_len = 8 + 3 * trak(0, 0).len();
+        let mdat_at = (ftyp.len() + moov_len + 8) as u64;
+        let large_at = mdat_at + small.len() as u64;
+        let other_at = large_at + jpeg.len() as u64;
+        let moov = bx(
+            b"moov",
+            [
+                trak(mdat_at, small.len() as u32),
+                trak(large_at, len),
+                trak(other_at, 1000),
+            ]
+            .concat(),
+        );
+        let mut cr3 = [ftyp, moov].concat();
+        cr3.extend(bx(
+            b"mdat",
+            [small.clone(), jpeg.clone(), vec![0; 1000]].concat(),
+        ));
+        let large_at = large_at as usize;
+        assert_eq!(
+            container_preview_jpeg(&cr3),
+            Some(large_at..large_at + jpeg.len())
+        );
+
+        assert_eq!(container_preview_jpeg(&jpeg), None);
+        assert_eq!(container_preview_jpeg(b"II*\0\x08\0\0\0"), None);
+    }
 
     /// A little-endian TIFF: IFD0 with a `JPEGInterchangeFormat` preview,
     /// a SubIFD with a larger JPEG strip, and a SubIFD with an even larger

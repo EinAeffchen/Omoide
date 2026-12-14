@@ -47,13 +47,76 @@ pub struct ImageExif(exif::Exif);
 /// Reads the EXIF block of an image file's bytes (JPEG, TIFF and
 /// TIFF-based RAW, PNG `eXIf`, WebP, HEIF). Lenient like Pillow: what
 /// parsed before a non-fatal error is kept.
+///
+/// CR3, RAF and RW2 containers are not TIFF: their EXIF is read from the
+/// embedded preview JPEG, the image Python opened (F359).
 pub fn read_image_exif(data: &[u8]) -> Option<ImageExif> {
-    exif::Reader::new()
-        .continue_on_error(true)
-        .read_from_container(&mut std::io::Cursor::new(crate::decode::tiff_magic(data)))
-        .or_else(|e| e.distill_partial_result(|_| {}))
-        .ok()
-        .map(ImageExif)
+    let read = |bytes: &[u8]| {
+        exif::Reader::new()
+            .continue_on_error(true)
+            .read_from_container(&mut std::io::Cursor::new(bytes))
+            .or_else(|e| e.distill_partial_result(|_| {}))
+            .ok()
+            .map(ImageExif)
+    };
+    read(&crate::decode::tiff_magic(data))
+        .or_else(|| cr3_exif(data))
+        .or_else(|| crate::decode::container_preview_jpeg(data).and_then(|r| read(&data[r])))
+}
+
+/// CR3 keeps its EXIF in TIFF blocks inside Canon's metadata box (`moov` →
+/// uuid 85c0b687-820f-11e0-8111-f4ce462b6a48): CMT1 is IFD0, CMT2 the Exif
+/// IFD, CMT4 the GPS IFD, each as its own TIFF. They are merged into one
+/// EXIF block, as LibRaw does for the preview Python read (F359).
+fn cr3_exif(data: &[u8]) -> Option<ImageExif> {
+    use crate::decode::bmff_boxes;
+    const CANON: [u8; 16] = [
+        0x85, 0xc0, 0xb6, 0x87, 0x82, 0x0f, 0x11, 0xe0, 0x81, 0x11, 0xf4, 0xce, 0x46, 0x2b, 0x6a,
+        0x48,
+    ];
+    if data.get(4..12) != Some(b"ftypcrx ") {
+        return None;
+    }
+    let moov = bmff_boxes(data, 0..data.len())
+        .into_iter()
+        .find(|(k, _)| k == b"moov")?
+        .1;
+    let canon = bmff_boxes(data, moov)
+        .into_iter()
+        .find(|(k, r)| k == b"uuid" && data.get(r.start..r.start + 16) == Some(&CANON[..]))?
+        .1;
+    let reader = exif::Reader::new();
+    let mut fields = Vec::new();
+    for (kind, range) in bmff_boxes(data, canon.start + 16..canon.end) {
+        let context = match &kind {
+            b"CMT1" => Context::Tiff,
+            b"CMT2" => Context::Exif,
+            b"CMT4" => Context::Gps,
+            _ => continue,
+        };
+        let Ok(block) = reader.read_raw(data[range].to_vec()) else {
+            continue;
+        };
+        fields.extend(
+            block
+                .fields()
+                // Pointers are synthesized by the writer; the maker note
+                // is not needed and Canon's is large.
+                .filter(|f| f.ifd_num == In::PRIMARY && f.tag.number() != 0x927c)
+                .map(|f| Field {
+                    tag: Tag(context, f.tag.number()),
+                    ifd_num: In::PRIMARY,
+                    value: f.value.clone(),
+                }),
+        );
+    }
+    let mut writer = exif::experimental::Writer::new();
+    for field in &fields {
+        writer.push_field(field);
+    }
+    let mut tiff = std::io::Cursor::new(Vec::new());
+    writer.write(&mut tiff, true).ok()?;
+    reader.read_raw(tiff.into_inner()).ok().map(ImageExif)
 }
 
 /// `_process_image` for an image file's bytes: the record (all `None`
@@ -199,6 +262,13 @@ impl ImageExif {
             .map(py_value)
     }
 
+    /// IFD0 `Orientation`, if present.
+    pub fn orientation(&self) -> Option<u32> {
+        self.0
+            .get_field(Tag::Orientation, In::PRIMARY)
+            .and_then(|f| f.value.get_uint(0))
+    }
+
     /// `_read_exif_datetime`: Exif IFD `DateTimeOriginal`, else IFD0
     /// `DateTime` (truthy values only).
     pub fn datetime_text(&self) -> Option<String> {
@@ -219,10 +289,18 @@ impl ImageExif {
     /// `None` where Python logs "EXIF FAILED" and adds nothing.
     pub fn record(&self) -> Option<ExifRecord> {
         // F94: fixed-width padding (trailing spaces) is trimmed from the
-        // camera names; an empty name is `None`.
+        // camera names; an empty name is `None`. F360: EXIF text ends at its
+        // first NUL (Samsung NX500 SRW leaves bytes after it).
         let text = |v: Option<PyVal>| {
-            v.map(|v| v.py_str().trim_end().to_owned())
-                .filter(|s| !s.is_empty())
+            v.map(|v| {
+                let s = v.py_str();
+                s.split('\0')
+                    .next()
+                    .unwrap_or_default()
+                    .trim_end()
+                    .to_owned()
+            })
+            .filter(|s| !s.is_empty())
         };
         let make = text(self.named(Tag::Make.number()));
         let model = text(self.named(Tag::Model.number()));
@@ -478,6 +556,32 @@ pub fn video_exif_record(probe: &Json) -> Option<ExifRecord> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// F360: text fields end at their first NUL.
+    #[test]
+    fn camera_names_end_at_nul() {
+        let make = Field {
+            tag: Tag::Make,
+            ifd_num: In::PRIMARY,
+            value: Value::Ascii(vec![b"SAMSUNG\0\xb8\x0c\xce".to_vec()]),
+        };
+        let model = Field {
+            tag: Tag::Model,
+            ifd_num: In::PRIMARY,
+            value: Value::Ascii(vec![b"NX500".to_vec()]),
+        };
+        let mut writer = exif::experimental::Writer::new();
+        writer.push_field(&make);
+        writer.push_field(&model);
+        let mut tiff = std::io::Cursor::new(Vec::new());
+        writer.write(&mut tiff, false).unwrap();
+        let record = read_image_exif(&tiff.into_inner())
+            .unwrap()
+            .record()
+            .unwrap();
+        assert_eq!(record.make.as_deref(), Some("SAMSUNG"));
+        assert_eq!(record.model.as_deref(), Some("NX500"));
+    }
 
     #[test]
     fn exif_dates_like_strptime() {

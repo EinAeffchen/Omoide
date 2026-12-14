@@ -31,3 +31,4 @@ quick-xml.workspace = true
 [dev-dependencies]
 tracing-subscriber.workspace = true
 lzma-rust2 = { workspace = true, features = ["encoder"] }
+sha2.workspace = true

@@ -6,7 +6,7 @@
 //! port's F94–F99 fixes patched in); the taken date (`_read_exif_datetime`
 //! / `_parse_video_creation_time`) with `taken_fixed` (Python as is, except
 //! RAW files read their own EXIF, F99). All fields must be
-//! equal.
+//! equal, except that camera names end at their first NUL (F360).
 //!
 //! `cargo test -p parity --release --test exif -- --ignored --nocapture`.
 
@@ -56,6 +56,25 @@ fn want_json(v: &Value) -> Value {
     };
     let mut obj = obj.clone();
     obj.remove("timestamp_tz");
+    // F360: camera names end at their first NUL (Pillow keeps the rest).
+    for key in ["make", "model"] {
+        if let Some(Value::String(s)) = obj.get(key).cloned() {
+            let cut = s
+                .split('\0')
+                .next()
+                .unwrap_or_default()
+                .trim_end()
+                .to_owned();
+            obj.insert(
+                key.into(),
+                if cut.is_empty() {
+                    Value::Null
+                } else {
+                    json!(cut)
+                },
+            );
+        }
+    }
     if let Some(Value::String(ts)) = obj.get("timestamp").cloned() {
         let wall = ts
             .find(['+', 'Z'])
