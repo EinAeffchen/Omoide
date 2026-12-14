@@ -5,7 +5,8 @@
 //! writes keep the files' creation times) with a fresh Rust database, and
 //! after each step compares with Python's state exactly:
 //! - the task rows (type, status, total, processed) and their failures
-//! - `media` (every column but `inserted_at`; the missing time as a flag),
+//! - `media` (every column but `inserted_at`; the missing time as a flag;
+//!   photos with EXIF orientation 5–8 have their size transposed, F358),
 //!   so ids, paths, sizes, dimensions, `created_at`, pHashes, thumbnail
 //!   paths, errors, the XMP fields and `derived_from_id`
 //! - `exifdata` (XMP locations), `tag`, `mediataglink`
@@ -157,6 +158,24 @@ fn settings(config: &Value, library: &str, overrides: &Value, data_dir: &Path) -
     settings_from_mapping(map, &RuntimeEnv::isolated(os_app_config_dir()), data_dir).unwrap()
 }
 
+/// F358: Rust stores the displayed size of photos with EXIF orientation
+/// 5–8, Python the stored one; undo the swap for those files only.
+fn displayed_as_python(what: &str, row: &Value) -> Value {
+    let mut row = row.clone();
+    let quarter_turn = what == "media"
+        && row["duration"].is_null()
+        && row["path"].as_str().is_some_and(|path| {
+            omoide_media::decode::open_image(Path::new(path))
+                .is_ok_and(|image| (5..=8).contains(&image.orientation()))
+        });
+    if quarter_turn {
+        let (w, h) = (row["width"].clone(), row["height"].clone());
+        row["width"] = h;
+        row["height"] = w;
+    }
+    row
+}
+
 #[derive(Default)]
 struct Report {
     failures: Vec<String>,
@@ -173,6 +192,7 @@ impl Report {
             ));
         }
         for (g, w) in got.iter().zip(want) {
+            let g = &displayed_as_python(what, g);
             if g != w {
                 let keys: Vec<String> = w
                     .as_object()

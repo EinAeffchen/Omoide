@@ -618,6 +618,10 @@ pub fn detect_scenes_full_decode(
             "image2pipe",
             "-c:v",
             "ppm",
+            // 8-bit like OpenCV's BGR frames: 10-bit video would otherwise
+            // give 16-bit PPMs, which `read_ppm` rejects (F357).
+            "-pix_fmt",
+            "rgb24",
             "-",
         ]
         .map(OsString::from),
@@ -816,8 +820,10 @@ fn grab_frames(
             "-frames:v".into(),
             "1".into(),
         ]);
-        if let GrabFormat::Jpeg = format {
-            args.extend(["-q:v", "2", "-strict", "-1"].map(OsString::from));
+        match format {
+            GrabFormat::Jpeg => args.extend(["-q:v", "2", "-strict", "-1"].map(OsString::from)),
+            // 8-bit frames for 10-bit video too (F357).
+            GrabFormat::Ppm => args.extend(["-pix_fmt", "rgb24"].map(OsString::from)),
         }
         args.extend([
             "-update".into(),
@@ -1278,6 +1284,8 @@ fn first_frames(ffmpeg: &Path, path: &Path, count: i64) -> Vec<RgbImage> {
         "image2pipe".into(),
         "-c:v".into(),
         "ppm".into(),
+        "-pix_fmt".into(),
+        "rgb24".into(),
         "-".into(),
     ];
     let Ok(result) = run_silent_bytes(ffmpeg, &args, Duration::from_secs(60)) else {

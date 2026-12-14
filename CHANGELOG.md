@@ -25,6 +25,7 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 ### Fixed
 
 - Olympus and OM System ORF photos import with their full-size preview and camera details.
+- Portrait phone videos and rotated photos are stored with their displayed size, so the Portrait and Landscape filters and the size shown on cards are right for newly imported files.
 - Narrowing the window while deep in a large library no longer makes the page scroll on its own.
 - Saving configuration applies it immediately. Profile changes wait for queued and active work, while paused runs stay with the profile that created them.
 - Repeated task requests reuse an equivalent queued or running job. Cancelling returns the saved task status and progress, and keeps results already written to the library.

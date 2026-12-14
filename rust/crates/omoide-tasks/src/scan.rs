@@ -286,6 +286,40 @@ fn probe_duration(probe: &Value) -> f64 {
 }
 
 /// `int(stream.get(key) or 0) or None`.
+/// The display rotation of a video stream in degrees: the display matrix
+/// side data, else the legacy `rotate` tag (ffmpeg autorotates by both).
+fn probe_rotation(stream: &Value) -> i64 {
+    let side = stream
+        .get("side_data_list")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find_map(|d| d.get("rotation").and_then(Value::as_f64));
+    let tag = || {
+        stream
+            .get("tags")
+            .and_then(|t| t.get("rotate"))
+            .and_then(Value::as_str)
+            .and_then(|r| r.trim().parse::<f64>().ok())
+    };
+    side.or_else(tag).map_or(0, |r| r.round() as i64)
+}
+
+/// `(width, height)` as displayed: swapped for a quarter turn (F358). Python
+/// stored the coded size, so portrait phone videos and EXIF-rotated photos
+/// counted as landscape in the orientation filter.
+fn displayed_size(
+    width: Option<i64>,
+    height: Option<i64>,
+    quarter_turn: bool,
+) -> (Option<i64>, Option<i64>) {
+    if quarter_turn {
+        (height, width)
+    } else {
+        (width, height)
+    }
+}
+
 fn probe_dimension(stream: &Value, key: &str) -> Option<i64> {
     let v = match stream.get(key)? {
         Value::Number(n) => n
@@ -334,8 +368,11 @@ pub fn process_file(ctx: &Context, path: &Path) -> Result<ProcessedFile, String>
                             .find(|s| s.get("codec_type").and_then(Value::as_str) == Some("video"))
                     });
                 if let Some(stream) = video {
-                    width = probe_dimension(stream, "width");
-                    height = probe_dimension(stream, "height");
+                    (width, height) = displayed_size(
+                        probe_dimension(stream, "width"),
+                        probe_dimension(stream, "height"),
+                        probe_rotation(stream).rem_euclid(180) == 90,
+                    );
                 }
                 let creation = probe
                     .get("format")
@@ -359,8 +396,11 @@ pub fn process_file(ctx: &Context, path: &Path) -> Result<ProcessedFile, String>
         match open_image(path) {
             Ok(opened) => {
                 let (w, h) = opened.size();
-                width = Some(i64::from(w));
-                height = Some(i64::from(h));
+                // Orientations 5–8 transpose, as the thumbnail does.
+                let quarter_turn =
+                    ctx.settings.scan.auto_rotate && (5..=8).contains(&opened.orientation());
+                (width, height) =
+                    displayed_size(Some(i64::from(w)), Some(i64::from(h)), quarter_turn);
                 taken_at = Some(match exif_taken_date(path) {
                     Some(t) => t,
                     None => ctime_local(path)?,
@@ -778,6 +818,46 @@ pub fn run_scan(s: &mut Session, ctx: &Context, task_id: &str) -> Result<(), Tas
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// F358: quarter turns from the display matrix or the legacy tag swap
+    /// the stored size; half turns and unrotated streams keep it.
+    #[test]
+    fn rotated_video_size_is_displayed_size() {
+        let cases = [
+            (
+                serde_json::json!({"side_data_list": [{"side_data_type": "Display Matrix", "rotation": -90}]}),
+                true,
+            ),
+            (
+                serde_json::json!({"side_data_list": [{"rotation": 90}]}),
+                true,
+            ),
+            (
+                serde_json::json!({"side_data_list": [{"rotation": -180}]}),
+                false,
+            ),
+            (serde_json::json!({"tags": {"rotate": "270"}}), true),
+            (serde_json::json!({"tags": {"rotate": "180"}}), false),
+            (
+                serde_json::json!({"side_data_list": [{"side_data_type": "DOVI configuration record"}]}),
+                false,
+            ),
+            (serde_json::json!({}), false),
+        ];
+        for (stream, quarter) in cases {
+            assert_eq!(
+                probe_rotation(&stream).rem_euclid(180) == 90,
+                quarter,
+                "{stream}"
+            );
+            let want = if quarter {
+                (Some(1080), Some(1920))
+            } else {
+                (Some(1920), Some(1080))
+            };
+            assert_eq!(displayed_size(Some(1920), Some(1080), quarter), want);
+        }
+    }
 
     #[test]
     fn thumbnail_names() {
