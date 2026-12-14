@@ -409,6 +409,9 @@ fn clustering_matches_python() {
 }
 
 fn venv_python() -> PathBuf {
+    if let Some(python) = std::env::var_os("OMOIDE_TEST_PYTHON") {
+        return PathBuf::from(python);
+    }
     let root = fixtures_dir().unwrap();
     let repo = root.ancestors().nth(3).unwrap().to_path_buf();
     repo.join(".venv/Scripts/python.exe")
@@ -455,8 +458,10 @@ fn full_identification_not_worse() {
         let mut cmd = std::process::Command::new(venv_python());
         cmd.arg("-I").arg(&script).arg(&db_path).arg(labels);
         // Rust's assignments stay next to the base for later comparisons.
-        cmd.arg("--assignments")
-            .arg(base.with_file_name(format!("rust_{algorithm}_assignments.json")));
+        cmd.arg("--assignments").arg(base.with_file_name(format!(
+            "rust_{algorithm}{}_assignments.json",
+            std::env::var("OMOIDE_FULL_TAG").unwrap_or_default()
+        )));
         if let Some(reference) = python["assignments"].as_str() {
             cmd.arg("--reference").arg(reference);
         }

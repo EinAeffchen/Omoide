@@ -341,6 +341,63 @@ fn np_sum(values: &[f64]) -> f64 {
     np_sum(&values[..n2]) + np_sum(&values[n2..])
 }
 
+/// hdbscan's `relative_validity_` (F6), kept for evaluations: LATER-2
+/// found it picks the same attempt as Python's fallback score on the Full
+/// library, so clustering doesn't use it. Per cluster, its density
+/// sparseness (longest internal MST edge) against its density separation
+/// (shortest MST edge to another cluster), weighted by size over all points.
+/// Clusters without an edge to another cluster get twice the longest edge
+/// (or, with one cluster, twice the shortest edge to noise). `labels` are
+/// 0..k with -1 for noise; 0.0 without clusters, like the Python property.
+pub fn relative_validity(mst: &[(usize, usize, f64)], labels: &[i64]) -> f64 {
+    let k = labels
+        .iter()
+        .copied()
+        .max()
+        .map_or(0, |m| (m + 1).max(0) as usize);
+    let mut sizes = vec![0usize; k];
+    for &l in labels.iter().filter(|l| **l >= 0) {
+        sizes[l as usize] += 1;
+    }
+    let mut sparseness = vec![0f64; k];
+    let mut separation = vec![f64::INFINITY; k];
+    let (mut min_outlier_sep, mut max_distance) = (f64::INFINITY, 0f64);
+    for &(a, b, length) in mst {
+        let (la, lb) = (labels[a], labels[b]);
+        max_distance = max_distance.max(length);
+        if la < 0 && lb < 0 {
+            continue;
+        }
+        if la < 0 || lb < 0 {
+            min_outlier_sep = min_outlier_sep.min(length);
+            continue;
+        }
+        let (la, lb) = (la as usize, lb as usize);
+        if la == lb {
+            sparseness[la] = sparseness[la].max(length);
+        } else {
+            separation[la] = separation[la].min(length);
+            separation[lb] = separation[lb].min(length);
+        }
+    }
+    if min_outlier_sep.is_infinite() {
+        min_outlier_sep = max_distance;
+    }
+    let correction = 2.0 * if k > 1 { max_distance } else { min_outlier_sep };
+    let total = labels.len() as f64;
+    (0..k)
+        .map(|i| {
+            let sep = if separation[i].is_infinite() {
+                correction
+            } else {
+                separation[i]
+            };
+            let v = (sep - sparseness[i]) / sep.max(sparseness[i]);
+            sizes[i] as f64 * v / total
+        })
+        .sum()
+}
+
 impl Hdbscan {
     /// `fit` on row-major `n × dim` float64 data.
     pub fn fit(&self, data: &[f64], n: usize, dim: usize) -> HdbscanResult {
@@ -606,6 +663,33 @@ mod tests {
         assert_ne!(r.labels[0], r.labels[8]);
         assert!(r.probabilities[..16].iter().all(|&p| p > 0.0 && p <= 1.0));
         assert_eq!(r.probabilities[16], 0.0);
+    }
+
+    /// F6/LATER-2: `relative_validity_` of hdbscan 0.8 (with pandas) on two
+    /// blobs and scattered noise; checked to 9 digits on six larger sets.
+    #[test]
+    fn relative_validity_matches_hdbscan() {
+        let data = [
+            -0.72, -0.19, 0.01, 0.42, -0.41, -0.04, -0.08, -0.07, -0.26, 0.11, 0.09, 0.09, 0.05,
+            -0.07, -0.87, 0.0, 0.52, -0.88, 0.63, -0.47, -0.35, 0.51, 0.05, -0.18, 3.39, 3.66,
+            4.62, 4.2, 4.14, 3.34, 4.15, 3.22, 4.44, 4.08, 4.38, 4.55, 2.89, 4.01, 3.86, 3.87,
+            3.59, 4.26, 3.6, 4.24, 3.6, 3.45, 3.4, 3.23, 3.85, 4.25, 4.34, 3.78, -1.17, 2.93, 5.94,
+            5.21, 1.73, 1.08, 2.03, 3.26, 2.49, 5.12, 1.16, 4.28,
+        ];
+        let h = Hdbscan {
+            min_cluster_size: 4,
+            min_samples: 3,
+            method: SelectionMethod::Eom,
+            epsilon: 0.0,
+        };
+        let r = h.fit(&data, 32, 2);
+        let clusters = r.labels.iter().copied().max().unwrap() + 1;
+        let noise = r.labels.iter().filter(|l| **l < 0).count();
+        assert_eq!((clusters, noise), (2, 1), "{:?}", r.labels);
+        let mst = prim_mst(&data, 32, 2, &core_distances(&data, 32, 2, 3));
+        let dbcv = relative_validity(&mst, &r.labels);
+        assert!((dbcv - 0.13504366644883964).abs() < 1e-12, "{dbcv}");
+        assert_eq!(relative_validity(&[], &[-1, -1]), 0.0);
     }
 
     #[test]
