@@ -175,7 +175,7 @@ COPY --from=heif /opt/heif/lib/ /app/lib/
 COPY --from=heif /opt/heif/licenses/ /usr/share/doc/omoide/
 RUN ln -s /app/omoide-server /usr/local/bin/omoide-server
 COPY --from=web /out/web/ /app/static/
-COPY LICENSE.md THIRD_PARTY_NOTICES.md /usr/share/doc/omoide/
+COPY LICENSE.md THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.md /usr/share/doc/omoide/
 USER appuser
 EXPOSE 8123
 STOPSIGNAL SIGINT

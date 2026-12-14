@@ -10,6 +10,7 @@
 //!   cargo xtask run [--web-dev] [--config-dir DIR]
 //!                                          start the newest staged desktop app
 //!   cargo xtask check                      WASM clippy + omoide-web unit tests
+//!   cargo xtask licenses [--check]         regenerate (or verify) THIRD_PARTY_LICENSES.md
 //!
 //! On Windows the ONNX Runtime and libheif DLLs come from `out/tools/`; set
 //! ORT_DIR / HEIF_DIR to use other folders, or ORT_STATIC=1 to link ONNX Runtime
@@ -17,6 +18,7 @@
 //! scripts/rust_port/build_desktop.py in the hosted release workflow.
 
 mod fetch;
+mod licenses;
 mod release;
 mod stage;
 
@@ -151,6 +153,10 @@ fn run_cli() -> Result<()> {
             Ok(())
         }
         "run" => cmd_run(&paths, &flags),
+        "licenses" => {
+            flags.only(&["--check"])?;
+            licenses::run(&paths.repo, &paths.rust, flags.has("--check"))
+        }
         "check" => {
             flags.only(&[])?;
             let mut clippy = Command::new("cargo");
@@ -188,6 +194,7 @@ cargo xtask <command>
                                         build and stage the desktop app in out/desktop/
   run [--web-dev] [--config-dir DIR]    start the newest staged desktop app
   check                                 WASM clippy + omoide-web unit tests
+  licenses [--check]                    regenerate (or verify) THIRD_PARTY_LICENSES.md
 
   release [auto|patch|minor|major|X.Y.Z] [--dry-run] [--yes]
                                         set the version, roll CHANGELOG.md, commit and tag

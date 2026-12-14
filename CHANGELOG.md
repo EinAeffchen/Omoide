@@ -5,6 +5,25 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ## [Unreleased]
 
+### Highlights
+
+- Omoide 1.0 is the Rust and Dioxus version of Omoide: one native desktop app for Windows, macOS on Apple silicon and Linux, plus CPU (amd64, arm64) and NVIDIA GPU Docker images on ghcr.io. The Python/React app stays frozen at v0.7.9 for rollback.
+- The interface is available in English, German, Japanese and Spanish. It follows the system or browser language and can be changed from the language menu.
+- A new look: calligraphy branding, warm paper and charcoal themes, serif headings and matching application icons.
+
+### Upgrading
+
+- Back up your profile folder before upgrading. Existing libraries open in place, and the database upgrade runs on first start and can resume if interrupted.
+- Libraries created before per-model CLIP indexes ask once to confirm which CLIP model created their vectors. Until then, semantic search, auto-tagging and new embeddings are paused. Configuration → AI suggests the likely model.
+- Face models are still downloaded from InsightFace on first use, under InsightFace's non-commercial research terms.
+- Third-party terms are in THIRD_PARTY_NOTICES.md, and the license texts of all bundled Rust crates are in THIRD_PARTY_LICENSES.md. Both ship with every package.
+
+### Platforms
+
+- Tested on Windows: the desktop app, the server with Chrome, and the amd64 GPU image under Docker Desktop/WSL2 (NVIDIA RTX 3060). The amd64 and arm64 CPU images pass their checks.
+- The GPU image needs a Linux host with the NVIDIA Container Toolkit, an NVIDIA driver from the R580 branch or newer, and a Turing (GTX 16 / RTX 20) or newer GPU.
+- The macOS and Linux desktop packages are built and smoke-tested in CI but have not yet been tested on physical machines. There is no Intel Mac package.
+
 ### Added
 
 - Pause and resume library-wide individual processor runs, including forced reprocessing. Progress survives restarts, and completed files are skipped when resuming.

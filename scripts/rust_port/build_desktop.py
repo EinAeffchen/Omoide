@@ -96,7 +96,7 @@ def main():
     stage.mkdir(parents=True, exist_ok=False)
     shutil.copy2(executable, stage / executable.name)
     shutil.copytree(public, stage / "dist")
-    for name in ("LICENSE.md", "THIRD_PARTY_NOTICES.md"):
+    for name in ("LICENSE.md", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_LICENSES.md"):
         shutil.copy2(REPO / name, stage / name)
     for index, source in enumerate(args.notices_dir):
         shutil.copytree(source, stage / "licenses" / f"{index}-{source.name}")

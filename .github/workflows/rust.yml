@@ -43,6 +43,9 @@ jobs:
           cache-on-failure: true
       - name: Format
         run: cargo fmt --all -- --check
+      - name: Third-party licenses are current
+        if: runner.os == 'Linux'
+        run: cargo xtask licenses --check
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
       - name: Test

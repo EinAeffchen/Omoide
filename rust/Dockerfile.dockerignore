@@ -22,3 +22,4 @@ scripts/rust_port/**
 !scripts/rust_port/build_web.py
 !LICENSE.md
 !THIRD_PARTY_NOTICES.md
+!THIRD_PARTY_LICENSES.md
