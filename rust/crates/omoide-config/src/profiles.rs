@@ -38,7 +38,7 @@ pub fn write_bootstrap(env: &RuntimeEnv, data: &Mapping) -> std::io::Result<()> 
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let text = serde_norway::to_string(data).map_err(std::io::Error::other)?;
+    let text = crate::to_yaml_string(data).map_err(std::io::Error::other)?;
     write_settings_file(&path, text.as_bytes())
 }
 

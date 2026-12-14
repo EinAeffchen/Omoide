@@ -23,6 +23,7 @@ mod overrides;
 pub mod profiles;
 pub mod pypath;
 mod schema;
+mod yaml_out;
 
 pub use env::{ENV_PREFIX, RuntimeEnv, env_flag, os_app_config_dir};
 pub use load::{
@@ -34,3 +35,4 @@ pub use overrides::{apply_env_overrides, coerce_env_value};
 pub use schema::*;
 /// The YAML crate of the bootstrap and config.yaml mappings.
 pub use serde_norway as yaml;
+pub use yaml_out::to_yaml_string;

@@ -105,7 +105,7 @@ impl AppSettings {
 
     /// The config.yaml text, as `save_settings` writes it.
     pub fn to_saved_yaml(&self) -> String {
-        serde_norway::to_string(&self.to_saved_value()).expect("settings serialize to YAML")
+        crate::to_yaml_string(&self.to_saved_value()).expect("settings serialize to YAML")
     }
 
     /// `GET /api/config` body: every field plus the computed `general` paths.

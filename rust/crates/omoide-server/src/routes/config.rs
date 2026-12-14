@@ -291,7 +291,7 @@ async fn save_and_apply(
     };
     let file = file_settings_for_save(&incoming, &current, &stored, &state.env);
     let yaml =
-        omoide_config::yaml::to_string(&file).map_err(|error| config_write_error(&path, error))?;
+        omoide_config::to_yaml_string(&file).map_err(|error| config_write_error(&path, error))?;
     let effective = settings_from_mapping(file, &state.env, &current.general.data_dir)
         .map_err(settings_load_error)?;
 

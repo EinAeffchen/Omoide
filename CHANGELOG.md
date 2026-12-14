@@ -25,6 +25,7 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 ### Fixed
 
 - Olympus and OM System ORF photos import with their full-size preview and camera details.
+- Saved configuration files can be read again by Omoide 0.7.x, so rolling back to an older version keeps working after changing settings such as automatic video conversion.
 - Camera names no longer show stray characters for cameras that pad them with hidden bytes, such as some Samsung models.
 - Portrait phone videos and rotated photos are stored with their displayed size, so the Portrait and Landscape filters and the size shown on cards are right for newly imported files.
 - Narrowing the window while deep in a large library no longer makes the page scroll on its own.
