@@ -426,8 +426,11 @@ fn resize_nearest(
     out_w: usize,
     out_h: usize,
 ) -> Vec<u8> {
-    let a0 = (bx[2] - bx[0]) / out_w as f64;
-    let a4 = (bx[3] - bx[1]) / out_h as f64;
+    // `(double)(box[2] - box[0]) / xsize`: the C box is `float`, so the span
+    // is a float difference (F53: one pixel moves for some fractional boxes).
+    let span = |a: f64, b: f64| f64::from(b as f32 - a as f32);
+    let a0 = span(bx[0], bx[2]) / out_w as f64;
+    let a4 = span(bx[1], bx[3]) / out_h as f64;
     let coord = |v: f64, size: usize| -> Option<usize> {
         let i = if v < 0.0 { -1 } else { v as i64 };
         (0..size as i64).contains(&i).then_some(i as usize)
@@ -585,6 +588,19 @@ mod tests {
                 "{w}x{h} -> {ow}x{oh}"
             );
         }
+    }
+
+    /// F53/LATER-3: NEAREST with a fractional box takes the span as a float
+    /// difference like Pillow's C `box` (Pillow 13.0.0: 1792 → 1083 over
+    /// 343.85..1521.64 picks column 1495 at x = 1058; the f64 span gave 1494).
+    /// Checked against Pillow on 4000 random sizes and boxes: all identical.
+    #[test]
+    fn nearest_box_span_is_float() {
+        let src: Vec<u8> = (0..1792u32).flat_map(|x| x.to_le_bytes()).collect();
+        let bx = [343.8505128096466, 0.0, 1521.644439391418, 1.0];
+        let out = resize_u8_box(&src, 1792, 1, 4, bx, 1083, 1, Resample::Nearest);
+        let col = |x: usize| u32::from_le_bytes(out[x * 4..x * 4 + 4].try_into().unwrap());
+        assert_eq!((col(0), col(1), col(2), col(1058)), (344, 345, 346, 1495));
     }
 
     /// NEAREST accumulates the step like `ImagingScaleAffine` (Pillow

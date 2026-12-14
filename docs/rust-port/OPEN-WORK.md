@@ -110,7 +110,10 @@ Configuration → AI selects the profile's CLIP model. The registry uses the can
 
 - [ ] **LATER-1 · Consider schema normalization (F2) and SQL NULL normalization (F117).** Require a concrete compatibility, integrity or performance reason and compare migrated copies against the existing data-preservation checks.
 - [ ] **LATER-2 · Evaluate HDBSCAN DBCV scoring and identical-vector deduplication (F6, F122).** Measure changes in cluster membership and face identification on copied fixtures before changing defaults.
-- [ ] **LATER-3 · Consider exact nearest-resize parity and CPU arena tuning (F53, F58).** Prioritize only for a model that uses the resize mode or measured memory pressure. Compare results and throughput on the same workload.
+- [x] **LATER-3 · Consider exact nearest-resize parity and CPU arena tuning (F53, F58).** Prioritize only for a model that uses the resize mode or measured memory pressure. Compare results and throughput on the same workload.
+  Done on 2026-12-14 (F354).
+  - Nearest resize: no CLIP model uses it (all four are bicubic), but thumbnails of palette and 1-bit images do. The accumulating `ImagingScaleAffine` port had already landed in P3-3. The remaining difference was the box span, which Pillow takes as a float difference. With that fixed, 4000 random sizes and fractional boxes match Pillow 13.0.0 exactly (before: 20 cases off by one pixel, all with fractional boxes).
+  - CPU arena, measured on Windows: CLIP, faces and RAM++ kept resident over 120 real images, two rounds each. Turning the arena off lowers the peak working set from 6.71 GB to 5.77 GB (−14 %) but costs 17 % more time per image (1.97 vs 1.68 s); the outputs are identical. The arena stays on, because no memory pressure has been reported.
 - [ ] **LATER-4 · Track local build prerequisites and Dioxus upgrades (F47, F171, F173).** Verify newer MSVC when needed, and remove the query adapter only after the replacement passes encoded-query and bookmark tests.
 - [ ] **LATER-5 · Revisit Windows file reveal if an issue is reproduced (F148).** Compare the current Explorer invocation with the shell API on the failing paths.
 - [x] **LATER-6 · Clarify library totals (F169).** Report browsable and stored counts separately if the UI needs both. Test missing and broken entries against the visible galleries.
