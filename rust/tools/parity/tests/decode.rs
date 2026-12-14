@@ -9,7 +9,7 @@
 //! allow a max of [`RAW_PREVIEW_MAX`] at the same mean and a gray plane
 //! (the blur input) at half size. `source_size` in `frames.json` is the size after
 //! `draft()`, i.e. the decode size. HEIF needs libheif: set `OMOIDE_LIBHEIF_PATH`, e.g.
-//! to pillow-heif's own `.venv/Lib/site-packages/pillow_heif.libs/libheif-*.dll`;
+//! to the pinned pillow-heif copy that `cargo xtask tools` prints;
 //! without it HEIF items are skipped.
 //!
 //! `cargo test -p parity --release --test decode -- --ignored --nocapture`.

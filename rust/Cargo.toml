@@ -12,6 +12,7 @@ members = [
     "crates/omoide-desktop",
     "tools/parity",
     "tools/contract",
+    "tools/xtask",
 ]
 # `cargo build/test` without -p skips the web (wasm32) and desktop (webview
 # system libs) crates; CI builds those in dedicated jobs.
@@ -25,6 +26,7 @@ default-members = [
     "crates/omoide-server",
     "tools/parity",
     "tools/contract",
+    "tools/xtask",
 ]
 
 [workspace.package]
@@ -67,6 +69,7 @@ nalgebra = "0.35.0"
 rustdct = "0.7.1"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 tar = { version = "0.4.46", default-features = false }  # ffmpeg download (BtbN .tar.xz)
+flate2 = "1.1.11"  # tools/xtask: .tar.gz build tools
 lzma-rust2 = { version = "0.15.8", default-features = false, features = ["std", "xz"] }  # same version ort-sys uses
 caseless = "0.2.2"
 

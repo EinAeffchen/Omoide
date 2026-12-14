@@ -154,7 +154,7 @@ class Server:
         env.update(APPDATA=str(self.root), XDG_CONFIG_HOME=str(self.root), PYTHONUTF8="1")
         if self.kind == "rust":
             command = [str(self.binary), "--port", str(port), "--contract"]
-            ort = REPO_ROOT / ".venv/Lib/site-packages/onnxruntime/capi/onnxruntime.dll"
+            ort = REPO_ROOT / "out/tools/onnxruntime-directml-1.24.4/onnxruntime.dll"  # cargo xtask fetch
             if ort.is_file():
                 env["ORT_DYLIB_PATH"] = str(ort)
         else:

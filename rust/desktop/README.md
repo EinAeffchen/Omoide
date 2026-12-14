@@ -63,16 +63,16 @@ FFmpeg follows the existing configured-path/system/download behavior.
 installation may still need network/cache access. `--dev` stages a development
 executable and refuses installer generation.
 
-For this Windows development machine:
+For local development use `make rust-desktop` (`cargo xtask desktop
+[--dev] [--skip-web] [--offline]` from `rust/`) instead. It stages the same
+folder without Python: on Windows it uses ONNX Runtime 1.24.4 with DirectML
+(`--load-dynamic`) and libheif 1.23.6 from the `onnxruntime-directml` and
+`pillow-heif` 1.8.1 wheels, downloaded once into `out/tools/` and checked
+against pinned SHA-256 digests (a wheel is a zip; only its DLLs and license
+files are extracted). `ORT_DIR` / `HEIF_DIR` select other folders and
+`ORT_STATIC=1` links ONNX Runtime statically. It does not build installers.
 
-```powershell
-python scripts/rust_port/build_desktop.py --skip-web --offline --load-dynamic `
-  --runtime-dir .venv/Lib/site-packages/onnxruntime/capi `
-  --heif-dir .venv/Lib/site-packages `
-  --notices-dir .venv/Lib/site-packages/pillow_heif-1.8.1.dist-info/licenses
-```
-
-The Python wheel is only an explicit source for native runtime DLLs here. The
+The wheels are only a source for native runtime DLLs here. The
 resulting application runs independently of Python and the repository.
 
 Windows uses the installed Evergreen WebView2 runtime by default. For a fixed

@@ -8255,6 +8255,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "xtask"
+version = "0.7.10"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "flate2",
+ "reqwest 0.13.5",
+ "serde_json",
+ "sha2 0.11.3",
+ "tar",
+ "toml 0.8.23",
+ "zip",
+]
+
+[[package]]
 name = "xxhash-rust"
 version = "0.8.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"

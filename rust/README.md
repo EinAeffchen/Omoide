@@ -6,23 +6,29 @@ The Rust/Dioxus rewrite of Omoide. The plan, task board and progress log live in
 **Build and run locally** (from the repository root; works in cmd, PowerShell and Git Bash):
 
 ```sh
-make rust-tools      # check cargo, dx, wasm-bindgen, wasm-opt (pinned copies in out/tools/ are used)
+make rust-tools      # show cargo, dx, wasm-bindgen, wasm-opt, nasm and the runtime DLLs in use
+make rust-fetch      # Windows: download the pinned tools and DLLs into out/tools/ (also done on demand)
 make rust-desktop    # release web bundle + desktop app, staged in out/desktop/<timestamp>/app/
 make rust-run        # start the newest staged app on your default profile
 make rust-dev        # after frontend edits: fast debug web build, served by the staged app
 make rust-check      # WASM clippy + omoide-web unit tests
 ```
 
+The targets call `cargo xtask` ([`tools/xtask`](tools/xtask)), so building
+needs only Rust; from `rust/` you can run `cargo xtask <command>` directly.
 `CONFIG_DIR=<folder>` runs another configuration directory. On Windows the
-ONNX Runtime and libheif DLLs come from `.venv` (`uv sync`); override them
-with `ORT_DIR` / `HEIF_DIR`. Details: [`desktop/README.md`](desktop/README.md).
+build downloads SHA-256-pinned copies of the web tools, NASM, ONNX Runtime
+1.24.4 with DirectML and libheif 1.23.6 into `out/tools/` on first use; override
+the DLL folders with `ORT_DIR` / `HEIF_DIR`, or set `ORT_STATIC=1` to link ONNX
+Runtime statically. `make rust-tools` prints the `ORT_DYLIB_PATH` and
+`OMOIDE_LIBHEIF_PATH` values for tests built with `omoide-ml/load-dynamic`.
+Details: [`desktop/README.md`](desktop/README.md).
 
 JPEG SIMD is required for native builds. Install `nasm` and CMake on Linux
 or Intel macOS; Apple Silicon uses NEON. Windows desktop builds provision
 SHA-256-verified portable NASM 2.16.03 under `out/tools/`, without a system
-installation. Before direct Windows Cargo commands, run
-`python scripts/rust_port/ensure_nasm.py` and add the printed directory to
-that shell's `PATH`. `make rust-tools` also discovers the cached assembler.
+installation. Before direct Windows Cargo commands, run `make rust-tools`
+and add the printed `nasm` directory to that shell's `PATH`.
 Offline desktop builds require that verified cache to exist already.
 
 | Crate | Role |
@@ -38,6 +44,7 @@ Offline desktop builds require that verified cache to exist already.
 | `crates/omoide-desktop` | desktop shell (tao/wry) |
 | `tools/parity` | parity tests against Python reference fixtures |
 | `tools/contract` | API contract replay against recorded Python responses |
+| `tools/xtask` | local build helper behind the `make rust-*` targets (`cargo xtask`) |
 | `tools/gpu-smoke` | GPU (TensorRT + CUDA) session tests in a CUDA 13 container (`tools/gpu-smoke/run.sh`; needs Docker with the NVIDIA runtime) |
 
 ```sh
