@@ -296,6 +296,8 @@
   "Face Detection Model": "顔検出モデル",
   "Face Processor": "顔処理",
   "Face Recognition": "顔認識",
+  "Face models are downloaded from InsightFace on first use. InsightFace provides these pretrained models for non-commercial research purposes only.": "顔モデルは初回使用時に InsightFace からダウンロードされます。InsightFace はこれらの学習済みモデルを非営利の研究目的に限って提供しています。",
+  "InsightFace model terms": "InsightFace のモデル利用条件",
   "Face recognition configuration mode": "顔認識の設定モード",
   "Face similarity": "顔の類似度",
   "Face tabs": "顔のタブ",

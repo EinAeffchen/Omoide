@@ -13,6 +13,7 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Changed
 
+- Face Recognition settings explain that the face models are downloaded from InsightFace on first use and link to InsightFace's model terms (non-commercial research only).
 - Statistics count what the library shows. Unreadable and missing files are reported separately, with links to review them.
 - New calligraphy branding with ivory logos in dark mode, ink logos in light mode, warm paper and charcoal surfaces, terracotta controls and serif page headings.
 - Matching browser favicons, home-screen icons and desktop application icons.

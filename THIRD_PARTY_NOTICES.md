@@ -66,8 +66,10 @@ licenses above apply independently from the terms of each weight file.
 - **InsightFace** supplies the `buffalo_l` and `buffalo_s` model packs.
   Its source code uses MIT. Upstream restricts the published pretrained
   weights to noncommercial research and directs licensing requests for
-  `buffalo_l` to its model licensing contact. Omoide's 1.0 model policy
-  is tracked in the [release checklist](docs/rust-port/OPEN-WORK.md).
+  `buffalo_l` to its model licensing contact. Omoide does not bundle
+  these weights: it downloads them from InsightFace's `model-zoo` release
+  on first use, under InsightFace's terms, and Configuration → Face
+  Recognition links to those terms. Omoide itself is non-commercial.
   [InsightFace model terms](https://github.com/deepinsight/insightface#license)
 - **RAM++** uses the pinned ONNX conversion of Recognize Anything Plus.
   Review the conversion's terms and the original model terms when

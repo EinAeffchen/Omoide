@@ -296,6 +296,8 @@
   "Face Detection Model": "Modelo de detección de rostros",
   "Face Processor": "Procesador de rostros",
   "Face Recognition": "Reconocimiento facial",
+  "Face models are downloaded from InsightFace on first use. InsightFace provides these pretrained models for non-commercial research purposes only.": "Los modelos faciales se descargan de InsightFace la primera vez que se usan. InsightFace ofrece estos modelos preentrenados solo para fines de investigación no comerciales.",
+  "InsightFace model terms": "Condiciones de los modelos de InsightFace",
   "Face recognition configuration mode": "Modo de configuración del reconocimiento facial",
   "Face similarity": "Similitud facial",
   "Face tabs": "Pestañas de rostros",

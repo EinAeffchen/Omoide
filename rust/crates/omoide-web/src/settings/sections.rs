@@ -54,6 +54,11 @@ fn widget_label(id: &str) -> &str {
         _ => crate::i18n::text("Statistics"),
     }
 }
+/// Upstream license section for the pretrained `buffalo_l`/`buffalo_s` packs
+/// (RELEASE-1): the app downloads them on first use, so their terms are shown
+/// next to the detector choice.
+const INSIGHTFACE_TERMS: &str = "https://github.com/deepinsight/insightface#license";
+
 #[component]
 pub fn FaceSettings(
     mut draft: Signal<Value>,
@@ -72,6 +77,7 @@ pub fn FaceSettings(
         .find(|f| f.key == "face_detection_model")
         .cloned();
     rsx! {if let Some(field)=detector{SettingField{field,draft,errors}}
+        p{class:"setting-help",{crate::i18n::t("Face models are downloaded from InsightFace on first use. InsightFace provides these pretrained models for non-commercial research purposes only.")}" ",a{href:INSIGHTFACE_TERMS,target:"_blank",rel:"noopener noreferrer",{crate::i18n::t("InsightFace model terms")}}}
         Tabs{id:"face-configuration",label:crate::i18n::t("Face recognition configuration mode"),selected:mode(),options:vec![Choice::new("presets",crate::i18n::t("Presets")),Choice::new("manual",crate::i18n::t("Manual"))],onchange:move |v|mode.set(v)}
         if mode()=="presets"{div{class:"library-toolbar",for name in ["strict","normal","loose"]{Button{variant:if preset==name{ButtonVariant::Primary}else{ButtonVariant::Secondary},onclick:move |_|{let presets=model::presets();if let Some(values)=presets[name].as_object(){let mut cfg=draft.write();for (key,value) in values{cfg["face_recognition"][key]=value.clone();}cfg["face_recognition"]["preset"]=json!(name);}errors.write().retain(|key,_|!key.starts_with("config-face_recognition-"));generation+=1;},{crate::i18n::t(name)}}}}p{match preset.as_str(){"strict"=>crate::i18n::text("Highest precision, with stronger matches before grouping."),"loose"=>crate::i18n::text("Includes more borderline matches and needs more review."),"normal"=>crate::i18n::text("Balanced defaults for most libraries."),_=>crate::i18n::text("Custom values are active. Choose Manual to review them or select a preset.")}}}
         else{p{{crate::i18n::t("Changing a manual field switches the preset to Custom.")}}div{class:"settings-fields",for field in definitions.iter().filter(|f|f.key!="face_detection_model" && model::show_field(f,&draft.read(),"manual")){SettingField{key:"{field.key}-{revision}-{generation()}",field:field.clone(),draft,errors}}}}

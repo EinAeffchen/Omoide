@@ -19,6 +19,8 @@ pub use scrfd::{Detection, Scrfd};
 /// `insightface.utils.storage.MODEL_ZOO_RELEASE_DOWNLOAD_URL`.
 pub const MODEL_ZOO_URL: &str =
     "https://github.com/deepinsight/insightface/releases/download/model-zoo/";
+/// Upstream terms of the pretrained packs (non-commercial research only).
+pub const INSIGHTFACE_TERMS: &str = "https://github.com/deepinsight/insightface#license";
 /// Recognition always uses buffalo_l's model: buffalo_s ships a different
 /// recognizer whose embeddings are incompatible with stored ones.
 pub const RECOGNITION_PACK: &str = "buffalo_l";
@@ -43,6 +45,11 @@ pub fn detector_file(pack: &str) -> Option<&'static str> {
 /// Installs or repairs the models used from an InsightFace pack.
 pub fn ensure_pack(models_dir: &Path, name: &str) -> Result<PathBuf, MlError> {
     ensure_pack_from(models_dir, name, |zip, required| {
+        tracing::info!(
+            pack = name,
+            terms = INSIGHTFACE_TERMS,
+            "Downloading InsightFace face models (pretrained weights for non-commercial research only)"
+        );
         download_checked(
             http_client(),
             &format!("{MODEL_ZOO_URL}{name}.zip"),
