@@ -117,19 +117,20 @@ UI plus API, and checks server cleanup. Linux uses Xvfb/X11; Wayland and actual
 DirectML/CoreML inference/fullscreen/performance remain the P6-3/P7 hardware
 checks. CI does not download multi-GB ML weights or use personal profiles.
 
-Version tags must match every Rust/Python version file and local lockfile
-entry. `make release V=patch` prepares the version/changelog commit and tag;
-`make push` pushes them atomically. GitHub then attaches packages from all
+Version tags must match the Rust workspace version and every local Cargo.lock
+entry. `make release V=patch` (`cargo xtask release`) prepares the
+version/changelog commit and tag and pushes them atomically (`make push` repeats
+only the push; `DRY_RUN=1` changes nothing). GitHub then attaches packages from all
 three targets to that release and publishes versioned CPU/GPU multi-platform
 images as `ghcr.io/einaeffchen/omoide-rust:<version>-cpu` and `:<version>-gpu`.
 Manual dispatch builds desktop artifacts without publishing; its optional
 `build_images` input also checks the container builds. The existing PyInstaller
-workflow remains until cutover, and the Python Docker Hub image is unchanged.
-`make build-image` remains its explicit manual publishing target.
+Container images are published only to ghcr.io; Docker Hub is no longer updated.
 
 `scripts/rust_port/build_desktop.py --result-file <path>` writes its output
-paths as JSON for CI. `ci_release.py` verifies versions, installs pinned web
-tools, checks native libraries, and collects complete release artifacts.
+paths as JSON for CI. `cargo xtask ci-metadata` verifies the tag against the
+workspace version and `cargo xtask release notes` prints the release notes;
+`ci_release.py` installs pinned web tools, checks native libraries, and collects complete release artifacts.
 The desktop diagnostic flag `--smoke-test <report.json>` requires an explicit
 `--config-dir`; it exits automatically after rendering the app, on startup
 failure, or after a 60 second watchdog timeout. `ci_smoke_desktop.py --binary`

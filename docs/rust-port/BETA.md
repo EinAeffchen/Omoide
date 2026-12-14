@@ -48,7 +48,7 @@ and are diagnostic only. This check does not claim RAM++ or native GPU
 throughput coverage.
 
 The frozen v0.7.9 source and release assets remain the rollback reference.
-The source defaults now build Rust; no new Docker Hub image has been published.
+The source defaults now build Rust. Images are published only to ghcr.io (decision 2026-12-14); the Docker Hub image stays at the last Python release.
 
 ## Historical timestamp policy
 

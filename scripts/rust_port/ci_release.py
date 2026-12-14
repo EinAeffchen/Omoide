@@ -7,7 +7,6 @@ import importlib.metadata
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -28,19 +27,6 @@ def output(values):
                 if "\n" in str(value) or "\r" in str(value):
                     raise ValueError("Multiline CI output is not supported")
                 file.write(f"{key}={value}\n")
-
-
-def metadata():
-    sys.path.insert(0, str(REPO / "scripts"))
-    import release
-    version = release.check_versions()
-    ref = os.environ.get("GITHUB_REF", "")
-    if ref.startswith("refs/tags/") and ref != f"refs/tags/v{version}":
-        raise ValueError(f"Release tag {ref} does not match workspace version {version}")
-    repository = os.environ.get("GITHUB_REPOSITORY", "EinAeffchen/Omoide").lower()
-    if not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", repository):
-        raise ValueError("Invalid GitHub repository name")
-    output({"version":version, "image":f"ghcr.io/{repository}-rust"})
 
 
 def install_toolchain():
@@ -164,7 +150,6 @@ def collect(report_path, destination=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("metadata")
     commands.add_parser("toolchain")
     commands.add_parser("web-tools")
     native = commands.add_parser("native-libraries")
@@ -173,8 +158,7 @@ def main():
     collector.add_argument("--build-report", type=Path, required=True)
     collector.add_argument("--output-dir", type=Path)
     args = parser.parse_args()
-    if args.command == "metadata": metadata()
-    elif args.command == "toolchain": install_toolchain()
+    if args.command == "toolchain": install_toolchain()
     elif args.command == "web-tools": install_web_tools()
     elif args.command == "native-libraries": native_libraries(args.expected_target)
     elif args.command == "collect": collect(args.build_report, args.output_dir)

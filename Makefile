@@ -2,11 +2,9 @@
 # .SHELLFLAGS := -ec
 
 ENV_FILE ?= omoide.env
-DOCKERFILE ?= Dockerfile
-VERSION = $(shell python scripts/release.py version)
-DOCKER_TARGETS := docker-start docker-down push
+DOCKER_TARGETS := docker-start docker-down
 
-.PHONY: up build dev setup docker-start docker-down backup build-image \
+.PHONY: up build dev setup docker-start docker-down backup \
 	release push \
 	rust-tools rust-fetch rust-web rust-web-release rust-desktop rust-desktop-dev \
 	rust-run rust-run-web rust-dev rust-check
@@ -53,29 +51,25 @@ docker-down:
 backup:
 	sqlite3 ".backup ${HOST_DATA_DIR}/omoide.db '${HOST_MEDIA_DIR}/db.backup'"
 
-build-image:
-	docker buildx build \
-		--file "$(DOCKERFILE)" \
-		--platform linux/amd64,linux/arm64/v8 \
-		--build-arg APP_VERSION=${VERSION} \
-		-t einaeffchen/omoide:latest \
-		-t einaeffchen/omoide:${VERSION} \
-		--push \
-		.
-
-# Set the version, roll CHANGELOG.md, commit, tag, then build and publish.
-# V: patch | minor | major | an exact version like 0.8.0. Without V, the
-# Rust workspace version is released if it is not tagged yet, else the next
-# patch version.
+# --- Release -------------------------------------------------------------------
+# Releases are built and published by GitHub (.github/workflows/rust-release.yml):
+# pushing a v<version> tag builds the Windows/macOS/Linux packages and the CPU/GPU
+# images on ghcr.io, then creates the GitHub release. Locally, only test
+# (make build, make rust-run), then:
+#
+#   make release          set the version, roll CHANGELOG.md, commit, tag and push
+#   make release V=minor  V: patch | minor | major | an exact version like 0.8.0.
+#                         Without V the workspace version is released if it is not
+#                         tagged yet, else the next patch version.
+#   make push             push HEAD and the version tag again (e.g. after a failed push)
+#
+# DRY_RUN=1 only shows what `make release` would do; it changes and pushes nothing.
 release:
-	python scripts/release.py $(V)
-	$(MAKE) push
+	$(XTASK) release $(V) $(if $(DRY_RUN),--dry-run,)
+	$(if $(DRY_RUN),,$(MAKE) push)
 
-# GitHub builds the native packages and Rust CPU/GPU images. No local Docker
-# daemon is required. build-image explicitly publishes the Rust runtime to Docker Hub.
 push:
-	python scripts/release.py version
-	git push --atomic origin HEAD v${VERSION}
+	$(XTASK) push
 
 # --- Rust app (local build and run) -----------------------------------------
 # Needs only Rust: the logic lives in rust/tools/xtask (`cargo xtask`), which

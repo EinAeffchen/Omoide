@@ -1267,6 +1267,7 @@ _Improvements found while porting that would change behavior; the findings' "Lat
 | 2026-12-11 | The desktop binary shows back/forward in the header | The WebView has no browser chrome; web and Docker builds keep using the browser's buttons | U4 |
 
 | 2026-12-11 | Compare resolved profile directory identities when adding, switching and removing profiles, retaining existing stored names/paths | Hosted macOS testing exposed duplicate Default entries through `/var` vs `/private/var` (F313). Python has the same raw-string comparisons; profile mutations are explicitly excluded from API recordings, so no fixture patch applies. Add a Unix symlink regression | P6-4 |
+| 2026-12-14 | Publish container images only to ghcr.io and drop `make build-image` (Docker Hub). Release preparation (`make release` / `make push`) and the CI version check and release notes run as `cargo xtask` commands; `scripts/release.py` is removed | User: GitHub builds everything from a tag; local builds are only for manual testing, and leftover Python adds dependencies. Same behavior as release.py (Rust unit tests replace its Python tests); `DRY_RUN=1` no longer pushes | F363 follow-up |
 
 ---
 

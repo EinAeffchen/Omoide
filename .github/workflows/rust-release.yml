@@ -13,7 +13,6 @@ on:
     paths:
       - 'rust/**'
       - 'scripts/rust_port/**'
-      - 'scripts/release.py'
       - 'pyproject.toml'
       - 'uv.lock'
       - 'tests/test_rust_release.py'
@@ -27,7 +26,6 @@ on:
     paths:
       - 'rust/**'
       - 'scripts/rust_port/**'
-      - 'scripts/release.py'
       - 'pyproject.toml'
       - 'uv.lock'
       - 'tests/test_rust_release.py'
@@ -62,12 +60,24 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - name: Pinned Rust toolchain
+        working-directory: rust
+        run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          key: release-metadata
+          cache-on-failure: true
       - name: Check tag and Rust workspace version files
         id: metadata
-        run: python scripts/rust_port/ci_release.py metadata
+        working-directory: rust
+        run: cargo xtask ci-metadata
+      - name: Release helper tests (version, changelog)
+        working-directory: rust
+        run: cargo test -p xtask --locked
       - name: Keep the compatibility Dockerfile identical to the default
         run: cmp Dockerfile rust/Dockerfile
-      - name: Release helper tests (temporary repositories only)
+      - name: Release archive tests (temporary folders only)
         run: python -m unittest discover -s tests -p test_rust_release.py -v
       - name: Pinned assembler helper tests (no downloads)
         run: python -m unittest discover -s tests -p test_rust_nasm.py -v
@@ -299,9 +309,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
+      - name: Pinned Rust toolchain
+        working-directory: rust
+        run: rustup toolchain install --profile minimal
       - uses: actions/download-artifact@v4
         with:
           pattern: rust-desktop-*
@@ -310,7 +320,8 @@ jobs:
       - name: Release notes
         env:
           RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
-        run: python scripts/release.py notes "$RELEASE_VERSION" > release-notes.md
+        working-directory: rust
+        run: cargo xtask release notes "$RELEASE_VERSION" > ../release-notes.md
       - name: Attach complete Rust packages to the release
         uses: softprops/action-gh-release@v2
         with:

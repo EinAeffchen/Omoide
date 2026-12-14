@@ -17,6 +17,7 @@
 //! scripts/rust_port/build_desktop.py in the hosted release workflow.
 
 mod fetch;
+mod release;
 mod stage;
 
 use std::env;
@@ -94,8 +95,21 @@ fn run_cli() -> Result<()> {
         .split_first()
         .map(|(c, r)| (c.as_str(), r))
         .unwrap_or(("help", &[]));
-    let flags = Flags::parse(rest)?;
     let paths = Paths::new();
+    // Release commands take positional arguments; handle them first.
+    let repo = release::Repo {
+        root: paths.repo.clone(),
+    };
+    match command {
+        "release" => return cmd_release(&paths, &repo, rest),
+        "push" => {
+            Flags::parse(rest)?.only(&[])?;
+            return release::push(&repo, &release::SystemGit(&paths.repo));
+        }
+        "ci-metadata" => return release::ci_metadata(&repo),
+        _ => {}
+    }
+    let flags = Flags::parse(rest)?;
     match command {
         "tools" => cmd_tools(&paths),
         "fetch" => {
@@ -174,6 +188,14 @@ cargo xtask <command>
                                         build and stage the desktop app in out/desktop/
   run [--web-dev] [--config-dir DIR]    start the newest staged desktop app
   check                                 WASM clippy + omoide-web unit tests
+
+  release [auto|patch|minor|major|X.Y.Z] [--dry-run] [--yes]
+                                        set the version, roll CHANGELOG.md, commit and tag
+                                        (auto: the workspace version if untagged, else the next patch)
+  release version                       print the checked workspace version
+  release notes X.Y.Z                   print a version's CHANGELOG notes (CI)
+  push                                  push HEAD and the version tag; GitHub builds and publishes
+  ci-metadata                           CI: check the tag against the version, write job outputs
 
 Environment: ORT_DIR / HEIF_DIR override the DLL folders; ORT_STATIC=1 links ONNX Runtime statically.
 ";
@@ -409,4 +431,49 @@ fn cmd_run(paths: &Paths, flags: &Flags) -> Result<()> {
         paths,
         command.current_dir(app.parent().expect("app folder")),
     )
+}
+
+fn cmd_release(paths: &Paths, repo: &release::Repo, args: &[String]) -> Result<()> {
+    let positional: Vec<&str> = args
+        .iter()
+        .map(String::as_str)
+        .filter(|a| !a.starts_with('-'))
+        .collect();
+    let switches: Vec<&str> = args
+        .iter()
+        .map(String::as_str)
+        .filter(|a| a.starts_with('-'))
+        .collect();
+    if let Some(unknown) = switches
+        .iter()
+        .find(|s| !["--dry-run", "--yes", "-y"].contains(s))
+    {
+        bail!("Unknown option {unknown}");
+    }
+    match positional.as_slice() {
+        ["version"] => {
+            println!("{}", repo.check_versions()?);
+            Ok(())
+        }
+        ["notes", version] => {
+            let version = version.strip_prefix('v').unwrap_or(version);
+            println!(
+                "{}",
+                repo.section_notes(version)
+                    .unwrap_or_else(|| format!("Release v{version}"))
+            );
+            Ok(())
+        }
+        ["notes"] => bail!("notes needs a version"),
+        [] | [_] => {
+            let options = release::ReleaseOptions {
+                target: positional.first().copied().unwrap_or("auto"),
+                dry_run: switches.contains(&"--dry-run"),
+                assume_yes: switches.contains(&"--yes") || switches.contains(&"-y"),
+            };
+            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+            release::release(repo, &release::SystemGit(&paths.repo), &options, &today)
+        }
+        _ => bail!("Unexpected arguments: {}", positional.join(" ")),
+    }
 }
