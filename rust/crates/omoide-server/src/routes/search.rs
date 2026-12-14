@@ -95,7 +95,7 @@ pub(super) async fn active_index(
         .ok_or_else(|| {
             ApiError::new(
                 axum::http::StatusCode::CONFLICT,
-                "Choose a CLIP recovery option in Configuration ? AI to enable semantic search.",
+                omoide_db::clip_index::NO_ACTIVE_INDEX,
             )
         })
 }

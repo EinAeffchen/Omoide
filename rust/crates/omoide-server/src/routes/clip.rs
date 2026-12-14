@@ -83,8 +83,13 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult<Json<Value>
         "profile": settings.general.data_dir,
         "active": indexes.iter().find(|idx| Some(idx.id()) == selection.active_id).map(|idx| idx.model),
         "pending": pending,
-        "legacy": legacy.map(|legacy| json!({"media_count": legacy.media_count, "scene_count": legacy.scene_count,
-            "media_dimension": legacy.media_dimension, "scene_dimension": legacy.scene_dimension})),
+        "legacy": legacy.map(|legacy| {
+            let suggested = legacy.suggest(settings.ai.clip_model)
+                .map(|(model, reason)| json!({"model": model, "reason": reason.as_str()}));
+            json!({"media_count": legacy.media_count, "scene_count": legacy.scene_count,
+                "media_dimension": legacy.media_dimension, "scene_dimension": legacy.scene_dimension,
+                "suggested": suggested})
+        }),
         "models": models,
         "deployment_override": deployment_override(&state),
         "freed_pages": selection.freed_pages,

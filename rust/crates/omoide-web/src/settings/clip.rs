@@ -28,6 +28,33 @@ struct Pending {
 struct Legacy {
     media_count: i64,
     scene_count: i64,
+    media_dimension: Option<i64>,
+    scene_dimension: Option<i64>,
+    suggested: Option<Suggested>,
+}
+
+#[derive(Clone, Deserialize)]
+struct Suggested {
+    model: String,
+    reason: String,
+}
+
+fn suggestion_reason(suggested: &Suggested, dimension: i64) -> String {
+    let (model, dim) = (suggested.model.clone(), dimension.to_string());
+    match suggested.reason.as_str() {
+        "configured" => tr(
+            "Suggested: {0}. It is the model in this profile's settings, and the old vectors have its dimension ({1}).",
+            &[("0", model), ("1", dim)],
+        ),
+        "only_dimension" => tr(
+            "Suggested: {0}. It is the only supported model with {1}-dimensional vectors.",
+            &[("0", model), ("1", dim)],
+        ),
+        _ => tr(
+            "Suggested: {0}. Several models produce {1}-dimensional vectors; {0} is the default, so it is the most likely. Pick another model if you changed it in the past.",
+            &[("0", model), ("1", dim)],
+        ),
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -97,6 +124,13 @@ pub(super) fn ClipSettings(blocked: bool) -> Element {
         .copied()
         .find(|m| m.model == selected())
         .or_else(|| {
+            let suggested = catalog.legacy.as_ref()?.suggested.as_ref()?;
+            choices
+                .iter()
+                .copied()
+                .find(|m| m.model == suggested.model && m.can_adopt)
+        })
+        .or_else(|| {
             choices
                 .iter()
                 .copied()
@@ -151,8 +185,14 @@ pub(super) fn ClipSettings(blocked: bool) -> Element {
             if let Some(active)=catalog.active.as_deref() {
                 p{{tr("Active model: {0}", &[("0",active.to_owned())])}}
             }
-            if let Some(legacy)=catalog.legacy {
-                p{role:"status",{tr("Found {0} media vectors and {1} scene vectors without a verified model. Identify the model if you know it, or build a new index to enable semantic search.", &[("0",legacy.media_count.to_string()),("1",legacy.scene_count.to_string())])}}
+            if let Some(legacy)=catalog.legacy.as_ref() {
+                p{role:"status",{tr("Found {0} media vectors and {1} scene vectors without a recorded model. Semantic search, auto-tagging and new embeddings stay paused until the model is confirmed.", &[("0",legacy.media_count.to_string()),("1",legacy.scene_count.to_string())])}}
+                p{class:"setting-help",{t("Why: Omoide now keeps a separate search index for each CLIP model, so you can switch models without mixing incompatible vectors. Libraries created before this change stored vectors without the model's name. The vectors are still there; Omoide only needs to know which model created them.")}}
+                if let (Some(suggested), Some(dimension)) = (legacy.suggested.as_ref(), legacy.media_dimension.or(legacy.scene_dimension)) {
+                    p{class:"setting-help",{suggestion_reason(suggested, dimension)}}
+                } else {
+                    p{class:"setting-help",{t("No supported model matches the dimension of the old vectors. Build a new index to enable semantic search.")}}
+                }
             }
             if let Some(name)=catalog.deployment_override {
                 p{class:"setting-help",{tr("OMOIDE_AI__CLIP_MODEL selects {0} for this deployment. A build must finish before the model can become active.", &[("0",name)])}}
@@ -179,7 +219,7 @@ pub(super) fn ClipSettings(blocked: bool) -> Element {
                 fieldset{disabled:busy(),
                     legend{if identify{{t("Identify legacy model")}}else{{t("Confirm CLIP index build")}}}
                     if identify {
-                        p{{t("Confirm only if you know this model generated the old vectors. Different models can have the same dimension.")}}
+                        p{{tr("Omoide will use the existing vectors as the {0} index. If this guess is wrong, search results will be poor; build a new index for the right model to fix it.", &[("0",model.model.clone())])}}
                     } else {
                         p{{t("Building the index can take a long time. Search keeps using the current index until the new index is ready.")}}
                         if has_prior_vectors {
@@ -195,7 +235,7 @@ pub(super) fn ClipSettings(blocked: bool) -> Element {
                 div{class:"settings-save",
                     Button{disabled:!can_switch,onclick:move |_|{free.set(false);confirmation.set(Some(false));},{t("Build or switch index")}}
                     if model.can_adopt {
-                        Button{variant:ButtonVariant::Secondary,disabled:!can_switch,onclick:move |_|{free.set(false);confirmation.set(Some(true));},{t("Identify legacy model")}}
+                        Button{variant:ButtonVariant::Secondary,disabled:!can_switch,onclick:move |_|{free.set(false);confirmation.set(Some(true));},if catalog.legacy.as_ref().and_then(|l|l.suggested.as_ref()).is_some_and(|s|s.model==model.model) {{t("Use suggested model")}} else {{t("Identify legacy model")}}}
                     }
                 }
             }

@@ -64,7 +64,7 @@ async fn prepare_settings_database(
     {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
-            "Change the CLIP model through Configuration ? AI so its index can be built first.",
+            "Change the CLIP model through Configuration → AI so its index can be built first.",
         ));
     }
     let pool = prepare_profile_database(settings, same_database.then(|| state.pool()))

@@ -41,7 +41,7 @@ impl EmbeddingExtractor {
         }
         let s = &ctx.settings;
         let index = self.index.ok_or_else(|| {
-            ProcessorError::Other("Select a CLIP index under Configuration ? AI.".into())
+            ProcessorError::Other(clip_index::NO_ACTIVE_INDEX.into())
         })?;
         let clip = get_index_encoder(
             index.model,
@@ -139,7 +139,7 @@ impl MediaProcessor for EmbeddingExtractor {
     ) -> Result<bool, ProcessorError> {
         let Some(index) = self.index else {
             return Err(ProcessorError::Other(
-                "Select a CLIP index under Configuration ? AI.".into(),
+                clip_index::NO_ACTIVE_INDEX.into(),
             ));
         };
         let id = media.id;

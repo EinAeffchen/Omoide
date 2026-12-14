@@ -7,6 +7,13 @@ pub const PENDING_CONDITION: &str =
     "NOT EXISTS(SELECT 1 FROM clip_active_coverage WHERE media_id=media.id)";
 const PREPROCESSING: &str = "omoide-rgb-center-crop-l2-v1";
 
+/// Shown wherever an AI feature needs CLIP but the profile has no active index.
+/// That happens to libraries embedded before the index registry existed.
+pub const NO_ACTIVE_INDEX: &str = "Omoide now records which CLIP model created each library's \
+    search vectors. This library's vectors were created before that, so the model must be \
+    confirmed once. Open Configuration → AI, check the suggested model and confirm it, \
+    or build a new index.";
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Index {
     id: i64,
@@ -56,6 +63,51 @@ impl LegacyInventory {
         let dim = Some(model.embedding_size() as i64);
         (self.media_count == 0 || self.media_dimension == dim)
             && (self.scene_count == 0 || self.scene_dimension == dim)
+    }
+
+    /// Best guess for the model that wrote these pre-registry vectors. Before
+    /// the registry, embeddings always used the configured `ai.clip_model`, so
+    /// that model wins when its dimension fits. Otherwise a dimension shared
+    /// by several models (512: RoBERTa-base and ViT-B-32) resolves to the
+    /// default model, which most libraries never changed.
+    pub fn suggest(&self, configured: ClipModel) -> Option<(ClipModel, Suggestion)> {
+        if self.is_empty() {
+            return None;
+        }
+        let candidates: Vec<_> = ClipModel::ALL
+            .into_iter()
+            .filter(|m| self.matches(*m))
+            .collect();
+        if candidates.contains(&configured) {
+            Some((configured, Suggestion::Configured))
+        } else if let [only] = candidates[..] {
+            Some((only, Suggestion::OnlyDimension))
+        } else if candidates.contains(&ClipModel::default()) {
+            Some((ClipModel::default(), Suggestion::Default))
+        } else {
+            None
+        }
+    }
+}
+
+/// Why [`LegacyInventory::suggest`] picked its model.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Suggestion {
+    /// The configured `ai.clip_model` has the vectors' dimension.
+    Configured,
+    /// Only one supported model has the vectors' dimension.
+    OnlyDimension,
+    /// Several models share the dimension; the default model is the likeliest.
+    Default,
+}
+
+impl Suggestion {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Suggestion::Configured => "configured",
+            Suggestion::OnlyDimension => "only_dimension",
+            Suggestion::Default => "default",
+        }
     }
 }
 

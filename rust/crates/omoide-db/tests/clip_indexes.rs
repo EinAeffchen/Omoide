@@ -244,3 +244,42 @@ async fn interruption_keeps_the_build_and_durable_errors() {
     drop(c);
     pool.close().await;
 }
+
+#[test]
+fn legacy_suggestion_prefers_configured_then_unique_then_default() {
+    use clip_index::{LegacyInventory, Suggestion};
+    let vectors = |dim: i64| LegacyInventory {
+        media_count: 3,
+        scene_count: 1,
+        media_dimension: Some(dim),
+        scene_dimension: Some(dim),
+    };
+    // The settings model wins when its dimension fits, even when shared.
+    assert_eq!(
+        vectors(512).suggest(ClipModel::VitB32),
+        Some((ClipModel::VitB32, Suggestion::Configured))
+    );
+    // A shared dimension that the settings model does not have falls back
+    // to the default model.
+    assert_eq!(
+        vectors(512).suggest(ClipModel::VitL14),
+        Some((ClipModel::RobertaBaseVitB32, Suggestion::Default))
+    );
+    // A unique dimension identifies its model.
+    assert_eq!(
+        vectors(1024).suggest(ClipModel::default()),
+        Some((ClipModel::RobertaLargeVitH14, Suggestion::OnlyDimension))
+    );
+    assert_eq!(vectors(384).suggest(ClipModel::default()), None);
+    let mismatched = LegacyInventory {
+        scene_dimension: Some(768),
+        ..vectors(512)
+    };
+    assert_eq!(mismatched.suggest(ClipModel::default()), None);
+    let empty = LegacyInventory {
+        media_count: 0,
+        scene_count: 0,
+        ..vectors(512)
+    };
+    assert_eq!(empty.suggest(ClipModel::default()), None);
+}

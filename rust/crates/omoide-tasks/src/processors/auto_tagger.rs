@@ -161,7 +161,7 @@ impl AutoTagger {
 
     fn index(&self) -> Result<Index, ProcessorError> {
         self.index.ok_or_else(|| {
-            ProcessorError::Other("Select a CLIP index under Configuration ? AI.".into())
+            ProcessorError::Other(clip_index::NO_ACTIVE_INDEX.into())
         })
     }
 

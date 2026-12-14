@@ -161,6 +161,11 @@ async fn recovery_requires_confirmation_and_cancel_keeps_the_active_index() {
             .0,
         StatusCode::CONFLICT
     );
+    let (_, catalog) = f.json("GET", "/api/config/clip", Value::Null).await;
+    assert_eq!(
+        catalog["legacy"]["suggested"],
+        json!({"model": original, "reason": "configured"})
+    );
     assert_eq!(
         f.model(ClipModel::VitL14, true, false).await.0,
         StatusCode::CONFLICT
