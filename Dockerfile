@@ -111,8 +111,10 @@ RUN --mount=type=cache,id=omoide-registry-${TARGETARCH},target=/usr/local/cargo/
     set -eu; test "$OMOIDE_BUILD_FLAVOR" = gpu; \
     case "$TARGETARCH" in amd64) target=x86_64-unknown-linux-gnu ;; arm64) target=aarch64-unknown-linux-gnu ;; *) exit 1 ;; esac; \
     cargo test --locked --release --package omoide-ml --features cuda,tensorrt \
-      --test session --no-run --target "$target" --message-format json > /tmp/session-artifacts.jsonl; \
-    python3 -c 'import json,shutil; rows=[json.loads(line) for line in open("/tmp/session-artifacts.jsonl")]; exes=[r["executable"] for r in rows if r.get("reason")=="compiler-artifact" and r.get("target",{}).get("name")=="session" and r.get("executable")]; assert len(exes)==1,exes; shutil.copy2(exes[0],"/out/check-gpu-sessions")'
+      --test session --test tensorrt_fp16 --no-run --target "$target" --message-format json > /tmp/test-artifacts.jsonl; \
+    cargo test --locked --release --package parity --features omoide-ml/cuda,omoide-ml/tensorrt \
+      --test tagging_eval --no-run --target "$target" --message-format json >> /tmp/test-artifacts.jsonl; \
+    python3 -c 'import json,shutil; rows=[json.loads(line) for line in open("/tmp/test-artifacts.jsonl")]; names={"session":"check-gpu-sessions","tensorrt_fp16":"check-tensorrt-fp16","tagging_eval":"check-tagging-eval"}; exes={r["target"]["name"]:r["executable"] for r in rows if r.get("reason")=="compiler-artifact" and r.get("target",{}).get("name") in names and r.get("executable")}; assert sorted(exes)==sorted(names),exes; [shutil.copy2(e,"/out/"+names[n]) for n,e in exes.items()]'
 
 # Match the reference decoder's color conversion (F82); Ubuntu's 1.17 differs.
 # Native target compilation keeps CMake's codec discovery architecture-correct.
@@ -184,7 +186,7 @@ CMD ["--host", "0.0.0.0", "--port", "8123"]
 
 # Explicit --target gpu-validation only; no test tooling ships in the release.
 FROM runtime AS gpu-validation
-COPY --from=gpu-test-builder /out/check-gpu-sessions /app/check-gpu-sessions
+COPY --from=gpu-test-builder /out/check-gpu-sessions /out/check-tensorrt-fp16 /out/check-tagging-eval /app/
 HEALTHCHECK NONE
 ENTRYPOINT ["/app/check-gpu-sessions"]
 CMD ["--nocapture", "--test-threads=1"]
