@@ -475,17 +475,21 @@ async fn temporary_profile_keeps_selection_and_refuses_scans() {
         matches!(load_settings(&env), Err(ConfigError::ProfileUnavailable { path, .. }) if path == unavailable)
     );
 
+    // Switching resolves the path first, which on Windows also expands 8.3 short
+    // names (the hosted runner's temp folder is under C:\Users\RUNNER~1).
+    let resolved = omoide_config::pypath::resolve_path_safe(&unavailable);
     for (path, payload) in [
         ("/api/config/reload", Value::Null),
         ("/api/config/profiles/switch", json!({"path": unavailable})),
     ] {
         let (status, _, body) = f.json("POST", path, payload).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let detail = body["detail"].as_str().unwrap();
         assert!(
-            body["detail"]
-                .as_str()
-                .unwrap()
-                .contains(unavailable.to_str().unwrap())
+            [&unavailable, &resolved]
+                .iter()
+                .any(|p| detail.contains(p.to_str().unwrap())),
+            "{detail}"
         );
     }
     assert!(!unavailable.exists());
