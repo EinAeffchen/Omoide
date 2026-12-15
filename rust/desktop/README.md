@@ -102,8 +102,8 @@ implemented below; its first successful GitHub run remains the P6-4 gate.
 
 ## Hosted release builds
 
-`.github/workflows/rust-release.yml` runs on relevant pushes/PRs, version tags,
-and manual dispatch. It builds the shared release web bundle once on Ubuntu
+`.github/workflows/rust-release.yml` runs on pushed version tags
+and manual dispatch only. It builds the shared release web bundle once on Ubuntu
 24.04, then builds/packages Windows (`windows-2022`, x64), Linux
 (`ubuntu-24.04`, x64) and macOS (`macos-15`, Apple Silicon) natively.
 

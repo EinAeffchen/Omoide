@@ -7,34 +7,9 @@ on:
         description: Also build the CPU/GPU multi-platform container images
         type: boolean
         default: false
+  # Only a pushed version tag (`make push`) releases. Start other builds by hand.
   push:
-    branches: ['**']
     tags: ['v*']
-    paths:
-      - 'rust/**'
-      - 'scripts/rust_port/**'
-      - 'pyproject.toml'
-      - 'uv.lock'
-      - 'tests/test_rust_release.py'
-      - 'tests/test_rust_nasm.py'
-      - 'Dockerfile*'
-      - 'tests/test_python_reference.py'
-      - 'tests/test_rust_beta.py'
-      - '.github/workflows/rust-release.yml'
-      - 'Makefile'
-  pull_request:
-    paths:
-      - 'rust/**'
-      - 'scripts/rust_port/**'
-      - 'pyproject.toml'
-      - 'uv.lock'
-      - 'tests/test_rust_release.py'
-      - 'tests/test_rust_nasm.py'
-      - 'Dockerfile*'
-      - 'tests/test_python_reference.py'
-      - 'tests/test_rust_beta.py'
-      - '.github/workflows/rust-release.yml'
-      - 'Makefile'
 
 permissions:
   contents: read
