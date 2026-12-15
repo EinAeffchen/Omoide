@@ -5,6 +5,14 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ## [Unreleased]
 
+### Added
+
+### Changed
+
+### Fixed
+
+## [1.0.0] - 2026-12-15
+
 ### Highlights
 
 - Omoide 1.0 is the Rust and Dioxus version of Omoide: one native desktop app for Windows, macOS on Apple silicon and Linux, plus CPU (amd64, arm64) and NVIDIA GPU Docker images on ghcr.io. The Python/React app stays frozen at v0.7.9 for rollback.
