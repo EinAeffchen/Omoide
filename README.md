@@ -18,15 +18,13 @@
 | Windows x64 | Run the `.exe` installer, or extract the full ZIP and launch `omoide-desktop.exe`. [Windows details](#windows-binary-x64) |
 | macOS 14+ on Apple Silicon | Open the DMG and drag Omoide into Applications, or unzip the `.app.zip`. [macOS details](#macos-binary-apple-silicon-macos-14) |
 | Linux x64 | Install the `.deb` with `sudo apt install ./your-package.deb`, or make the AppImage executable and launch it. [Linux details](#linux-binary-x64) |
-| Docker on Windows, macOS, Linux or NAS | Clone this repo, copy `.env.template` to `.env` and `omoide.env.example` to `omoide.env`, then set your media and data paths in `.env`. Run `docker compose up --build -d` and open [localhost:8123](http://localhost:8123). [Docker steps and commands](#docker-windows-macos-linux-and-nas) |
+| Docker on Windows, macOS, Linux or NAS | Clone this repo, copy `.env.template` to `.env` and `omoide.env.example` to `omoide.env`, then set your media and data paths in `.env`. Run `docker compose up -d` to pull the latest release image and open [localhost:8123](http://localhost:8123). [Docker steps and commands](#docker-windows-macos-linux-and-nas) |
 
 Get desktop packages from [GitHub Releases](https://github.com/EinAeffchen/Omoide/releases/latest).
 
-1. On desktop, add a photo or video folder under **Configuration → General → Media Directories** and save. Docker uses the media folder mounted at `/app/media`. To mount multiple directories, mount them like ```
-folder1:/app/media/folder1
-folder2:/app/media/folder2\```
-2. Open **Activity → Scan for New Files**, then browse **Images** and **Videos**.
-3. For semantic search and other AI features, run **Activity → Process Unindexed Media**. The first run may download necessary models. Run **Cluster Persons** afterward if you want to group detected faces.
+1. On desktop, add a photo or video folder under **Configuration → General → Media Directories** and save. Docker uses the media folder mounted at `/app/media`. To add several folders, mount each one below it, such as `/your/photos:/app/media/photos` and `/your/videos:/app/media/videos`.
+2. Open **Tasks → Scan for New Files**, then browse **Images** and **Videos**.
+3. For semantic search and other AI features, run **Tasks → Process Unindexed Media**. The first run may download necessary models. Run **Cluster Persons** afterward if you want to group detected faces.
 
 [Detailed installation and first-use guide](#detailed-installation-and-first-use)
 
@@ -86,7 +84,7 @@ A person's page brings together their media, faces and timeline, including manua
 
 Review duplicate groups, blurry images, short videos, low-resolution media, missing dates, missing files and broken media. Distinguish removing a database record from deleting an original file. Read-only folders and presentation mode provide different controls: folder read-only protects those originals; Docker presentation mode hides write operations in the interface and guards interactive write routes. It is not a replacement for filesystem permissions or a backup.
 
-**Activity** shows background jobs, progress, failures and cancellation. Individual saved processor runs can be paused and resumed, letting you reprocess an archive in stages. Configuration controls processors, models, tagging, scanning, video behavior and home widgets. Desktop profiles let you switch between independent libraries; Docker uses the profile in its `/app/data` mount.
+**Tasks** shows background jobs, progress, failures and cancellation. Individual saved processor runs can be paused and resumed, letting you reprocess an archive in stages. Configuration controls processors, models, tagging, scanning, video behavior and home widgets. Desktop profiles let you switch between independent libraries; Docker uses the profile in its `/app/data` mount.
 
 ![Profile configuration showing the isolated README Demo library](docs/screenshots/settings-profiles.png)
 
@@ -187,10 +185,10 @@ volumes:
 #### 3. Start Omoide and open it
 
 ```sh
-docker compose up --build -d
+docker compose up -d
 ```
 
-The first start builds the current Rust server and web interface and needs internet access. Open **[http://localhost:8123](http://localhost:8123)** on this computer, or `http://<server-LAN-IP>:8123` from another device on the same network. The container automatically scans its mounted **`/app/media`** folder when you run the scan. Continue with [First use](#first-use-add-your-photos-and-videos).
+The first start downloads the latest release image, `ghcr.io/einaeffchen/omoide:latest`, and needs internet access. Open **[http://localhost:8123](http://localhost:8123)** on this computer, or `http://<server-LAN-IP>:8123` from another device on the same network. The container automatically scans its mounted **`/app/media`** folder when you run the scan. Continue with [First use](#first-use-add-your-photos-and-videos).
 
 Useful commands, run from the same project folder:
 
@@ -200,15 +198,26 @@ docker compose stop            # stop; keep files and profile data
 docker compose up -d           # start again
 ```
 
-To update, back up the data folder, run `git pull`, then `docker compose up --build -d`. Keep the data mount to retain your library. For additional media folders, add bind mounts such as `/your/videos:/app/media/videos` under `/app/media`; Omoide scans that tree.
+To update, back up the data folder, then run `docker compose pull` and `docker compose up -d`. Keep the data mount to retain your library. For additional media folders, add bind mounts such as `/your/videos:/app/media/videos` under `/app/media`; Omoide scans that tree.
 
-Release builds also publish versioned images as `ghcr.io/einaeffchen/omoide-rust:<version>-cpu` and `:<version>-gpu`. To use a published CPU image, set `image:` in `docker-compose.yml` to the full versioned tag listed by that release, then run `docker compose pull` and `docker compose up --no-build -d`.
+Every release also publishes versioned images, `ghcr.io/einaeffchen/omoide:<version>-cpu` and `:<version>-gpu`. To stay on one version, replace `:latest` in `docker-compose.yml` with the versioned tag listed by that release. To build the image from your checkout instead, run `docker compose -f docker-compose.yml -f rust/compose.yaml up --build -d`.
 
-For an NVIDIA GPU on a compatible Linux host, install the NVIDIA driver and NVIDIA Container Toolkit, then build/start the GPU variant:
+#### NVIDIA GPU (optional)
+
+The GPU image runs AI processing with CUDA 13 and TensorRT. It needs:
+
+- **Linux amd64** with Docker Engine, or **Windows** with Docker Desktop on WSL2. The image is also built for arm64 (NVIDIA SBSA hosts) but has not been tested on ARM GPU hardware.
+- An NVIDIA GPU of the **Turing generation (GTX 16 / RTX 20) or newer**. Older GPUs such as Pascal (GTX 10) are not supported by TensorRT 10.
+- An NVIDIA driver from the **R580 branch or newer**, which CUDA 13 requires. Check the driver version with `nvidia-smi` on the host.
+- The [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) on Linux, so that Docker can pass the GPU to containers. Docker Desktop with the WSL2 backend includes GPU support.
+
+Start the GPU variant with the extra Compose file:
 
 ```sh
-docker compose -f docker-compose.yml -f rust/compose.yaml -f rust/compose.gpu.yaml up --build -d
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
 ```
+
+Use both `-f` options for every later `docker compose` command, such as `pull` or `logs`. The first processing run builds TensorRT engines for each model, which takes several minutes; they are kept in the data folder and reused afterwards. Without a usable GPU the image falls back to the CPU. TensorRT FP16 can be enabled with `OMOIDE_TENSORRT_FP16=1` in `omoide.env`; it is faster and uses less GPU memory, but face similarities can shift slightly, so enable it before building people.
 
 The CPU image works without a GPU. Desktop inference can use DirectML on Windows and CoreML on macOS; Docker Desktop does not expose those desktop acceleration paths. Keep a server on a trusted network or behind a VPN; Omoide is not an internet-facing account/sharing service.
 
@@ -218,9 +227,9 @@ These steps apply to every installation method above.
 
 1. Open **System → Configuration** in the sidebar. Under **General → Media Directories**, add an absolute folder path. The desktop app has a **Browse** button. Docker scans `/app/media` automatically; mount additional media beneath that path.
 2. On desktop, enable **Read only** for folders whose originals Omoide should never change. In Docker, use the `:ro` media mount shown above. Save the configuration. This still allows Omoide to build its database and previews in the separate data folder.
-3. Open **Activity** in the top bar and choose **Scan for New Files**. Wait for the scan to finish; then open **Images** or **Videos** in the sidebar.
-4. In **Activity**, choose **Process Unindexed Media** to extract metadata, create embeddings for semantic search, detect faces and run enabled tagging processors. Initial AI model downloads need internet and can be large; processing a large library takes time. Once the required models are cached, local AI and browsing work offline. Online map tiles and place lookup still need network access.
-5. To group detected faces, run **Cluster Persons** in Activity. Open **People** to name people and review face assignments. You can disable face processing and other processors in Configuration if you do not need them.
+3. Open **Tasks** at the right end of the top bar and choose **Scan for New Files**. Wait for the scan to finish; then open **Images** or **Videos** in the sidebar.
+4. In **Tasks**, choose **Process Unindexed Media** to extract metadata, create embeddings for semantic search, detect faces and run enabled tagging processors. Initial AI model downloads need internet and can be large; processing a large library takes time. Once the required models are cached, local AI and browsing work offline. Online map tiles and place lookup still need network access.
+5. To group detected faces, run **Cluster Persons** in Tasks. Open **People** to name people and review face assignments. You can disable face processing and other processors in Configuration if you do not need them.
 6. Try a description in the top search bar, such as **“a lake surrounded by mountains”**. Semantic search needs completed image embeddings. Use **Select** in a grid for bulk actions; open a photo for the full viewer and its details panel.
 
 To pick up later additions automatically, enable **Auto Scan** in Configuration's **Scan** tab and choose an interval. To import phone photos, use a phone sync tool to copy them into a configured folder, then let Omoide scan it. Omoide does not supply a phone backup app; the folder sync tool controls transfers and deletion behavior.

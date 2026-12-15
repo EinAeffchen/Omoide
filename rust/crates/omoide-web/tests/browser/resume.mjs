@@ -58,7 +58,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
   page.on('pageerror', error => errors.push(error.message));
   page.on('response', r => { if (r.status() >= 400) errors.push(`${r.status()} ${r.url()}`); });
-  const open = async () => { await page.getByRole('button', { name: 'Activity', exact: true }).click(); };
+  const open = async () => { await page.getByRole('button', { name: 'Tasks', exact: true }).click(); };
   const row = () => page.getByRole('article', { name: 'Blur Score (all files)', exact: true });
   await page.goto(`${base}/images`);
   await page.locator('.media-card').first().waitFor();

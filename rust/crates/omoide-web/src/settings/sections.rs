@@ -104,7 +104,14 @@ pub fn Processors(
             let result = api.run_processor(processor, force).await;
             match result {
                 Ok(_) => {
-                    message.set(Some(crate::i18n::tr(if force { "{0} started (reprocessing all files)" } else { "{0} started" }, &[("0", processor.label().to_owned())])));
+                    message.set(Some(crate::i18n::tr(
+                        if force {
+                            "{0} started (reprocessing all files)"
+                        } else {
+                            "{0} started"
+                        },
+                        &[("0", processor.label().to_owned())],
+                    )));
                     events.refresh();
                 }
                 Err(e) => failure.set(Some(e.message)),

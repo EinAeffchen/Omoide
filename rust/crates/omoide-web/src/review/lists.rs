@@ -38,7 +38,9 @@ fn ReviewList(kind: String) -> Element {
     let (title, description, key, default, min, max, step) = match kind.as_str() {
         "blur" => (
             crate::i18n::text("Blurry Images"),
-            crate::i18n::text("Laplacian variance below the threshold. Lower scores mean blurrier images."),
+            crate::i18n::text(
+                "Laplacian variance below the threshold. Lower scores mean blurrier images.",
+            ),
             "reviewBlurThreshold",
             100.,
             0.,
@@ -47,7 +49,9 @@ fn ReviewList(kind: String) -> Element {
         ),
         "lowresolution" => (
             crate::i18n::text("Low Resolution"),
-            crate::i18n::text("Media whose width × height is below the threshold, lowest resolution first."),
+            crate::i18n::text(
+                "Media whose width × height is below the threshold, lowest resolution first.",
+            ),
             "reviewLowResMaxMp",
             1.,
             0.1,
@@ -65,7 +69,9 @@ fn ReviewList(kind: String) -> Element {
         ),
         "nopersons" => (
             crate::i18n::text("No Persons Detected"),
-            crate::i18n::text("Review media with no person association; use All unlinked to include unprocessed media."),
+            crate::i18n::text(
+                "Review media with no person association; use All unlinked to include unprocessed media.",
+            ),
             "",
             0.,
             0.,
@@ -158,9 +164,9 @@ fn ReviewList(kind: String) -> Element {
     let threshold_label = if kind == "blur" {
         crate::i18n::text("Blur threshold")
     } else if kind == "lowresolution" {
-        "Max resolution (MP)"
+        crate::i18n::text("Max resolution (MP)")
     } else {
-        "Max duration (seconds)"
+        crate::i18n::text("Max duration (seconds)")
     };
     rsx! {document::Title{{crate::i18n::tr("{0} · Omoide", &[("0", title.to_string())])}}MaintenanceNav{}section{class:"page review-page",h1{"{title}"}p{"{description}"}
         div{class:"library-toolbar",

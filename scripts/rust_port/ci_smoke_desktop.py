@@ -29,12 +29,12 @@ def main():
     elif sys.platform == "win32":
         import winreg
         try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Omoide Rust Preview"):
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Omoide"):
                 pass
         except FileNotFoundError:
             pass
         else:
-            raise ValueError("A preview is already installed; use --binary for local diagnostics. CI requires a clean runner.")
+            raise ValueError("Omoide is already installed; use --binary for local diagnostics. CI requires a clean runner.")
         packages = list(installers.glob("*-setup.exe"))
         if len(packages) != 1:
             raise ValueError(f"Expected one Windows installer: {packages}")

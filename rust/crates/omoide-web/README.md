@@ -475,7 +475,7 @@ checks `data_dir` and empty `media_dirs` before resetting its own fixture; it ne
 uses a personal profile. Chrome enables desktop header controls in its config
 response; native WebView checks remain separate.
 
-Individual processor runs now have persistent Pause/Resume controls in Activity,
+Individual processor runs now have persistent Pause/Resume controls in Tasks,
 including forced library-wide reruns. See [PROCESSOR_RUNS.md](../../../docs/rust-port/PROCESSOR_RUNS.md)
 for lifecycle, API details and the self-contained `npm run test:resume` Chrome
 check with a real blur worker and server restart.

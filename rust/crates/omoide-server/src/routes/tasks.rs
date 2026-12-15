@@ -259,7 +259,7 @@ pub async fn resume_task(
     if clip && omoide_db::clip_index::has_paused_consumers(&mut tx).await? {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
-            "Resume or cancel paused embedding or tagging jobs in Activity first.",
+            "Resume or cancel paused embedding or tagging jobs in Tasks first.",
         ));
     }
     let active: i64 = sqlx::query_scalar("SELECT count(*) FROM processingtask WHERE task_type = ? AND status IN ('pending', 'running', 'pausing')")

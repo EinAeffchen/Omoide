@@ -51,7 +51,9 @@ pub fn parse_time(value: &str) -> Option<f64> {
     (seconds.is_finite() && seconds >= 0.0).then_some(seconds)
 }
 pub fn scene_range(start: &str, end: &str, duration: f64) -> Result<(f64, Option<f64>), String> {
-    let start = parse_time(start).ok_or(crate::i18n::text("Invalid start time. Use M:SS or seconds."))?;
+    let start = parse_time(start).ok_or(crate::i18n::text(
+        "Invalid start time. Use M:SS or seconds.",
+    ))?;
     if start >= duration {
         return Err(crate::i18n::text("Start time must be before the end of the video.").into());
     }
@@ -61,7 +63,9 @@ pub fn scene_range(start: &str, end: &str, duration: f64) -> Result<(f64, Option
         Some(parse_time(end).ok_or(crate::i18n::text("Invalid end time. Use M:SS or seconds."))?)
     };
     if end.is_some_and(|end| end <= start || end > duration) {
-        return Err(crate::i18n::text("End time must be after start time and within the video.").into());
+        return Err(
+            crate::i18n::text("End time must be after start time and within the video.").into(),
+        );
     }
     Ok((start, end))
 }

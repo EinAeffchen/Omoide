@@ -1,0 +1,14 @@
+# NVIDIA GPU variant of the published image; use together with docker-compose.yml:
+# docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+# Needs a Linux host (or Docker Desktop with WSL2) with the NVIDIA Container Toolkit,
+# an NVIDIA driver from the R580 branch or newer and a Turing (GTX 16 / RTX 20) or newer GPU.
+services:
+  omoide:
+    image: ghcr.io/einaeffchen/omoide:latest-gpu
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

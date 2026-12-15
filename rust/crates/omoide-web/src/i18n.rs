@@ -143,7 +143,7 @@ fn interpolate(template: &str, values: &[(&str, String)]) -> String {
 pub fn LanguageSelector() -> Element {
     let mut language = use_context::<Signal<Language>>();
     rsx! {
-        label { class: "language-selector",
+        label { class: "language-selector select-chevron",
             span { class: "sr-only", {t("Language")} }
             select {
                 aria_label: t("Language"),
@@ -227,5 +227,170 @@ mod tests {
             }
             assert_ne!(translate(language, "Your library"), "Your library");
         }
+    }
+
+    /// Reads a Rust string literal starting at its opening quote; handles the
+    /// escapes used in UI text and `\` line continuations.
+    fn literal(source: &str) -> Option<String> {
+        let mut chars = source.strip_prefix('"')?.chars().peekable();
+        let mut value = String::new();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => return Some(value),
+                '\\' => match chars.next()? {
+                    'n' => value.push('\n'),
+                    't' => value.push('\t'),
+                    '\n' | '\r' => while chars.next_if(|c| c.is_whitespace()).is_some() {},
+                    'u' => {
+                        let code: String =
+                            chars.by_ref().skip(1).take_while(|c| *c != '}').collect();
+                        value.push(char::from_u32(u32::from_str_radix(&code, 16).ok()?)?);
+                    }
+                    other => value.push(other),
+                },
+                c => value.push(c),
+            }
+        }
+        None
+    }
+
+    /// The first string literal argument of every `name(` call, optionally
+    /// after a `StatusCode::X,` argument.
+    fn call_literals(source: &str, names: &[&str]) -> Vec<String> {
+        let source = source
+            .find("#[cfg(test)]")
+            .map_or(source, |end| &source[..end]);
+        let mut found = Vec::new();
+        for name in names {
+            let call = format!("{name}(");
+            for (start, _) in source.match_indices(&call) {
+                let before = source[..start].chars().next_back();
+                if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                    continue;
+                }
+                let mut rest = source[start + call.len()..].trim_start();
+                if let Some(status) = rest.find("StatusCode::")
+                    && status < 20
+                {
+                    rest = rest[status..]
+                        .split_once(',')
+                        .map_or("", |(_, r)| r)
+                        .trim_start();
+                }
+                if let Some(value) = literal(rest) {
+                    found.push(value);
+                }
+            }
+        }
+        found
+    }
+
+    fn rust_files(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                rust_files(&path, files);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                files.push(path);
+            }
+        }
+    }
+
+    fn assert_translated(origin: &str, keys: impl IntoIterator<Item = String>) {
+        let catalog = catalog(Language::German).unwrap();
+        let mut missing: Vec<String> = keys
+            .into_iter()
+            .filter(|key| !catalog.contains_key(key))
+            .collect();
+        missing.sort();
+        missing.dedup();
+        assert!(
+            missing.is_empty(),
+            "{origin}: add these to every locales/*.json catalog:\n{}",
+            missing.join("\n")
+        );
+    }
+
+    #[test]
+    fn every_ui_string_is_in_the_catalogs() {
+        let mut files = Vec::new();
+        rust_files(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut files,
+        );
+        let mut keys = Vec::new();
+        for file in files {
+            keys.extend(call_literals(
+                &std::fs::read_to_string(file).unwrap(),
+                &["t", "tr", "text"],
+            ));
+        }
+        assert!(
+            keys.len() > 500,
+            "the source scan found only {} strings",
+            keys.len()
+        );
+        assert_translated("omoide-web", keys);
+    }
+
+    /// Server error details are shown in the UI (`ApiError::http` translates
+    /// exact matches), so user-facing ones need catalog entries too.
+    #[test]
+    fn user_facing_server_messages_are_in_the_catalogs() {
+        // Request-shape and developer errors a user of the UI does not see.
+        const NOT_SHOWN: &[&str] = &[
+            "There was an error parsing the body",
+            "Method Not Allowed",
+            "Not Found",
+            "Missing boundary in multipart.",
+            "Invalid multipart data.",
+            "Invalid cursor format",
+            "Cursor does not match the requested sort",
+            "Invalid timeline cursor.",
+            "Invalid cursor format. Use YYYY-MM-DD.",
+            "Filter bounds must be finite and nonnegative",
+            "Minimum filter bound exceeds maximum",
+            "start_time must be less than end_time",
+            "source_id and target_id must differ",
+            "master_media_id is required.",
+            "order_by must be 'relevance' or 'date'",
+            "No face IDs provided",
+            "No media IDs provided.",
+            "No known processors were requested.",
+            "Processor not found",
+            "Tinge is not configured",
+            "Tinge can only be launched from a local session",
+            "CLIP switching is unavailable in compatibility mode.",
+        ];
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut files = Vec::new();
+        rust_files(&crates.join("omoide-server/src"), &mut files);
+        let mut keys = Vec::new();
+        for file in files {
+            keys.extend(call_literals(
+                &std::fs::read_to_string(file).unwrap(),
+                &[
+                    "ApiError::new",
+                    "not_found",
+                    "bad_request",
+                    "forbidden",
+                    "conflict",
+                ],
+            ));
+        }
+        assert!(
+            keys.len() > 50,
+            "the server scan found only {} messages",
+            keys.len()
+        );
+        let clip_index =
+            std::fs::read_to_string(crates.join("omoide-db/src/clip_index.rs")).unwrap();
+        let start = clip_index.find("NO_ACTIVE_INDEX: &str = ").unwrap() + 24;
+        keys.push(literal(&clip_index[start..]).unwrap());
+        assert_translated(
+            "omoide-server",
+            keys.into_iter()
+                .filter(|key| !NOT_SHOWN.contains(&key.as_str())),
+        );
     }
 }

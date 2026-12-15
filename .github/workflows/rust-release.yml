@@ -285,14 +285,16 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build both architectures; publish only versioned release tags
+      - name: Build both architectures; on release tags push only a candidate
         uses: docker/build-push-action@v6
         with:
           context: .
           file: Dockerfile
           platforms: linux/amd64,linux/arm64
           push: ${{ startsWith(github.ref, 'refs/tags/') }}
-          tags: ${{ needs.metadata.outputs.image }}:${{ needs.metadata.outputs.version }}-${{ matrix.flavor }}
+          # The release job gives the candidate its public tags once every desktop
+          # package and both images built, so images and installers ship together.
+          tags: ${{ needs.metadata.outputs.image }}:candidate-${{ github.sha }}-${{ matrix.flavor }}
           build-args: |
             APP_VERSION=${{ needs.metadata.outputs.version }}
             OMOIDE_BUILD_FLAVOR=${{ matrix.flavor }}
@@ -305,6 +307,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      packages: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -320,8 +323,39 @@ jobs:
       - name: Release notes
         env:
           RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+          IMAGE: ${{ needs.metadata.outputs.image }}
         working-directory: rust
-        run: cargo xtask release notes "$RELEASE_VERSION" > ../release-notes.md
+        run: |
+          cargo xtask release notes "$RELEASE_VERSION" > ../release-notes.md
+          printf '\n### Docker images\n\n- CPU (amd64, arm64): `%s:%s-cpu`\n- NVIDIA GPU (amd64, arm64): `%s:%s-gpu`\n' \
+            "$IMAGE" "$RELEASE_VERSION" "$IMAGE" "$RELEASE_VERSION" >> ../release-notes.md
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the candidate images under the release version
+        env:
+          RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+          IMAGE: ${{ needs.metadata.outputs.image }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          for flavor in cpu gpu; do
+            tags="--tag $IMAGE:$RELEASE_VERSION-$flavor"
+            # Stable releases also move :latest / :latest-gpu, which docker-compose*.yml pull.
+            case "$RELEASE_VERSION" in
+              *-*) ;;
+              *) if [ "$flavor" = cpu ]; then tags="$tags --tag $IMAGE:latest"; else tags="$tags --tag $IMAGE:latest-gpu"; fi ;;
+            esac
+            # Copies the multi-platform manifest; the images are not rebuilt.
+            docker buildx imagetools create $tags "$IMAGE:candidate-$SHA-$flavor"
+            platforms=$(docker buildx imagetools inspect "$IMAGE:$RELEASE_VERSION-$flavor" --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}} {{end}}')
+            echo "$IMAGE:$RELEASE_VERSION-$flavor: $platforms"
+            case "$platforms" in *linux/amd64*) ;; *) echo "missing linux/amd64"; exit 1 ;; esac
+            case "$platforms" in *linux/arm64*) ;; *) echo "missing linux/arm64"; exit 1 ;; esac
+          done
       - name: Attach complete Rust packages to the release
         uses: softprops/action-gh-release@v2
         with:

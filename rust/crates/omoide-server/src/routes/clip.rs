@@ -137,13 +137,13 @@ pub async fn switch(
         && tasks::status(&mut tx, id).await?.as_deref() == Some(tasks::status::PAUSED)
     {
         return Err(conflict(
-            "Resume or cancel the paused CLIP build in Activity first.",
+            "Resume or cancel the paused CLIP build in Tasks first.",
         ));
     }
     omoide_db::repo::processor_runs::ensure(&mut tx).await?;
     if clip_index::has_paused_consumers(&mut tx).await? {
         return Err(conflict(
-            "Resume or cancel paused embedding or tagging jobs in Activity first.",
+            "Resume or cancel paused embedding or tagging jobs in Tasks first.",
         ));
     }
     if request.identify_legacy {

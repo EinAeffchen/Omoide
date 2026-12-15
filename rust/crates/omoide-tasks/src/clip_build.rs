@@ -150,7 +150,10 @@ fn build(s: &mut Session, ctx: &Context, task: &str) -> Result<(), TaskError> {
             return pause_if_requested(s, task);
         }
         if failed {
-            return Err(TaskError::Failed("Some sources could not be embedded. Check Activity for details and retry the build.".into()));
+            return Err(TaskError::Failed(
+                "Some sources could not be embedded. Check Tasks for details and retry the build."
+                    .into(),
+            ));
         }
         // The coverage check saw an import or scene edit. Scan again so
         // changes behind the previous scan cursor are covered before activation.

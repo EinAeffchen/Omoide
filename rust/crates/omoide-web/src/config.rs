@@ -15,7 +15,10 @@ pub struct RuntimeConfig {
 impl RuntimeConfig {
     pub fn from_value(value: &Value) -> Result<Self, String> {
         if !value.is_object() {
-            return Err(crate::i18n::text("The backend did not supply a runtime configuration object.").into());
+            return Err(crate::i18n::text(
+                "The backend did not supply a runtime configuration object.",
+            )
+            .into());
         }
         let string = |key: &str| value.get(key).and_then(Value::as_str);
         let flag = |key: &str| string(key).is_some_and(|s| s.eq_ignore_ascii_case("true"));
@@ -40,11 +43,15 @@ impl RuntimeConfig {
             .split_once("<script>window.runtimeConfig = ")
             .and_then(|(_, tail)| tail.split_once(";</script>"))
             .map(|(json, _)| json)
-            .ok_or(
-                crate::i18n::text("The backend page has no runtime configuration. Check the backend's static_dir."),
-            )?;
-        let value = serde_json::from_str(json)
-            .map_err(|e| crate::i18n::tr("Invalid runtime configuration: {0}", &[("0", format!("{:}", e))]))?;
+            .ok_or(crate::i18n::text(
+                "The backend page has no runtime configuration. Check the backend's static_dir.",
+            ))?;
+        let value = serde_json::from_str(json).map_err(|e| {
+            crate::i18n::tr(
+                "Invalid runtime configuration: {0}",
+                &[("0", format!("{:}", e))],
+            )
+        })?;
         Self::from_value(&value)
     }
 
@@ -64,9 +71,14 @@ impl RuntimeConfig {
         let response = gloo_net::http::Request::get("/__omoide_runtime/")
             .send()
             .await
-            .map_err(|e| crate::i18n::tr("Cannot reach the backend: {0}", &[("0", format!("{:}", e))]))?;
+            .map_err(|e| {
+                crate::i18n::tr("Cannot reach the backend: {0}", &[("0", format!("{:}", e))])
+            })?;
         if !response.ok() {
-            return Err(crate::i18n::tr("Cannot load backend configuration (HTTP {0}).", &[("0", format!("{:}", response.status()))]));
+            return Err(crate::i18n::tr(
+                "Cannot load backend configuration (HTTP {0}).",
+                &[("0", format!("{:}", response.status()))],
+            ));
         }
         Self::from_html(&response.text().await.map_err(|e| e.to_string())?)
     }

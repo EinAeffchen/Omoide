@@ -26,7 +26,9 @@ pub fn PersonDetailPage(id: String) -> Element {
     }
     match id.parse::<i64>() {
         Ok(id) => rsx! {for key in [id]{PersonDetailRoute{key:"{key}",id}}},
-        Err(_) => rsx! {section{class:"page",h1{{crate::i18n::t("Person")}}p{role:"alert",{crate::i18n::t("Invalid person ID.")}}}},
+        Err(_) => {
+            rsx! {section{class:"page",h1{{crate::i18n::t("Person")}}p{role:"alert",{crate::i18n::t("Invalid person ID.")}}}}
+        }
     }
 }
 #[component]

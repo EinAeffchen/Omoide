@@ -117,9 +117,11 @@ The Compose override uses the existing `.env`/`ENV_FILE`, port and media/data
 mounts. Use a **disposable profile or a copy** while testing the port. The image
 runs as uid/gid 1000; on Linux, make the data directory writable by that user.
 `APP_UID`, `APP_GID`, `APP_VERSION` and `OMOIDE_RUST_IMAGE` can override the
-defaults. The root Dockerfile and default Compose service now build Rust.
+defaults. The root Dockerfile builds Rust; the default Compose service pulls the
+published image unless this override is added.
 Published images come only from the GitHub release workflow, on ghcr.io
-(`ghcr.io/einaeffchen/omoide-rust:<version>-cpu` / `-gpu`); there is no local
+(`ghcr.io/einaeffchen/omoide:<version>-cpu` / `-gpu`, plus `:latest` / `:latest-gpu`
+for stable releases); there is no local
 publishing target and no Docker Hub image.
 
 Build arm64 with `--platform linux/arm64` and a separate tag, or publish both

@@ -25,7 +25,10 @@ impl MediaListState {
         self.initialized = true;
         self.loading = false;
         self.error = stalled.then(|| {
-            crate::i18n::text("The server repeated a pagination cursor. Refresh this list to continue.").into()
+            crate::i18n::text(
+                "The server repeated a pagination cursor. Refresh this list to continue.",
+            )
+            .into()
         });
     }
     pub fn reset(&mut self) {

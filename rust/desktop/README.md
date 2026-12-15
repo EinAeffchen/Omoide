@@ -93,9 +93,10 @@ The structured npm API avoids its Windows `--config <file>` path bug. Native
 formats are `nsis,wix` on Windows, `app,dmg` on macOS and `deb,appimage` on Linux.
 Without `--packager-module`, the helper calls `cargo-packager --config ...`.
 Build formats on their own OS; tool downloads may need network access.
-The Windows package is named **Omoide Rust Preview**: NSIS derives registry and
-shortcut names from the product name, so the preview must not replace a Python
-installation. macOS packaging requests ad-hoc signing; the existing root
+The packages are named **Omoide**. NSIS derives the registry and shortcut
+names from the product name, so 1.0 installs next to an earlier "Omoide Rust
+Preview" package rather than replacing it. The bundle identifier keeps its
+`.rust` suffix so macOS still treats 1.0 as the same app. macOS packaging requests ad-hoc signing; the existing root
 README's Gatekeeper instructions still apply. The hosted release workflow is
 implemented below; its first successful GitHub run remains the P6-4 gate.
 
@@ -122,7 +123,12 @@ entry. `make release V=patch` (`cargo xtask release`) prepares the
 version/changelog commit and tag and pushes them atomically (`make push` repeats
 only the push; `DRY_RUN=1` changes nothing). GitHub then attaches packages from all
 three targets to that release and publishes versioned CPU/GPU multi-platform
-images as `ghcr.io/einaeffchen/omoide-rust:<version>-cpu` and `:<version>-gpu`.
+images as `ghcr.io/einaeffchen/omoide:<version>-cpu` and `:<version>-gpu`; stable
+releases also move `:latest` (CPU) and `:latest-gpu`, which the root Compose files pull.
+The image jobs push only `candidate-<commit>-<flavor>`; the release job copies those
+manifests to the public tags (`docker buildx imagetools create`, no rebuild) after all
+three desktop packages and both images succeeded, then creates the GitHub release, so
+a version's images and installers are published together from the same commit.
 Manual dispatch builds desktop artifacts without publishing; its optional
 `build_images` input also checks the container builds. The existing PyInstaller
 Container images are published only to ghcr.io; Docker Hub is no longer updated.

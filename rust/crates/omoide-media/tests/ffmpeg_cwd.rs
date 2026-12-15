@@ -37,9 +37,7 @@ fn working_directory_executables_are_ignored() {
     for path in found.into_iter().flatten() {
         assert!(path.is_absolute(), "{}", path.display());
         assert!(
-            !decoys
-                .iter()
-                .any(|decoy| same_file(decoy, &path)),
+            !decoys.iter().any(|decoy| same_file(decoy, &path)),
             "picked up {} from the working directory",
             path.display()
         );

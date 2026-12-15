@@ -1,15 +1,14 @@
 services:
   omoide:
-    image: einaeffchen/omoide:latest
-    build:
-      context: .
-      dockerfile: Dockerfile
+    # Latest stable release from GitHub. Pin a version with e.g. :1.0.0-cpu.
+    # NVIDIA GPU: docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+    # Build from source instead: docker compose -f docker-compose.yml -f rust/compose.yaml up --build -d
+    image: ghcr.io/einaeffchen/omoide:latest
     container_name: omoide
     ports:
       - "${PORT}:8123"
     env_file:
       - ${ENV_FILE}
-    # entrypoint: ["tail","-f", "/dev/null"]
     # to mount multipe volumes for processing, mount them into
     # various sub-folders of /app/media
     # e.g. /local/video/folder:/app/media/videos

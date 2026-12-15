@@ -28,24 +28,30 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 ### Added
 
 - Pause and resume library-wide individual processor runs, including forced reprocessing. Progress survives restarts, and completed files are skipped when resuming.
-- Select from four CLIP models in Configuration. Replacement indexes build in the background before activation. Activity can pause, resume, or cancel a build.
+- Select from four CLIP models in Configuration. Replacement indexes build in the background before activation. Tasks can pause, resume, or cancel a build.
 - TensorRT FP16 is available as an opt-in mode with its own engine and timing cache. On an RTX 3060, face processing runs about 1.8× faster and uses about 40 % less GPU memory. Face similarities can shift slightly from FP32, so it is best enabled before people are built.
 
 ### Changed
 
+- Docker images are published together with the desktop packages: a version's images appear only once all its installers have built, and the release notes list the image tags.
+- The default `docker-compose.yml` now pulls the latest release image, `ghcr.io/einaeffchen/omoide:latest`, instead of building locally. Update with `docker compose pull`. NVIDIA GPU users add `-f docker-compose.gpu.yml`, which uses `:latest-gpu`. Images are now published as `ghcr.io/einaeffchen/omoide` (previously `omoide-rust`).
+- The desktop app installs as **Omoide** instead of "Omoide Rust Preview". On Windows, uninstall the preview afterwards; your profiles and settings are kept.
+- The Activity button is now called **Tasks** and sits at the right end of the top bar, next to the panel it opens.
 - Libraries created before per-model CLIP indexes now explain why semantic search, auto-tagging and embedding are paused. Configuration → AI suggests the model that most likely created the existing vectors (the configured model, or the default RoBERTa-base) and activates it after one confirmation.
 - Face Recognition settings explain that the face models are downloaded from InsightFace on first use and link to InsightFace's model terms (non-commercial research only).
 - Statistics count what the library shows. Unreadable and missing files are reported separately, with links to review them.
 - New calligraphy branding with ivory logos in dark mode, ink logos in light mode, warm paper and charcoal surfaces, terracotta controls and serif page headings.
 - Matching browser favicons, home-screen icons and desktop application icons.
 - Clearer relationship graphs with direct connections by default, readable portrait spacing, person highlighting, photo filters and zoom controls.
-- Updated translations cover the Rust library, viewer, Activity panel, and Configuration screens.
+- Updated translations cover the Rust library, viewer, Tasks panel, and Configuration screens.
 - Faster processing for RAW photos with full-size embedded previews (such as CR2, DNG, NEF), and faster thumbnail regeneration for large JPEGs.
 - Faster person clustering and merging of similar persons in large libraries, with the same results.
 - The desktop app groups faces into people with the same method as the Docker image. On a large test library this made fewer wrong assignments (12 instead of 20), kept far fewer people split across several entries, and clustered about 6× faster. Existing people are kept; new faces are grouped with the new method. Its settings now appear under Face Recognition → Manual on the desktop too.
 
 ### Fixed
 
+- The arrows of the language and search-category menus no longer sit against their borders.
+- German, Japanese and Spanish now also cover the CLIP model settings, the notice for libraries whose CLIP model must be confirmed, and messages from the server such as "Media not found" or why a task cannot start.
 - Rolling back to Omoide 0.7.x after upgrading keeps semantic search complete: media embedded by 1.0 are also written where 0.7.x looks for them, as long as the library keeps the CLIP model it had before the upgrade.
 - Olympus and OM System ORF photos import with their full-size preview and camera details.
 - Saved configuration files can be read again by Omoide 0.7.x, so rolling back to an older version keeps working after changing settings such as automatic video conversion.

@@ -53,7 +53,10 @@ impl SearchState {
         self.initialized = true;
         self.loading = false;
         self.error = stalled.then(|| {
-            crate::i18n::text("The server repeated a search cursor. Refresh the results to continue.").into()
+            crate::i18n::text(
+                "The server repeated a search cursor. Refresh the results to continue.",
+            )
+            .into()
         });
     }
     pub fn has_more(&self) -> bool {

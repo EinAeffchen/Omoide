@@ -535,7 +535,7 @@ pub fn ci_metadata(repo: &Repo) -> Result<()> {
     );
     let outputs = [
         ("version", version),
-        ("image", format!("ghcr.io/{repository}-rust")),
+        ("image", format!("ghcr.io/{repository}")),
     ];
     let mut text = String::new();
     for (key, value) in &outputs {

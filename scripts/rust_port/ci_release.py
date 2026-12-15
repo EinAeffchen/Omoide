@@ -118,7 +118,7 @@ def collect(report_path, destination=None):
     report = json.loads(report_path.read_text(encoding="utf-8"))
     destination = destination or REPO / "out/release"
     destination.mkdir(parents=True, exist_ok=False)
-    stem = f"omoide-rust-{report['version']}-{report['target']}"
+    stem = f"omoide-{report['version']}-{report['target']}"
     output_dir, stage = Path(report["output"]), Path(report["stage"])
     installers = Path(report["installers"])
     extensions = (".exe", ".msi", ".deb", ".AppImage", ".dmg")

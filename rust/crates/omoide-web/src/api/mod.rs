@@ -89,10 +89,13 @@ impl ApiError {
                             .join("; ")
                     })
             })
-            .unwrap_or_else(|| crate::i18n::tr("Request failed ({0})", &[("0", format!("{:}", status))]));
+            .unwrap_or_else(|| {
+                crate::i18n::tr("Request failed ({0})", &[("0", format!("{:}", status))])
+            });
         Self {
             status: Some(status),
-            message,
+            // Fixed server messages have catalog entries; anything else stays as sent.
+            message: crate::i18n::t(&message),
             aborted: false,
         }
     }
@@ -297,15 +300,18 @@ impl ApiRequest {
         if text.is_empty() {
             return Ok(None);
         }
-        serde_json::from_str(&text)
-            .map(Some)
-            .map_err(|e| ApiError::local(crate::i18n::tr("Invalid API response: {0}", &[("0", format!("{:}", e))])))
+        serde_json::from_str(&text).map(Some).map_err(|e| {
+            ApiError::local(crate::i18n::tr(
+                "Invalid API response: {0}",
+                &[("0", format!("{:}", e))],
+            ))
+        })
     }
 
     pub async fn read<T: DeserializeOwned>(self) -> Result<T, ApiError> {
-        self.send()
-            .await?
-            .ok_or_else(|| ApiError::local(crate::i18n::text("The API returned an empty response.")))
+        self.send().await?.ok_or_else(|| {
+            ApiError::local(crate::i18n::text("The API returned an empty response."))
+        })
     }
 }
 

@@ -1,6 +1,6 @@
 # Pause and resume individual processor runs
 
-Open **Activity → Individual Processors**, enable **Force reprocess all files**
+Open **Tasks → Individual Processors**, enable **Force reprocess all files**
 if needed, and start a processor. **Pause** finishes the current file and saves
 the remaining work. Once the row says **paused**, **Resume** continues that same
 run. Reloading the page or restarting Omoide keeps the saved progress.
@@ -56,7 +56,7 @@ For the real-worker Chrome check, build the debug web app and `omoide-server`,
 then run `npm run test:resume` from `rust/crates/omoide-web/tests/browser`.
 It creates `out/web-smoke/resume` (refusing to overwrite an existing directory),
 owns its synthetic profile and test server on port 8149, runs actual blur on
-130 generated photos, pauses through Activity, restarts the server and resumes.
+130 generated photos, pauses through Tasks, restarts the server and resumes.
 It checks that completed scores stay untouched. `OMOIDE_TEST_SERVER`,
 `OMOIDE_TEST_PYTHON` and `OMOIDE_RESUME_TEST_PORT` override its executable,
 development Python and port. Evidence stays under that fixed scratch root.

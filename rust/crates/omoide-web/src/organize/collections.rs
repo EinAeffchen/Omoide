@@ -34,7 +34,9 @@ pub fn AlbumsPage() -> Element {
 pub fn AlbumPage(id: String) -> Element {
     match id.parse::<i64>() {
         Ok(id) => rsx! {for key in [id]{AlbumDetail{key:"{key}",id}}},
-        Err(_) => rsx! {section{class:"page",h1{{crate::i18n::t("Album")}}p{role:"alert",{crate::i18n::t("Invalid album ID.")}}}},
+        Err(_) => {
+            rsx! {section{class:"page",h1{{crate::i18n::t("Album")}}p{role:"alert",{crate::i18n::t("Invalid album ID.")}}}}
+        }
     }
 }
 #[component]
@@ -110,7 +112,9 @@ pub fn EventPage(id: String) -> Element {
     }
     match id.parse::<i64>() {
         Ok(id) => rsx! {for key in [id]{EventDetail{key:"{key}",id}}},
-        Err(_) => rsx! {section{class:"page",h1{{crate::i18n::t("Event")}}p{role:"alert",{crate::i18n::t("Invalid event ID.")}}}},
+        Err(_) => {
+            rsx! {section{class:"page",h1{{crate::i18n::t("Event")}}p{role:"alert",{crate::i18n::t("Invalid event ID.")}}}}
+        }
     }
 }
 #[component]

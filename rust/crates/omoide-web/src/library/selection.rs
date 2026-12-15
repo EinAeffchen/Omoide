@@ -57,7 +57,10 @@ pub fn SelectionActionBar() -> Element {
         spawn(async move {
             match api.add_to_album(album_id, ids).await {
                 Ok(album) => {
-                    toast.push(Tone::Success, crate::i18n::tr("Added to \"{0}\".", &[("0", album.name.to_string())]));
+                    toast.push(
+                        Tone::Success,
+                        crate::i18n::tr("Added to \"{0}\".", &[("0", album.name.to_string())]),
+                    );
                     store.selection.set(Selection::default());
                     store.album_version += 1;
                     album_open.set(false);
@@ -88,14 +91,23 @@ pub fn SelectionActionBar() -> Element {
                     created.set(Some(album.clone()));
                     match api.add_to_album(album.id, ids).await {
                         Ok(album) => {
-                            toast.push(Tone::Success, crate::i18n::tr("Added to \"{0}\".", &[("0", album.name.to_string())]));
+                            toast.push(
+                                Tone::Success,
+                                crate::i18n::tr(
+                                    "Added to \"{0}\".",
+                                    &[("0", album.name.to_string())],
+                                ),
+                            );
                             store.selection.set(Selection::default());
                             store.album_version += 1;
                             album_open.set(false);
                             new_name.set(String::new());
                             created.set(None);
                         }
-                        Err(err) => error.set(Some(crate::i18n::tr("Album created. Adding items failed: {0}", &[("0", err.message.to_string())]))),
+                        Err(err) => error.set(Some(crate::i18n::tr(
+                            "Album created. Adding items failed: {0}",
+                            &[("0", err.message.to_string())],
+                        ))),
                     }
                 }
                 Err(err) => error.set(Some(err.message)),

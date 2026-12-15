@@ -77,11 +77,11 @@ pub fn HeaderSearch() -> Element {
     rsx! {div{class:"search-wrap",
         form{class:"search-form",role:"search",onsubmit:move |e|{e.prevent_default();let query=query().trim().to_owned();if query.is_empty(){return;}file.set(None);let category=SearchCategory::parse(Some(&category()));store.begin_text(category,query.clone());nav.push(Route::Search{params:RouteQuery(vec![("category".into(),category.key().into()),("query".into(),query)])});},
             label{class:"sr-only",r#for:"search-category",{crate::i18n::t("Search category")}}
-            select{id:"search-category",value:category(),onchange:move |e|category.set(e.value()),
+            span{class:"select-chevron",select{id:"search-category",value:category(),onchange:move |e|category.set(e.value()),
                 option{value:"media",selected:category()=="media",{crate::i18n::t("Media")}}
                 if config.enable_people{option{value:"person",selected:category()=="person",{crate::i18n::t("People")}}}
                 option{value:"tag",selected:category()=="tag",{crate::i18n::t("Tags")}}option{value:"scene",selected:category()=="scene",{crate::i18n::t("Scenes")}}
-            }
+            }}
             label{class:"sr-only",r#for:"library-search",{crate::i18n::t("Search your library")}}
             input{id:"library-search",r#type:"search",placeholder:crate::i18n::t("Search your library…"),value:query(),oninput:move |e|query.set(e.value())}
             IconButton{label:crate::i18n::t("Search by image"),icon:IconKind::Image,onclick:move |_|{if let Some(data)=input.peek().as_ref(){open_file(data);}}}

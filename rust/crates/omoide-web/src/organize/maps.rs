@@ -150,7 +150,10 @@ fn MapEditor(params: RouteQuery) -> Element {
                 .await
                 .map_err(|e| e.to_string())?;
             if !response.ok() {
-                return Err(crate::i18n::tr("Location search failed (HTTP {0}).", &[("0", format!("{:}", response.status()))]));
+                return Err(crate::i18n::tr(
+                    "Location search failed (HTTP {0}).",
+                    &[("0", format!("{:}", response.status()))],
+                ));
             }
             response
                 .json::<Vec<PlaceResult>>()
@@ -239,7 +242,10 @@ fn MapEditor(params: RouteQuery) -> Element {
                 notice.set(if saved.len() == 1 {
                     crate::i18n::text("Location saved.").into()
                 } else {
-                    crate::i18n::tr("Location saved for {0} photos.", &[("0", format!("{:}", saved.len()))])
+                    crate::i18n::tr(
+                        "Location saved for {0} photos.",
+                        &[("0", format!("{:}", saved.len()))],
+                    )
                 });
             }
             match failure {

@@ -179,12 +179,12 @@ pub fn TaskControls() -> Element {
         .map(|(_, entries)| entries)
         .unwrap_or_default();
     rsx! {
-        button {r#type:"button",class:if count>0{"task-status-button running"}else{"task-status-button"},aria_label:crate::i18n::t("Activity"),title:crate::i18n::t("Activity: tasks and processing"),aria_haspopup:"dialog",aria_expanded:open().to_string(),onclick:move |_|open.set(true),
+        button {r#type:"button",class:if count>0{"task-status-button running"}else{"task-status-button"},aria_label:crate::i18n::t("Tasks"),title:crate::i18n::t("Tasks: start and follow background jobs"),aria_haspopup:"dialog",aria_expanded:open().to_string(),onclick:move |_|open.set(true),
             Icon{kind:IconKind::Tasks}
-            span{class:"task-button-label",{crate::i18n::t("Activity")}}
+            span{class:"task-button-label",{crate::i18n::t("Tasks")}}
             if count>0 {span{class:"task-count",aria_label:crate::i18n::tr("Active tasks: {0}", &[("0", format!("{:}", count))]),"{count}"}}
         }
-        Drawer{open:open(),right:true,title:crate::i18n::t("Activity"),onclose:move |_|open.set(false),
+        Drawer{open:open(),right:true,title:crate::i18n::t("Tasks"),onclose:move |_|open.set(false),
             div{class:"tasks-panel",
                 if let Some(value)=notice(){TaskNotice{value,onclose:move |_|notice.set(None),onview:view}}
                 if !snapshot.initialized() && snapshot.error.is_none(){p{role:"status",{crate::i18n::t("Loading task status…")}}}
@@ -225,7 +225,7 @@ pub fn TaskControls() -> Element {
             if let Some(Err(error))=failures(){div{role:"alert",p{{crate::i18n::tr("Could not load failure details: {0}", &[("0", format!("{:}", error))])}}Button{onclick:move |_|failures.restart(),{crate::i18n::t("Retry failure details")}}}}
             else if !failures.pending(){
                 if entries.is_empty(){p{{crate::i18n::t("No failures recorded for this task.")}}}
-                ul{class:"task-failures",for (index,entry) in entries.into_iter().enumerate(){li{key:"{index}",p{class:"task-file","{entry.path}"}p{class:"task-muted","{entry.reason}"}}}}
+                ul{class:"task-failures",for (index,entry) in entries.into_iter().enumerate(){li{key:"{index}",p{class:"task-file","{entry.path}"}p{class:"task-muted",{crate::i18n::t(&entry.reason)}}}}}
             }
             if let Some(id)=failure_id(){p{class:"task-muted task-file",{crate::i18n::tr("Task: {0}", &[("0", id.to_string())])}}}
             div{class:"ui-dialog-actions",Button{onclick:move |_|failure_open.set(false),{crate::i18n::t("Close")}}}

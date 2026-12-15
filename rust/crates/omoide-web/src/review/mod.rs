@@ -26,15 +26,21 @@ fn copy(action: &str) -> (&'static str, &'static str) {
     match action {
         "DELETE_FILES" => (
             crate::i18n::text("Delete files from disk"),
-            crate::i18n::text("Permanently delete these files from disk and remove their library records. This cannot be undone."),
+            crate::i18n::text(
+                "Permanently delete these files from disk and remove their library records. This cannot be undone.",
+            ),
         ),
         "DELETE_RECORDS" => (
             crate::i18n::text("Remove records"),
-            crate::i18n::text("Remove the library records? Files stay on disk and may be re-imported by a future scan."),
+            crate::i18n::text(
+                "Remove the library records? Files stay on disk and may be re-imported by a future scan.",
+            ),
         ),
         _ => (
             crate::i18n::text("Blacklist items"),
-            crate::i18n::text("Blacklist these paths and remove their records? Files stay on disk and will not be imported again."),
+            crate::i18n::text(
+                "Blacklist these paths and remove their records? Files stay on disk and will not be imported again.",
+            ),
         ),
     }
 }

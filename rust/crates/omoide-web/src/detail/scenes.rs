@@ -39,7 +39,9 @@ pub fn SceneManager(duration: f64, persons: Vec<PersonRead>) -> Element {
         .chain(persons.iter().map(|p| {
             Choice::new(
                 p.id.to_string(),
-                p.name.clone().unwrap_or_else(|| crate::i18n::tr("Person {0}", &[("0", format!("{:}", p.id))])),
+                p.name.clone().unwrap_or_else(|| {
+                    crate::i18n::tr("Person {0}", &[("0", format!("{:}", p.id))])
+                }),
             )
         }))
         .collect();

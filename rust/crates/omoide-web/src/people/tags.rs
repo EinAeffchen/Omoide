@@ -32,7 +32,8 @@ pub fn FilterPicker(
                         .map(|p| {
                             Choice::new(
                                 p.id.to_string(),
-                                p.name.unwrap_or_else(|| crate::i18n::text("Unnamed person").into()),
+                                p.name
+                                    .unwrap_or_else(|| crate::i18n::text("Unnamed person").into()),
                             )
                         })
                         .collect::<Vec<_>>()

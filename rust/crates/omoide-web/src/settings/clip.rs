@@ -158,12 +158,11 @@ pub(super) fn ClipSettings(blocked: bool) -> Element {
             {
                 Ok(result) => {
                     confirmation.set(None);
-                    let text = if result.get("task_id").is_some() {
-                        "CLIP build queued. Follow its progress in Activity."
+                    message.set(Some(if result.get("task_id").is_some() {
+                        t("CLIP build queued. Follow its progress in Tasks.")
                     } else {
-                        "CLIP index selected."
-                    };
-                    message.set(Some(t(text)));
+                        t("CLIP index selected.")
+                    }));
                     remote.restart();
                     events.refresh();
                 }
@@ -198,7 +197,7 @@ pub(super) fn ClipSettings(blocked: bool) -> Element {
                 p{class:"setting-help",{tr("OMOIDE_AI__CLIP_MODEL selects {0} for this deployment. A build must finish before the model can become active.", &[("0",name)])}}
             }
             if let Some(job)=catalog.pending {
-                p{role:"status",{tr("CLIP build for {0}: {1}. See Activity for progress and controls.", &[("0",job.model),("1",t(&job.status))])}}
+                p{role:"status",{tr("CLIP build for {0}: {1}. See Tasks for progress and controls.", &[("0",job.model),("1",t(&job.status))])}}
             }
             if let Some(pages)=catalog.freed_pages {
                 p{role:"status",{tr("SQLite freed {0} pages for reuse inside the profile database. The database file may stay the same size.", &[("0",pages.to_string())])}}

@@ -90,7 +90,11 @@ fn scaled_jpeg_thumbnails_match_full_decode() {
             opened.orientation(),
             scaled.image.dimensions(),
         );
-        assert!(error < 4.0, "{}: average channel error {error}", path.display());
+        assert!(
+            error < 4.0,
+            "{}: average channel error {error}",
+            path.display()
+        );
     }
     eprintln!(
         "JPEG_PREVIEW {checked} files: full {full_total:?}, scaled {scaled_total:?} ({:.1}x), worst MAE {:.3} ({})",

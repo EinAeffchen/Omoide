@@ -81,13 +81,16 @@ pub fn Layout() -> Element {
                         IconButton { label: crate::i18n::t("Go forward"), icon: IconKind::ChevronRight, disabled: !history.can_go_forward(), onclick: move |_| history.go_forward() }
                     }
                     crate::search::HeaderSearch {}
-                    crate::i18n::LanguageSelector {}
-                    if !config.presentation_mode { crate::tasks::TaskControls {} }
-                    if config.presentation_mode { Chip { label: crate::i18n::t("Read-only") } }
-                    IconButton {
-                        label: if theme() == ThemeMode::Dark { crate::i18n::t("Switch to light theme") } else { crate::i18n::t("Switch to dark theme") },
-                        icon: if theme() == ThemeMode::Dark { IconKind::Sun } else { IconKind::Moon },
-                        onclick: move |_| { let next = theme().toggled(); theme.set(next); },
+                    // Right-aligned; Tasks sits at the edge its drawer opens from.
+                    div { class: "app-header-actions",
+                        crate::i18n::LanguageSelector {}
+                        if config.presentation_mode { Chip { label: crate::i18n::t("Read-only") } }
+                        IconButton {
+                            label: if theme() == ThemeMode::Dark { crate::i18n::t("Switch to light theme") } else { crate::i18n::t("Switch to dark theme") },
+                            icon: if theme() == ThemeMode::Dark { IconKind::Sun } else { IconKind::Moon },
+                            onclick: move |_| { let next = theme().toggled(); theme.set(next); },
+                        }
+                        if !config.presentation_mode { crate::tasks::TaskControls {} }
                     }
                 }
                 main { id: "main-content", tabindex: "-1",
@@ -163,8 +166,16 @@ fn Navigation() -> Element {
         (
             crate::i18n::text("Review"),
             vec![
-                (crate::i18n::text("Unassigned faces"), Route::OrphanFaces {}, true),
-                (crate::i18n::text("Photos without people"), Route::NoPersons {}, true),
+                (
+                    crate::i18n::text("Unassigned faces"),
+                    Route::OrphanFaces {},
+                    true,
+                ),
+                (
+                    crate::i18n::text("Photos without people"),
+                    Route::NoPersons {},
+                    true,
+                ),
                 (
                     crate::i18n::text("Add locations"),
                     Route::MapEditor {
@@ -179,7 +190,11 @@ fn Navigation() -> Element {
             crate::i18n::text("System"),
             vec![
                 (crate::i18n::text("Statistics"), Route::Statistics {}, false),
-                (crate::i18n::text("Configuration"), Route::Configuration {}, false),
+                (
+                    crate::i18n::text("Configuration"),
+                    Route::Configuration {},
+                    false,
+                ),
             ],
         ),
     ];

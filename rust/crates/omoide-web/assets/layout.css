@@ -213,9 +213,10 @@
 .similar-open:hover { background: var(--overlay-hover); }
 .merge-bar { position: sticky; bottom: 12px; padding: 12px; border: 1px solid var(--color-divider); border-radius: 14px; background: var(--color-paper); box-shadow: 0 6px 24px #0004; }
 
-/* Header: only the theme toggle is pushed to the far end (ui.css pushed every icon button). */
+/* Header: language, theme and Tasks form one group at the far end (ui.css pushed every icon button). */
 .app-header > .ui-icon-button { margin-left: 0; }
-.app-header > .ui-icon-button:last-child { margin-left: auto; }
+.app-header-actions { display: flex; align-items: center; gap: 12px; margin-left: auto; flex-shrink: 0; }
+@media (max-width: 899px) { .app-header-actions { gap: 8px; } }
 .viewer-info .ui-tabs { flex-wrap: wrap; }
 .collage-missing { color: var(--color-text-secondary, #94a3b8); }
 .collage-missing .ui-icon { width: 28px; height: 28px; opacity: .6; }

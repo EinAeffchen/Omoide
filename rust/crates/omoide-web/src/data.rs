@@ -161,8 +161,10 @@ pub fn use_paged_cached<T: Clone + PartialEq + Serialize + DeserializeOwned + 's
                             s.summary = page.summary;
                         }
                         s.initialized = true;
-                        s.error = stalled
-                            .then(|| crate::i18n::text("The server repeated a cursor. Refresh to continue.").into());
+                        s.error = stalled.then(|| {
+                            crate::i18n::text("The server repeated a cursor. Refresh to continue.")
+                                .into()
+                        });
                     }
                     Err(e) => s.error = Some(e.message),
                 }

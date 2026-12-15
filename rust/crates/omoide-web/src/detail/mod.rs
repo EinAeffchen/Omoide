@@ -322,7 +322,10 @@ fn ContentTabs(detail: MediaDetail, mut tab: Signal<String>) -> Element {
     if config.enable_people {
         options.push(Choice::new(
             "people",
-            crate::i18n::tr("People ({0})", &[("0", format!("{:}", detail.persons.len()))]),
+            crate::i18n::tr(
+                "People ({0})",
+                &[("0", format!("{:}", detail.persons.len()))],
+            ),
         ));
     }
     options.extend([
@@ -383,7 +386,10 @@ fn session_mark(key: &str) {
 fn more_actions(detail: &MediaDetail, binary: bool) -> Vec<Choice> {
     let mut actions = vec![Choice::new("xmp", crate::i18n::text("Export XMP sidecar"))];
     if detail.tinge_available {
-        actions.push(Choice::new("open-tinge", crate::i18n::text("Open in Tinge")));
+        actions.push(Choice::new(
+            "open-tinge",
+            crate::i18n::text("Open in Tinge"),
+        ));
     }
     if binary {
         actions.push(Choice::new("open-file", crate::i18n::text("Open file")));
@@ -392,7 +398,10 @@ fn more_actions(detail: &MediaDetail, binary: bool) -> Vec<Choice> {
     if detail.media.duration.is_some() {
         actions.push(Choice::new("convert", crate::i18n::text("Convert…")));
     }
-    actions.push(Choice::new("deleteRecord", crate::i18n::text("Remove from library…")));
+    actions.push(Choice::new(
+        "deleteRecord",
+        crate::i18n::text("Remove from library…"),
+    ));
     actions.push(Choice::new("deleteFile", crate::i18n::text("Delete file…")));
     actions
 }

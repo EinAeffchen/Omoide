@@ -126,7 +126,14 @@ pub fn BrokenPage() -> Element {
                 Ok(()) => {
                     selected.set(vec![]);
                     pager.reload();
-                    notice.set(crate::i18n::tr("Retried {0} items: {1} recovered, {2} still broken.", &[("0", format!("{:}", retried)), ("1", format!("{:}", cleared)), ("2", format!("{:}", broken))]));
+                    notice.set(crate::i18n::tr(
+                        "Retried {0} items: {1} recovered, {2} still broken.",
+                        &[
+                            ("0", format!("{:}", retried)),
+                            ("1", format!("{:}", cleared)),
+                            ("2", format!("{:}", broken)),
+                        ],
+                    ));
                 }
                 Err(e) => error.set(Some(e.message)),
             }
