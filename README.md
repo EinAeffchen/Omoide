@@ -22,9 +22,11 @@
 
 Get desktop packages from [GitHub Releases](https://github.com/EinAeffchen/Omoide/releases/latest).
 
-1. On desktop, add a photo or video folder under **Configuration → General → Media Directories** and save. Docker uses the media folder mounted at `/app/media`.
+1. On desktop, add a photo or video folder under **Configuration → General → Media Directories** and save. Docker uses the media folder mounted at `/app/media`. To mount multiple directories, mount them like ```
+folder1:/app/media/folder1
+folder2:/app/media/folder2\```
 2. Open **Activity → Scan for New Files**, then browse **Images** and **Videos**.
-3. For semantic search and other AI features, run **Activity → Process Unindexed Media**. The first run may download models. Run **Cluster Persons** afterward if you want to group detected faces.
+3. For semantic search and other AI features, run **Activity → Process Unindexed Media**. The first run may download necessary models. Run **Cluster Persons** afterward if you want to group detected faces.
 
 [Detailed installation and first-use guide](#detailed-installation-and-first-use)
 
@@ -66,8 +68,6 @@ Describe a scene in natural language, search for named people or tags, or submit
 
 ![Semantic search results for snowy mountains above a flower meadow](docs/screenshots/search-semantic.png)
 
-*The demo library returns a photo that matches the description.*
-
 ## Organize albums, tags, events and places
 
 Build albums from selected media and choose covers. Browse and curate the photo collages on the Tags page. Event clustering groups dated media into occasions, and events can be converted into albums. Places group geotagged media, while the map lets you explore their locations. The location editor supports selecting multiple photos, placing a pin and reviewing the coordinates before saving; writable originals or XMP sidecars can receive the location when configured.
@@ -89,8 +89,6 @@ Review duplicate groups, blurry images, short videos, low-resolution media, miss
 **Activity** shows background jobs, progress, failures and cancellation. Individual saved processor runs can be paused and resumed, letting you reprocess an archive in stages. Configuration controls processors, models, tagging, scanning, video behavior and home widgets. Desktop profiles let you switch between independent libraries; Docker uses the profile in its `/app/data` mount.
 
 ![Profile configuration showing the isolated README Demo library](docs/screenshots/settings-profiles.png)
-
-All screenshots above were captured from the running app using a **new README Demo profile** with downloaded CC0 photos and videos. Albums, favorites and tags were curated for this demonstration. They contain no personal library media. See [media credits, provenance and reproduction instructions](docs/screenshots/README.md).
 
 ## Detailed installation and first use
 
