@@ -325,9 +325,16 @@ fn write_packager_config(
     config["outDir"] = json!(text(&output.join("installers")));
     config["targetTriple"] = json!(target);
     config["licenseFile"] = json!(text(&stage.join("LICENSE.md")));
-    config["icons"] = json!(
-        ["favicon.ico", "app-icon.png"].map(|n| text(&sub(&paths.rust, "assets/brand").join(n)))
-    );
+    let brand = sub(&paths.rust, "assets/brand");
+    let mut app_icon = brand.join("app-icon.png");
+    if cfg!(target_os = "macos") {
+        // cargo-packager maps PNG pixel sizes to .icns slots; 1024 px exists only as
+        // 512@2x, which it selects by an "@2x" file stem ("No matching IconType" otherwise).
+        let retina = output.join("app-icon@2x.png");
+        fs::copy(&app_icon, &retina)?;
+        app_icon = retina;
+    }
+    config["icons"] = json!([text(&brand.join("favicon.ico")), text(&app_icon)]);
     config["resources"] = Value::Array(
         resources
             .iter()

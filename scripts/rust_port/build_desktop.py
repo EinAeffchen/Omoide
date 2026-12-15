@@ -137,10 +137,17 @@ def main():
     if sys.platform == "darwin":
         relocate_macos_libraries(stage)
 
+    app_icon = RUST / "assets/brand/app-icon.png"
+    if sys.platform == "darwin":
+        # cargo-packager maps PNG pixel sizes to .icns slots; 1024 px exists only as
+        # 512@2x, which it selects by an "@2x" file stem ("No matching IconType" otherwise).
+        retina_icon = output / "app-icon@2x.png"
+        shutil.copy2(app_icon, retina_icon)
+        app_icon = retina_icon
     config = json.loads((RUST / "desktop/packager.json").read_text(encoding="utf-8"))
     config.update(version=version, binariesDir=str(stage), outDir=str(output / "installers"), targetTriple=target,
                   licenseFile=str(stage / "LICENSE.md"),
-                  icons=[str(RUST / "assets/brand" / name) for name in ("favicon.ico", "app-icon.png")],
+                  icons=[str(RUST / "assets/brand/favicon.ico"), str(app_icon)],
                   resources=[{"src":str(p), "target":p.name} for p in stage.iterdir() if p != stage / executable.name])
     if sys.platform == "darwin":
         # Native libraries are code, not ordinary bundle resources: place them
