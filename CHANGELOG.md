@@ -9,6 +9,12 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Changed
 
+### Fixed
+
+## [1.0.1] - 2026-12-15
+
+### Changed
+
 - The standalone server's `--temporary-profile` option is replaced by `--default-profile`, which switches to the default profile before starting.
 
 ### Fixed
