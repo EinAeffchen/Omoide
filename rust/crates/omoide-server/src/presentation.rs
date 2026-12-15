@@ -20,11 +20,6 @@ const DETAIL: &str = "Not allowed in presentation mode.";
 
 /// `ensure_writable()`: for helpers and task launchers.
 pub fn ensure_writable(state: &AppState) -> ApiResult<()> {
-    if state.env.temporary_profile {
-        return Err(ApiError::forbidden(
-            "Changes and scans are disabled in a temporary profile.",
-        ));
-    }
     if state.settings().general.presentation_mode {
         return Err(ApiError::forbidden(DETAIL));
     }

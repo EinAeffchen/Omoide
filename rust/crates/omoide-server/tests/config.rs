@@ -450,12 +450,12 @@ async fn reload_and_profiles() {
 }
 
 #[tokio::test]
-async fn temporary_profile_keeps_selection_and_refuses_scans() {
-    use omoide_config::profiles::write_bootstrap;
+async fn unavailable_profile_can_be_left_for_the_default_profile_and_reselected() {
+    use omoide_config::profiles::{switch_to_default_profile, write_bootstrap};
     use omoide_config::{ConfigError, load_settings, yaml::Mapping};
 
     let f = fixture().await;
-    let mut env = f.state.env.clone();
+    let env = f.state.env.clone();
     let unavailable = root(&f).join("unavailable");
     let mut bootstrap = Mapping::new();
     bootstrap.insert(
@@ -463,14 +463,6 @@ async fn temporary_profile_keeps_selection_and_refuses_scans() {
         unavailable.to_string_lossy().as_ref().into(),
     );
     write_bootstrap(&env, &bootstrap).unwrap();
-    let saved_bootstrap = std::fs::read(env.bootstrap_file()).unwrap();
-    env.overrides.extend([
-        (
-            "OMOIDE_GENERAL__MEDIA_DIRS".into(),
-            unavailable.to_string_lossy().into_owned(),
-        ),
-        ("OMOIDE_SCAN__AUTO_SCAN".into(), "true".into()),
-    ]);
     assert!(
         matches!(load_settings(&env), Err(ConfigError::ProfileUnavailable { path, .. }) if path == unavailable)
     );
@@ -494,51 +486,38 @@ async fn temporary_profile_keeps_selection_and_refuses_scans() {
     }
     assert!(!unavailable.exists());
 
-    let (temporary, temporary_env, settings) =
-        omoide_server::startup::load_temporary_profile(&env).unwrap();
-    assert_eq!(settings.general.data_dir, temporary.path());
-    assert!(settings.general.media_dirs.is_empty());
-    assert!(!settings.scan.auto_scan);
-    assert!(settings.general.presentation_mode);
-    let pool = omoide_db::connect(&settings.general.database_path())
-        .await
-        .unwrap();
-    omoide_db::prepare_database(&pool, settings.ai.clip_model_embedding_size())
-        .await
-        .unwrap();
-    let state = omoide_server::AppState::new(
-        temporary_env,
-        settings,
-        pool,
-        tokio::runtime::Handle::current(),
-    );
-    state.configure_auto_scan();
-    assert!(state.scheduler().is_none());
-    let app = omoide_server::router(state.clone());
-    let response = tower::ServiceExt::oneshot(
-        app,
-        axum::http::Request::post("/api/tasks/scan")
-            .body(axum::body::Body::empty())
-            .unwrap(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM processingtask")
-            .fetch_one(&state.pool())
-            .await
-            .unwrap(),
-        0
-    );
-    state.pool().close().await;
-    drop(state);
-    temporary.close().unwrap();
-    assert_eq!(
-        std::fs::read(env.bootstrap_file()).unwrap(),
-        saved_bootstrap
+    // The startup recovery switches the selection; configuration stays usable.
+    switch_to_default_profile(&env).unwrap();
+    let (status, _, _) = f.json("POST", "/api/config/reload", Value::Null).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(f.state.settings().general.data_dir, env.config_dir);
+    assert!(!f.state.settings().general.presentation_mode);
+    let (_, _, body) = f.get("/api/config/profiles").await;
+    assert!(
+        body["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["path"].as_str() == unavailable.to_str()),
+        "{body}"
     );
     assert!(!unavailable.exists());
+
+    // Once the drive is back, the profile can be selected again.
+    std::fs::create_dir(&unavailable).unwrap();
+    std::fs::write(unavailable.join("config.yaml"), "{}").unwrap();
+    let (status, _, _) = f
+        .json(
+            "POST",
+            "/api/config/profiles/switch",
+            json!({"path": unavailable}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        f.state.settings().general.data_dir.canonicalize().unwrap(),
+        unavailable.canonicalize().unwrap()
+    );
 }
 
 #[cfg(unix)]

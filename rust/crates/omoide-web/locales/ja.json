@@ -1129,7 +1129,6 @@
   "Another processor run is active. Pause or cancel it first.": "別の処理が実行中です。先に一時停止またはキャンセルしてください。",
   "Cannot remove the active profile. Switch to another profile first.": "使用中のプロファイルは削除できません。先に別のプロファイルに切り替えてください。",
   "Change the CLIP model through Configuration → AI so its index can be built first.": "CLIPモデルは「設定 → AI」で変更してください。先にそのインデックスを作成できます。",
-  "Changes and scans are disabled in a temporary profile.": "一時プロファイルでは変更とスキャンは無効です。",
   "Choose a profile directory.": "プロファイルのフォルダーを選択してください。",
   "Choose a video conversion mode in the settings first.": "先に設定で動画の変換モードを選択してください。",
   "Choose an image of 64 MiB or smaller.": "64 MiB以下の画像を選択してください。",

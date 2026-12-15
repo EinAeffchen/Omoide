@@ -1,24 +1,26 @@
-//! `omoide-server [--host HOST] [--port PORT] [--contract] [--temporary-profile]`: the API and web
+//! `omoide-server [--host HOST] [--port PORT] [--contract] [--default-profile]`: the API and web
 //! server. Defaults to `127.0.0.1:8123` (`main.py::run_server`); Docker
 //! passes `--host 0.0.0.0` (uvicorn's command line there). `--contract` is
 //! for rust/tools/contract: task launches follow the
-//! `X-Omoide-Contract-Tasks` header.
+//! `X-Omoide-Contract-Tasks` header. `--default-profile` makes the default
+//! profile the saved selection, e.g. when the selected one is unavailable.
 
 use std::net::SocketAddr;
 
 use omoide_config::logging::{configure_file_logging, init_logging};
+use omoide_config::profiles::switch_to_default_profile;
 use omoide_config::{ConfigError, RuntimeEnv};
 use omoide_server::{router, startup};
 
 struct Args {
     addr: SocketAddr,
     contract: bool,
-    temporary_profile: bool,
+    default_profile: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
     let (mut host, mut port, mut contract) = ("127.0.0.1".to_string(), 8123u16, false);
-    let mut temporary_profile = false;
+    let mut default_profile = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -31,7 +33,7 @@ fn parse_args() -> Result<Args, String> {
                     .map_err(|e| format!("invalid --port: {e}"))?
             }
             "--contract" => contract = true,
-            "--temporary-profile" => temporary_profile = true,
+            "--default-profile" => default_profile = true,
             other => return Err(format!("unknown argument: {other}")),
         }
     }
@@ -41,7 +43,7 @@ fn parse_args() -> Result<Args, String> {
     Ok(Args {
         addr,
         contract,
-        temporary_profile,
+        default_profile,
     })
 }
 
@@ -49,46 +51,45 @@ fn main() {
     let Args {
         addr,
         contract,
-        temporary_profile,
+        default_profile,
     } = match parse_args() {
         Ok(args) => args,
         Err(e) => {
             eprintln!(
-                "{e}\nusage: omoide-server [--host HOST] [--port PORT] [--contract] [--temporary-profile]"
+                "{e}\nusage: omoide-server [--host HOST] [--port PORT] [--contract] [--default-profile]"
             );
             std::process::exit(2);
         }
     };
     init_logging();
     let env = RuntimeEnv::from_process(false);
-    let profile = if temporary_profile {
+    if default_profile {
         if env.is_docker {
-            tracing::error!("Temporary profiles are only available outside Docker.");
+            tracing::error!("--default-profile is only available outside Docker.");
             std::process::exit(2);
         }
-        startup::load_temporary_profile(&env).map(|(directory, env, settings)| {
-            tracing::warn!("Using a temporary profile. Changes and scans are disabled. Restart without --temporary-profile to reopen the selected profile.");
-            (Some(directory), env, settings)
-        })
-    } else {
-        match omoide_config::load_settings(&env) {
-            Ok(settings) => Ok((None, env, settings)),
-            Err(error @ ConfigError::ProfileUnavailable { .. }) => Err(format!(
-                "{error}. Reconnect the drive and restart, or restart with --temporary-profile for a disposable session."
-            )),
-            Err(error) => Err(error.to_string()),
+        match switch_to_default_profile(&env) {
+            Ok(path) => tracing::info!("Switched to the default profile at {}", path.display()),
+            Err(e) => {
+                tracing::error!("Could not switch to the default profile: {e}");
+                std::process::exit(1);
+            }
         }
-    };
-    let (temporary_directory, env, settings) = match profile {
-        Ok(profile) => profile,
+    }
+    let settings = match omoide_config::load_settings(&env) {
+        Ok(settings) => settings,
         Err(e) => {
-            tracing::error!("Could not load the settings: {e}");
+            let hint = match e {
+                ConfigError::ProfileUnavailable { .. } => {
+                    ". Reconnect the drive and restart, or restart with --default-profile to switch to the default profile"
+                }
+                _ => "",
+            };
+            tracing::error!("Could not load the settings: {e}{hint}.");
             std::process::exit(1);
         }
     };
-    if !temporary_profile {
-        configure_file_logging(&settings.general.data_dir.join("logs"));
-    }
+    configure_file_logging(&settings.general.data_dir.join("logs"));
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -113,7 +114,6 @@ fn main() {
         Ok::<(), String>(())
     });
     drop(rt);
-    drop(temporary_directory);
     if let Err(e) = result {
         tracing::error!("{e}");
         std::process::exit(1);

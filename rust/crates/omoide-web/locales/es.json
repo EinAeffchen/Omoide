@@ -1129,7 +1129,6 @@
   "Another processor run is active. Pause or cancel it first.": "Hay otra ejecución de procesador activa. Pausa o cancélala primero.",
   "Cannot remove the active profile. Switch to another profile first.": "No se puede quitar el perfil activo. Cambia primero a otro perfil.",
   "Change the CLIP model through Configuration → AI so its index can be built first.": "Cambia el modelo CLIP en Configuración → IA para que primero se pueda crear su índice.",
-  "Changes and scans are disabled in a temporary profile.": "Los cambios y escaneos están desactivados en un perfil temporal.",
   "Choose a profile directory.": "Elige una carpeta de perfil.",
   "Choose a video conversion mode in the settings first.": "Elige primero un modo de conversión de vídeo en la configuración.",
   "Choose an image of 64 MiB or smaller.": "Elige una imagen de 64 MiB o menos.",

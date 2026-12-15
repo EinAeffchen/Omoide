@@ -79,7 +79,7 @@ Statuses are dispositions of findings, not a count of independent tasks: several
 | --- | --- | --- |
 | F2 | Deferred | Schema normalization remains optional; explicit writes/deletes already handle legacy drift. Avoid an unnecessary 1.0 database rebuild. |
 | F4 | Fixed | Removed the unused runtime flag. The face workspace starts grouped and lets users change grouping with the **Group video faces** control. |
-| F5 | Fixed | SAFE-1 keeps the selected profile in the bootstrap. Startup reports the unavailable path and offers recovery. The explicit temporary profile uses a separate database and disables scans. |
+| F5 | Fixed | SAFE-1 keeps the selected profile in the bootstrap. Startup reports the unavailable path and offers recovery. The user can switch to the default profile (F370). |
 | F6 | Deferred | HDBSCAN still scores attempts with the fallback, not DBCV. Keep current clustering selection for 1.0 unless separately evaluated. |
 | F7 | Fixed | Both documented environment overrides target the serialized suffix keys and accept a single suffix, a comma-separated list or an empty value. |
 | F9 | Fixed | New profiles use Normal. Existing profile loads and unrelated saves preserve stored thresholds. |

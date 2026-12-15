@@ -21,7 +21,6 @@ use boot::{BootLog, LOADING_HTML};
 enum DesktopEvent {
     Ready {
         address: String,
-        temporary_profile: bool,
     },
     ProfileUnavailable {
         error: String,
@@ -36,7 +35,7 @@ enum DesktopEvent {
 
 enum ProfileRecovery {
     Retry,
-    Temporary,
+    Default,
     Exit,
 }
 
@@ -222,10 +221,7 @@ fn run(env: RuntimeEnv, boot: BootLog, smoke_test: bool) -> Result<(), Box<dyn s
     events.run_return(|event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {
-            Event::UserEvent(DesktopEvent::Ready { address, temporary_profile }) => {
-                if temporary_profile {
-                    window.set_title("Omoide – Temporary Profile (Read Only)");
-                }
+            Event::UserEvent(DesktopEvent::Ready { address }) => {
                 *origin.lock().unwrap() = url::Url::parse(&address).ok();
                 boot.write(format!("boot: serving {address}"));
                 if let Err(e) = webview.load_url(&address) {
@@ -238,14 +234,14 @@ fn run(env: RuntimeEnv, boot: BootLog, smoke_test: bool) -> Result<(), Box<dyn s
                     .set_parent(&window)
                     .set_title("Omoide – Profile Unavailable")
                     .set_description(format!(
-                        "{error}\n\nReconnect the drive and choose Yes to retry. Choose No to open an empty temporary profile with changes and scans disabled. Reopen Omoide to return to your selected profile. Choose Cancel to close Omoide."
+                        "{error}\n\nReconnect the drive and choose Yes to retry. Choose No to switch to the default profile. The unavailable profile stays listed under Configuration → Profiles, where you can switch back once it is available or relink it. Choose Cancel to close Omoide."
                     ))
                     .set_level(rfd::MessageLevel::Warning)
                     .set_buttons(rfd::MessageButtons::YesNoCancel)
                     .show();
                 let recovery = match choice {
                     rfd::MessageDialogResult::Yes => ProfileRecovery::Retry,
-                    rfd::MessageDialogResult::No => ProfileRecovery::Temporary,
+                    rfd::MessageDialogResult::No => ProfileRecovery::Default,
                     _ => {
                         *flow = ControlFlow::Exit;
                         ProfileRecovery::Exit

@@ -176,9 +176,6 @@ impl AppState {
     /// `configure_auto_scan_job()` with the current settings. The scheduler
     /// is created on first use; its job holds the state weakly.
     pub fn configure_auto_scan(self: &Arc<Self>) {
-        if self.env.temporary_profile {
-            return;
-        }
         let scheduler = self.scheduler.get_or_init(|| {
             let weak: Weak<AppState> = Arc::downgrade(self);
             let job: Job = Arc::new(move || {

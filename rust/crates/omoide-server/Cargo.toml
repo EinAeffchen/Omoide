@@ -43,6 +43,8 @@ percent-encoding.workspace = true
 regex.workspace = true
 chrono.workspace = true
 opener.workspace = true
+
+[dev-dependencies]
 tempfile.workspace = true
 
 [features]

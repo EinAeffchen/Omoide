@@ -95,7 +95,7 @@ pub fn user_data_path(env: &RuntimeEnv) -> Result<PathBuf, ConfigError> {
         return Ok(p);
     }
 
-    let mut bootstrap = read_bootstrap(env)?;
+    let bootstrap = read_bootstrap(env)?;
     if let Some(active) = active_profile(&bootstrap) {
         let path = PathBuf::from(active);
         check_selected_profile(env, &path).map_err(|source| ConfigError::ProfileUnavailable {
@@ -105,28 +105,51 @@ pub fn user_data_path(env: &RuntimeEnv) -> Result<PathBuf, ConfigError> {
         return Ok(path);
     }
 
+    activate_default_profile(env, bootstrap)
+}
+
+/// Make the default profile (the config dir) the saved selection. The user
+/// asks for this when the selected profile is unavailable, so that profile
+/// stays listed and can be selected again once its drive is back.
+pub fn switch_to_default_profile(env: &RuntimeEnv) -> Result<PathBuf, ConfigError> {
+    let mut bootstrap = read_bootstrap(env)?;
+    if let Some(previous) = active_profile(&bootstrap) {
+        let name = Path::new(&previous)
+            .file_name()
+            .map_or_else(|| "Profile".into(), |name| name.to_string_lossy());
+        list_profile(&mut bootstrap, &name, &previous);
+    }
+    activate_default_profile(env, bootstrap)
+}
+
+fn activate_default_profile(
+    env: &RuntimeEnv,
+    mut bootstrap: Mapping,
+) -> Result<PathBuf, ConfigError> {
     let default_profile = &env.config_dir;
     std::fs::create_dir_all(default_profile).map_err(io_err(default_profile))?;
     let default_str = path_str(default_profile);
-    bootstrap.insert("active_profile".into(), default_str.clone().into());
-    if !list_profiles(&bootstrap)
-        .iter()
-        .any(|profile| profile.path == default_str)
-    {
-        match bootstrap.get_mut("profiles") {
-            Some(Value::Sequence(profiles)) => {
-                profiles.push(profile_entry("Default", &default_str))
-            }
-            _ => {
-                bootstrap.insert(
-                    "profiles".into(),
-                    Value::Sequence(vec![profile_entry("Default", &default_str)]),
-                );
-            }
-        }
-    }
+    list_profile(&mut bootstrap, "Default", &default_str);
+    bootstrap.insert("active_profile".into(), default_str.into());
     write_bootstrap(env, &bootstrap).map_err(io_err(&env.bootstrap_file()))?;
     Ok(default_profile.clone())
+}
+
+/// Add a profile to the list unless its path is already there.
+fn list_profile(bootstrap: &mut Mapping, name: &str, path: &str) {
+    if list_profiles(bootstrap)
+        .iter()
+        .any(|profile| profile.path == path)
+    {
+        return;
+    }
+    let entry = profile_entry(name, path);
+    match bootstrap.get_mut("profiles") {
+        Some(Value::Sequence(profiles)) => profiles.push(entry),
+        _ => {
+            bootstrap.insert("profiles".into(), Value::Sequence(vec![entry]));
+        }
+    }
 }
 
 pub fn has_profile_files(path: &Path) -> bool {
@@ -240,5 +263,34 @@ mod tests {
         assert!(settings.scan.auto_scan);
         assert_eq!(std::fs::read(env.bootstrap_file()).unwrap(), bootstrap);
         assert!(!env.config_dir.join(CONFIG_FILE).exists());
+    }
+
+    #[test]
+    fn switching_to_default_keeps_the_unavailable_profile_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = RuntimeEnv::isolated(dir.path().join("omoide"));
+        let profile = dir.path().join("external");
+        let mut b = Mapping::new();
+        b.insert("active_profile".into(), path_str(&profile).into());
+        b.insert("custom".into(), 1.into());
+        write_bootstrap(&env, &b).unwrap();
+
+        assert_eq!(switch_to_default_profile(&env).unwrap(), env.config_dir);
+        // A second call changes nothing.
+        switch_to_default_profile(&env).unwrap();
+
+        let settings = crate::load_settings(&env).unwrap();
+        assert_eq!(settings.general.data_dir, env.config_dir);
+        assert!(!settings.general.presentation_mode);
+        let b = read_bootstrap(&env).unwrap();
+        assert_eq!(b.get("custom"), Some(&1.into()));
+        assert_eq!(
+            list_profiles(&b),
+            [("external", &profile), ("Default", &env.config_dir)].map(|(name, path)| Profile {
+                name: name.into(),
+                path: path_str(path),
+            })
+        );
+        assert!(!profile.exists());
     }
 }

@@ -9,7 +9,11 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Changed
 
+- The standalone server's `--temporary-profile` option is replaced by `--default-profile`, which switches to the default profile before starting.
+
 ### Fixed
+
+- When the last used profile is unavailable, for example because its drive is disconnected, Omoide now offers to switch to the default profile. Previously it opened a read-only temporary profile without access to Configuration, so there was no way to choose another profile. The unavailable profile stays in the profile list.
 
 ## [1.0.0] - 2026-12-15
 

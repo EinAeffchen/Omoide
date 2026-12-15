@@ -79,13 +79,7 @@ impl AppSettings {
                 read_only: false,
             }];
         } else {
-            g.presentation_mode = env.temporary_profile;
-        }
-        if env.temporary_profile {
-            g.media_dirs.clear();
-            self.scan.auto_scan = false;
-            self.processors.image_embedding_processor_active = false;
-            self.tagging.auto_tagging = false;
+            g.presentation_mode = false;
         }
     }
 
