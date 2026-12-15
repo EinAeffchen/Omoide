@@ -25,7 +25,9 @@ def main():
         ):
             image.resize((size, size), Image.Resampling.LANCZOS).save(PUBLIC / name, optimize=True)
         image.resize((1024, 1024), Image.Resampling.LANCZOS).save(BRAND / "app-icon.png", optimize=True)
-        image.save(BRAND / "favicon.ico", sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)])
+        # RGBA: the image crate cargo-packager uses on macOS rejects RGB PNG entries
+        # in an .ico ("The PNG is not in RGBA format!").
+        image.convert("RGBA").save(BRAND / "favicon.ico", sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)])
     shutil.copyfile(BRAND / "favicon.ico", PUBLIC / "favicon.ico")
     print("Exported Omoide browser, touch and desktop icons")
 

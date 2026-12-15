@@ -617,9 +617,11 @@ mod tests {
         let (_dir, repo) = fixture();
         let version = repo.current_version().unwrap();
         let text = fs::read_to_string(repo.lock()).unwrap();
+        // Windows checkouts (core.autocrlf, as on the hosted runners) use CRLF.
+        let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
         let stale = text.replacen(
-            &format!("name = \"xtask\"\nversion = \"{version}\""),
-            "name = \"xtask\"\nversion = \"0.0.0\"",
+            &format!("name = \"xtask\"{nl}version = \"{version}\""),
+            &format!("name = \"xtask\"{nl}version = \"0.0.0\""),
             1,
         );
         assert_ne!(stale, text);
