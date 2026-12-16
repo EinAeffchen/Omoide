@@ -11,7 +11,7 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Fixed
 
-## [1.1.1] - 2026-12-16
+## [1.1.2] - 2026-12-16
 
 ### Added
 
@@ -30,6 +30,10 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 - Autocomplete now lets you finish composing text with an input method before Enter selects a suggestion.
 - Filtering a text search by person now applies the same matching threshold as a library-wide search.
 - **Cluster Persons** now uses clearer, more frontal views to establish a person and requires a stronger match for side views. It checks for duplicate people again after assigning the remaining faces, including on repeat runs. Two separately named or curated people stay separate.
+
+## [1.1.1] - 2026-12-16
+
+- The build stopped before publication. See v1.1.2 for the changes.
 
 ## [1.1.0] - 2026-12-16
 
