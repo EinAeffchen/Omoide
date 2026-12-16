@@ -2,16 +2,15 @@
 //! merge pass (`person_merging.py`), the leftover matching pass
 //! (`face_matching.py`) and the relationship rebuild (`relationships.py`).
 //!
-//! Batches of unassigned quality faces are clustered (Chinese Whispers in
-//! the desktop build, HDBSCAN otherwise); clusters that survive the radius
-//! trim and span enough media become new persons. New persons are merged
-//! with similar ones, then every unassigned face is matched against the
-//! persons' prototypes.
+//! HDBSCAN finds candidate groups. Clear, sufficiently frontal faces establish
+//! identities. Other views can match them later. Recheck duplicates after
+//! those assignments change the centroids, before rebuilding relationships.
 
 use crate::concurrency::heavy_writer;
 use crate::media_processing::{TaskError, is_task_cancelled};
 use crate::pipeline::mark_crashed;
 use crate::processor::Context;
+use crate::processors::faces::{iou, stored_bbox_to_xyxy};
 use crate::session::Session;
 use crate::state::{clear_task_progress, set_task_progress, set_task_progress_extras};
 use indexmap::IndexMap;
@@ -21,14 +20,15 @@ use omoide_db::repo::persons;
 use omoide_db::repo::tasks::{self, status};
 use omoide_db::vectors::{StoredVector, distance_to_similarity, vector_from_stored};
 use omoide_ml::cluster::prototypes::{
-    compute_person_prototypes, match_chunk, matching_threshold, pool_video_tracks, prototype_count,
+    compute_person_prototypes, match_chunk_with_thresholds, matching_threshold, pool_video_tracks,
+    prototype_count,
 };
 use omoide_ml::cluster::{
     CwSettings, HdbscanSettings, chinese_whispers, cluster_embeddings_hdbscan,
     group_faces_by_cluster, summarize_labels,
 };
 use omoide_ml::cv::np_pairwise_sum_f32;
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 /// `_load_person_prototype_matrix`'s `per_person_cap`.
@@ -45,12 +45,23 @@ fn seed_filter(fr: &FaceRecognitionSettings) -> SeedFilter {
     }
 }
 
+/// A profile view can be a good match but a poor reference. Require the
+/// detector confidence of the strict preset and a nose in the middle half
+/// of the eye line for reference faces. Respect stricter user thresholds.
+fn reference_filter(fr: &FaceRecognitionSettings) -> SeedFilter {
+    SeedFilter {
+        min_det_score: fr.cluster_seed_min_det_score.max(0.65),
+        min_frontality: fr.cluster_seed_min_frontality.max(0.5),
+    }
+}
+
 /// Face ids and their embeddings (`n × dim`, float32 as stored).
 #[derive(Debug, Default, Clone)]
 pub struct FaceBatch {
     pub ids: Vec<i64>,
     pub embeddings: Vec<f32>,
     pub dim: usize,
+    quality: Vec<(Option<f64>, Option<f64>)>,
     last_scanned_id: Option<i64>,
     scanned: usize,
 }
@@ -71,11 +82,11 @@ pub fn fetch_faces(
 ) -> Result<FaceBatch, TaskError> {
     let rows = s.run(move |c| Box::pin(repo::unassigned_faces(c, last_id, limit, seed)))?;
     let mut batch = FaceBatch {
-        last_scanned_id: rows.last().map(|(id, _)| *id),
+        last_scanned_id: rows.last().map(|row| row.0),
         scanned: rows.len(),
         ..FaceBatch::default()
     };
-    for (id, blob) in rows {
+    for (id, blob, score, frontality) in rows {
         let Some(v) = vector_from_stored(StoredVector::Blob(&blob)) else {
             continue;
         };
@@ -93,6 +104,7 @@ pub fn fetch_faces(
             continue;
         }
         batch.ids.push(id);
+        batch.quality.push((score, frontality));
         batch.embeddings.extend(v);
     }
     Ok(batch)
@@ -109,7 +121,18 @@ pub fn fetch_faces(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClusterAlgorithm {
     Hdbscan,
+    /// Replay the original Python pipeline against its frozen fixtures.
+    ReferenceHdbscan,
     ChineseWhispers,
+}
+
+impl ClusterAlgorithm {
+    fn seed(self, fr: &FaceRecognitionSettings) -> SeedFilter {
+        match self {
+            Self::Hdbscan => reference_filter(fr),
+            Self::ReferenceHdbscan | Self::ChineseWhispers => seed_filter(fr),
+        }
+    }
 }
 
 /// `_cluster_embeddings`.
@@ -137,9 +160,51 @@ pub fn cluster_labels(
         cluster_selection_epsilon: fr.hdbscan_cluster_selection_epsilon,
         min_membership_probability: fr.hdbscan_min_membership_probability,
     };
-    cluster_embeddings_hdbscan(&batch.embeddings, n, batch.dim, &hs)
-        .map(|(labels, _)| labels)
-        .map_err(|e| TaskError::Failed(e.to_string()))
+    let (mut labels, _) = cluster_embeddings_hdbscan(&batch.embeddings, n, batch.dim, &hs)
+        .map_err(|e| TaskError::Failed(e.to_string()))?;
+    if algorithm == ClusterAlgorithm::Hdbscan {
+        // Density in the PCA projection alone does not imply that the faces
+        // agree in the original embedding space.
+        trim_unsupported_members(batch, &mut labels, fr.person_cluster_max_l2_radius);
+    }
+    Ok(labels)
+}
+
+/// Test each unit face against the direction of the *other* members.
+/// A diffuse mean can be close to zero, putting unrelated faces within a
+/// radius of 1.04. Including the member itself also hides small-group errors.
+fn trim_unsupported_members(batch: &FaceBatch, labels: &mut [i64], radius: f64) {
+    let min_cosine = (1.0 - radius * radius / 2.0) as f32;
+    let unit = omoide_ml::cluster::normalize_rows(&batch.embeddings, batch.dim);
+    let row = |i: usize| &unit[i * batch.dim..(i + 1) * batch.dim];
+    for (_, mut members) in group_faces_by_cluster(labels, &batch.ids).into_values() {
+        for _ in 0..5 {
+            let mut sum = vec![0.0; batch.dim];
+            for &i in &members {
+                for (s, x) in sum.iter_mut().zip(row(i)) {
+                    *s += x;
+                }
+            }
+            let before = members.len();
+            members.retain(|&i| {
+                let mut dot = 0.0;
+                let mut norm_sq = 0.0;
+                for (s, x) in sum.iter().zip(row(i)) {
+                    let other = s - x;
+                    dot += x * other;
+                    norm_sq += other * other;
+                }
+                let keep = norm_sq > 0.0 && dot >= min_cosine * norm_sq.sqrt();
+                if !keep {
+                    labels[i] = -1;
+                }
+                keep
+            });
+            if members.len() == before || members.len() < 2 {
+                break;
+            }
+        }
+    }
 }
 
 /// `embeddings.mean(axis=0)` in float32 (rows accumulate in order).
@@ -398,29 +463,95 @@ pub fn py_int_set_order(values: impl IntoIterator<Item = i64>) -> Vec<i64> {
     table.into_iter().flatten().collect()
 }
 
-/// `_merge_person_pair` + `merge_person_into`: the person with more
-/// appearances (the first on a tie) absorbs the other. Returns the kept id.
-fn merge_pair(s: &mut Session, id_a: i64, id_b: i64) -> Result<Option<i64>, TaskError> {
+/// Preserve a curated person, otherwise keep the larger person.
+fn merge_pair(
+    s: &mut Session,
+    id_a: i64,
+    id_b: i64,
+    protect_curated: bool,
+) -> Result<Option<i64>, TaskError> {
     if id_a == id_b {
         return Ok(None);
     }
     Ok(s.tx(move |c| {
         Box::pin(async move {
-            let Some((count_a, count_b)) =
-                repo::merge_appearance_counts(&mut *c, id_a, id_b).await?
-            else {
+            let pair = repo::merge_priority(&mut *c, id_a, id_b).await?;
+            let &[(a, curated_a, count_a), (b, curated_b, count_b)] = pair.as_slice() else {
                 return Ok(None);
             };
-            let (keep, drop) = if count_b > count_a {
-                (id_b, id_a)
+            let prefer_b = if !protect_curated {
+                count_b > count_a
+            } else if curated_a && curated_b {
+                return Ok(None);
             } else {
-                (id_a, id_b)
+                (curated_b, count_b) > (curated_a, count_a)
             };
+            let (keep, drop) = if prefer_b { (b, a) } else { (a, b) };
             Ok(persons::merge_person_into(&mut *c, drop, keep)
                 .await?
                 .then_some(keep))
         })
     })?)
+}
+
+/// Older scans stored original-pixel boxes. A repeat detection can be in
+/// working-image pixels instead. Only actual co-appearances veto a merge.
+fn same_detection(a: Option<&str>, b: Option<&str>, size: Option<i64>, threshold: f64) -> bool {
+    let (Some(a), Some(b)) = (stored_bbox_to_xyxy(a), stored_bbox_to_xyxy(b)) else {
+        return false;
+    };
+    if iou(&a, &b) > threshold {
+        return true;
+    }
+    let limit = i64::from(omoide_media::frames::PROCESSING_MAX_DIM);
+    let Some(size) = size.filter(|&n| n > limit) else {
+        return false;
+    };
+    let scale =
+        |bbox: [i64; 4]| bbox.map(|n| (n as f64 * limit as f64 / size as f64).round() as i64);
+    iou(&scale(a), &b) > threshold || iou(&a, &scale(b)) > threshold
+}
+
+#[derive(Default)]
+struct MergeEvidence {
+    sum: Vec<f32>,
+    media: HashSet<i64>,
+}
+
+impl MergeEvidence {
+    fn add(&mut self, vector: &[f32]) {
+        if self.sum.is_empty() {
+            self.sum.resize(vector.len(), 0.0);
+        }
+        for (s, x) in self.sum.iter_mut().zip(vector) {
+            *s += x;
+        }
+    }
+
+    fn load(
+        s: &mut Session,
+        fr: &FaceRecognitionSettings,
+    ) -> Result<HashMap<i64, Self>, TaskError> {
+        let seed = reference_filter(fr);
+        let rows = s.run(move |c| Box::pin(repo::merge_evidence(c, seed)))?;
+        let mut people = HashMap::<i64, Self>::new();
+        for (id, media, blob) in rows {
+            if let Some(v) = persons::unit_vector(&blob) {
+                let person = people.entry(id).or_default();
+                person.add(&v);
+                person.media.insert(media);
+            }
+        }
+        // Multiple frames of one video aren't independent confirmation.
+        people.retain(|_, person| person.media.len() >= fr.person_min_media_count.max(2) as usize);
+        Ok(people)
+    }
+
+    fn agrees(&self, other: &Self, threshold: f64) -> bool {
+        let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
+        let norm = (dot(&self.sum, &self.sum) * dot(&other.sum, &other.sum)).sqrt();
+        norm > 0.0 && dot(&self.sum, &other.sum) >= threshold as f32 * norm
+    }
 }
 
 /// Similarity (percentage points) below the threshold that still runs the
@@ -526,20 +657,30 @@ impl CentroidCache {
     }
 }
 
-/// `merge_similar_persons(task_id, candidates)`: each candidate is merged
-/// into the first of its `person_merge_search_k` nearest persons whose
-/// centroid similarity reaches `person_merge_percent_similarity`; the kept
-/// person is queued again. Returns the merge count.
-pub fn merge_similar_persons(
+/// Check all independently supported identities, requeuing the survivor
+/// after each merge. Only Python replays limit the queue to new people.
+fn merge_similar_persons(
     s: &mut Session,
     fr: &FaceRecognitionSettings,
     task_id: &str,
-    candidates: &[i64],
+    reference_candidates: Option<&[i64]>,
 ) -> Result<usize, TaskError> {
     let threshold = fr.person_merge_percent_similarity as f64;
     let search_k = fr.person_merge_search_k.max(1);
-    let mut queue: VecDeque<i64> = py_int_set_order(candidates.iter().copied()).into();
     set_task_progress(task_id, None, Some("merging_similar_persons"));
+    if is_task_cancelled(s, task_id) {
+        return Ok(0);
+    }
+    let (mut queue, mut evidence): (VecDeque<i64>, _) = if let Some(ids) = reference_candidates {
+        (py_int_set_order(ids.iter().copied()).into(), None)
+    } else {
+        let people = MergeEvidence::load(s, fr)?;
+        let mut ids: Vec<_> = people.keys().copied().collect();
+        ids.sort_unstable();
+        (ids.into(), Some(people))
+    };
+    let support_threshold = matching_threshold(fr.existing_person_cosine_threshold, threshold);
+    tracing::info!("Checking {} people for duplicate clusters", queue.len());
     let mut total_merged = 0usize;
     if queue.is_empty() {
         return Ok(0);
@@ -571,7 +712,11 @@ pub fn merge_similar_persons(
         if is_task_cancelled(s, task_id) {
             return Ok(total_merged);
         }
-        if !s.run(move |c| Box::pin(repo::person_exists(c, person_id)))? {
+        if evidence
+            .as_ref()
+            .is_some_and(|e| !e.contains_key(&person_id))
+            || !s.run(move |c| Box::pin(repo::person_exists(c, person_id)))?
+        {
             continue;
         }
         let rows = if !centroids.contains(person_id) {
@@ -598,7 +743,35 @@ pub fn merge_similar_persons(
             if distance_to_similarity(distance) < threshold {
                 continue;
             }
-            if let Some(keep) = merge_pair(s, person_id, candidate)? {
+            if let Some(e) = &evidence {
+                let Some(other) = e.get(&candidate) else {
+                    continue;
+                };
+                let own = &e[&person_id];
+                if !own.agrees(other, support_threshold) {
+                    continue;
+                }
+                let shared: Vec<_> = own.media.intersection(&other.media).copied().collect();
+                if !shared.is_empty() {
+                    let seed = reference_filter(fr);
+                    let pairs = s.run(move |c| {
+                        Box::pin(async move {
+                            repo::shared_frame_boxes(c, person_id, candidate, &shared, seed).await
+                        })
+                    })?;
+                    if pairs.iter().any(|(a, b, size)| {
+                        !same_detection(
+                            a.as_deref(),
+                            b.as_deref(),
+                            *size,
+                            fr.rerun_face_iou_dedupe_threshold,
+                        )
+                    }) {
+                        continue;
+                    }
+                }
+            }
+            if let Some(keep) = merge_pair(s, person_id, candidate, evidence.is_some())? {
                 let dropped = if keep == person_id {
                     candidate
                 } else {
@@ -606,6 +779,12 @@ pub fn merge_similar_persons(
                 };
                 centroids.remove(dropped);
                 centroids.reload(s, keep)?;
+                if let Some(e) = &mut evidence {
+                    let removed = e.remove(&dropped).unwrap();
+                    let retained = e.get_mut(&keep).unwrap();
+                    retained.add(&removed.sum);
+                    retained.media.extend(removed.media);
+                }
                 total_merged += 1;
                 queue.push_front(keep);
                 progress(processed, queue.len(), total_merged);
@@ -618,7 +797,7 @@ pub fn merge_similar_persons(
         }
     }
     if total_merged > 0 {
-        tracing::info!("Merged {total_merged} newly created person clusters after targeted pass");
+        tracing::info!("Merged {total_merged} similar person clusters");
     }
     Ok(total_merged)
 }
@@ -632,20 +811,23 @@ pub struct Prototypes {
 }
 
 /// `_load_person_prototype_matrix`: up to 64 unit embeddings per person
-/// (quality faces, or all faces for persons without usable quality ones),
+/// (only the Python reference falls back to low-quality faces),
 /// reduced to `min(person_matching_max_prototypes, max(1, n // 4))`
 /// prototypes.
-pub fn load_prototypes(
+fn load_prototypes(
     s: &mut Session,
     fr: &FaceRecognitionSettings,
+    algorithm: ClusterAlgorithm,
 ) -> Result<Prototypes, TaskError> {
-    let seed = seed_filter(fr);
+    let seed = algorithm.seed(fr);
     let rows = s.run(move |c| Box::pin(repo::assigned_face_embeddings(c, seed)))?;
     let mut quality: IndexMap<i64, Vec<Vec<f32>>> = IndexMap::new();
     let mut fallback: IndexMap<i64, Vec<Vec<f32>>> = IndexMap::new();
     for (person_id, blob, is_quality) in rows {
         let target = if is_quality {
             &mut quality
+        } else if algorithm == ClusterAlgorithm::Hdbscan {
+            continue;
         } else {
             &mut fallback
         };
@@ -699,12 +881,13 @@ pub fn load_prototypes(
 ///
 /// Fix F121: the matched persons' `appearance_count` is recalculated
 /// (Python leaves it at the clustering count).
-pub fn match_unassigned_to_existing(
+fn match_unassigned_to_existing(
     s: &mut Session,
     fr: &FaceRecognitionSettings,
     task_id: &str,
     batch: &FaceBatch,
     protos: &Prototypes,
+    algorithm: ClusterAlgorithm,
 ) -> Result<(Vec<i64>, bool), TaskError> {
     if batch.ids.is_empty() {
         return Ok((Vec::new(), false));
@@ -729,9 +912,20 @@ pub fn match_unassigned_to_existing(
         .enumerate()
         .map(|(i, id)| (*id, i))
         .collect();
+    let seed = algorithm.seed(fr);
+    let weak = |i: usize| {
+        let (score, frontality) = batch.quality[i];
+        algorithm == ClusterAlgorithm::Hdbscan
+            && (score.is_some_and(|s| s < seed.min_det_score)
+                || frontality.is_some_and(|f| f < seed.min_frontality))
+    };
+    // A side view must pass on its own. Don't let a pooled video track
+    // supply the missing evidence or contaminate another frame's match.
     let mut videos: IndexMap<i64, Vec<(usize, f64)>> = IndexMap::new();
     for (face_id, media_id, ts) in frames {
-        if let Some(&p) = position.get(&face_id) {
+        if let Some(&p) = position.get(&face_id)
+            && !weak(p)
+        {
             videos.entry(media_id).or_default().push((p, ts));
         }
     }
@@ -741,6 +935,7 @@ pub fn match_unassigned_to_existing(
         fr.existing_person_cosine_threshold,
         fr.person_merge_percent_similarity as f64,
     );
+    let weak_threshold = threshold.max(fr.person_merge_percent_similarity as f64 / 100.0);
     let d = batch.dim;
     let total = batch.ids.len();
     let mut unassigned = Vec::new();
@@ -760,12 +955,18 @@ pub fn match_unassigned_to_existing(
             cancelled = true;
             break;
         }
-        let matched = match_chunk(
+        let matched = match_chunk_with_thresholds(
             &pooled[start * d..end * d],
             d,
             &protos.person_ids,
             &protos.matrix,
-            threshold,
+            |i| {
+                if weak(start + i) {
+                    weak_threshold
+                } else {
+                    threshold
+                }
+            },
             fr.existing_person_min_cosine_margin,
         );
         for (face_id, person) in batch.ids[start..end].iter().zip(matched) {
@@ -810,18 +1011,19 @@ pub fn match_unassigned_to_existing(
 /// `match_remaining_single_faces`: every unassigned face (any quality) is
 /// matched against the prototypes loaded once. Its work is added to the
 /// seed phase's counters. Returns (matched, scanned, cancelled).
-pub fn match_remaining_single_faces(
+fn match_remaining_single_faces(
     s: &mut Session,
     fr: &FaceRecognitionSettings,
     task_id: &str,
     batch_size: i64,
+    algorithm: ClusterAlgorithm,
 ) -> Result<(usize, usize, bool), TaskError> {
     set_task_progress(
         task_id,
         Some("starting leftover single-face pass"),
         Some("matching_known_persons"),
     );
-    let protos = load_prototypes(s, fr)?;
+    let protos = load_prototypes(s, fr, algorithm)?;
     let remaining = s.run(|c| Box::pin(repo::count_unassigned(c, None)))?;
     add_total(s, task_id, remaining)?;
     let (mut scanned_total, mut matched_total) = (0usize, 0usize);
@@ -833,7 +1035,8 @@ pub fn match_remaining_single_faces(
             break;
         };
         last_id = last;
-        let (still, stopped) = match_unassigned_to_existing(s, fr, task_id, &batch, &protos)?;
+        let (still, stopped) =
+            match_unassigned_to_existing(s, fr, task_id, &batch, &protos, algorithm)?;
         cancelled = stopped || is_task_cancelled(s, task_id);
         let scanned = batch.scanned;
         scanned_total += scanned;
@@ -905,7 +1108,7 @@ pub fn run_person_clustering_with(
     algorithm: ClusterAlgorithm,
 ) -> Result<(), TaskError> {
     let fr = &ctx.settings.face_recognition;
-    let seed = seed_filter(fr);
+    let seed = algorithm.seed(fr);
     let id = task_id.to_string();
     let total = s.run(move |c| {
         Box::pin(async move {
@@ -1006,21 +1209,29 @@ pub fn run_person_clustering_with(
             Some("clustering_batches"),
         );
     }
-    tracing::info!(
-        "Starting merge of similar persons ({} candidates)",
-        new_persons.len()
-    );
-    merge_similar_persons(s, fr, task_id, &new_persons)?;
+    // Resolve old splits before loading prototypes so two copies of one
+    // person don't compete for the same face in the runner-up margin test.
+    let reference_candidates =
+        (algorithm != ClusterAlgorithm::Hdbscan).then_some(new_persons.as_slice());
+    merge_similar_persons(s, fr, task_id, reference_candidates)?;
     if is_task_cancelled(s, task_id) {
         tracing::info!("Clustering task {task_id} cancelled before leftover matching.");
         return finalize_cancelled(s, task_id);
     }
     tracing::info!("Starting leftover single-face match pass after clustering");
-    let (matched, scanned, cancelled) = match_remaining_single_faces(s, fr, task_id, batch_size)?;
+    let (matched, scanned, cancelled) =
+        match_remaining_single_faces(s, fr, task_id, batch_size, algorithm)?;
     tracing::info!("Leftover single-face pass finished: scanned={scanned} matched={matched}");
     if cancelled || is_task_cancelled(s, task_id) {
         tracing::info!("Clustering task {task_id} cancelled during matching phase.");
         return finalize_cancelled(s, task_id);
+    }
+    if algorithm == ClusterAlgorithm::Hdbscan && matched > 0 {
+        // Leftover matching rebuilt centroids, possibly crossing the threshold.
+        merge_similar_persons(s, fr, task_id, None)?;
+        if is_task_cancelled(s, task_id) {
+            return finalize_cancelled(s, task_id);
+        }
     }
     set_task_progress(task_id, None, Some("rebuilding_relationships"));
     rebuild_person_relationships(s)?;
@@ -1043,6 +1254,19 @@ pub fn cluster_persons(s: &mut Session, ctx: &Context, task_id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn radius_requires_support_from_other_faces_in_original_space() {
+        let batch = FaceBatch {
+            ids: vec![1, 2, 3, 4, 5],
+            embeddings: vec![1., 0., 1., 0., 0., 1., 1., 0., 0., 1.],
+            dim: 2,
+            ..FaceBatch::default()
+        };
+        let mut labels = [0, 0, 0, 1, 1];
+        trim_unsupported_members(&batch, &mut labels, 1.04);
+        assert_eq!(labels, [0, 0, -1, -1, -1]);
+    }
 
     /// The pre-check passes anything the exact query could merge: pairs
     /// within the margin below the threshold, non-finite values, length

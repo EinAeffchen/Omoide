@@ -205,7 +205,16 @@ fn ConfigurationForm() -> Element {
                     "face_recognition"=>rsx!{sections::FaceSettings{draft,errors,definitions:definitions.iter().filter(|f|f.section=="face_recognition").cloned().collect(),mode:face_mode,revision:revision()}},
                     "processors"=>rsx!{sections::Processors{draft,errors,definitions:definitions.iter().filter(|f|f.processor).cloned().collect()}},
                     _=>rsx!{if tab()=="general"{p{{crate::i18n::tr("Read Only (Presentation Mode) is controlled by the server environment. Current: {0}.", &[("0", presentation.to_string())])}}if !docker{sections::MediaDirectories{draft,acknowledged}}}
-                        if tab()=="ai"{clip::ClipSettings{blocked:tasks_blocked}}
+                        if tab()=="ai"{
+                            clip::ClipSettings{blocked:tasks_blocked}
+                            section{class:"settings-fields",
+                                h2{{crate::i18n::t("Text search strictness")}}
+                                p{class:"setting-help",{crate::i18n::t("Higher values return fewer matches. Leave a field empty to use the model default shown.")}}
+                                for model in omoide_types::ClipModel::ALL {
+                                    clip::SearchOverride{key:"{model}-{revision()}",model,draft,errors}
+                                }
+                            }
+                        }
                         div{class:"settings-fields",for field in definitions.iter().filter(|f|!f.processor && f.section==tab() && model::show_field(f,&config,&face_mode())){fields::SettingField{key:"{field.key}-{revision()}",field:field.clone(),draft,errors}}}
                         if tab()=="video"{sections::VideoOptions{draft}}
                         if tab()=="tagging" && config["tagging"]["backend"]=="hybrid"{sections::RamStatus{enabled:config["tagging"]["auto_tagging"]==true && config["tagging"]["ram_model_path"].as_str().is_none_or(|v|v.trim().is_empty())}}

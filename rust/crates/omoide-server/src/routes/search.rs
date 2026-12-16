@@ -421,7 +421,6 @@ pub async fn search_combined(
     } else {
         Vec::new()
     };
-    let max_dist = 2.0 - state.settings().ai.min_search_dist;
 
     tracing::debug!("SEARCH TEXT: {search_text}");
     if search_text.is_empty() && !person_ids.is_empty() {
@@ -453,6 +452,7 @@ pub async fn search_combined(
         }));
     }
     let (index, generation) = active_index(&state, &mut c).await?;
+    let max_dist = state.settings().ai.search_max_distance(index.model);
     let media_table = index.media();
     let cursor = index_cursor(cursor, &generation)?;
     let vec_blob = encode_text(&state, index, search_text).await?;
@@ -464,12 +464,12 @@ pub async fn search_combined(
             None => (0.0, 0),
         };
         let rows: Vec<(i64, f64)> = if !person_ids.is_empty() {
-            // exact cosine over the persons' media
+            // Match vec0's L2 metric, including the relevance cursor.
             let media_filter = person_media_filter_sql(&person_ids);
             tracing::debug!("{media_filter}");
             sqlx::query_as(AssertSqlSafe(format!(
                 "SELECT media_id, distance FROM ( SELECT me.media_id, \
-                 vec_distance_cosine(me.embedding, ?) AS distance FROM {media_table} me \
+                 vec_distance_L2(me.embedding, ?) AS distance FROM {media_table} me \
                  WHERE me.media_id IN ( {media_filter} ) ) ranked \
                  WHERE distance < ? AND (distance > ? OR (distance = ? AND media_id > ?)) \
                  ORDER BY distance, media_id LIMIT ?"
@@ -527,7 +527,7 @@ pub async fn search_combined(
         sqlx::query_scalar(AssertSqlSafe(format!(
             "SELECT me.media_id FROM {media_table} me \
              WHERE me.media_id IN ( {media_filter} ) \
-             AND vec_distance_cosine(me.embedding, ?) < ?"
+             AND vec_distance_L2(me.embedding, ?) < ?"
         )))
         .bind(&vec_blob)
         .bind(max_dist)
@@ -620,8 +620,8 @@ pub async fn search_scenes(
     if search_text.is_empty() {
         return empty();
     }
-    let max_dist = 2.0 - state.settings().ai.min_search_dist;
     let (index, generation) = active_index(&state, &mut c).await?;
+    let max_dist = state.settings().ai.search_max_distance(index.model);
     let scene_table = index.scenes();
     let cursor = index_cursor(cursor, &generation)?;
     // "<distance>_<scene_id>"
@@ -635,7 +635,7 @@ pub async fn search_scenes(
         let media_filter = person_media_filter_sql(&person_ids);
         sqlx::query_as(AssertSqlSafe(format!(
             "SELECT scene_id, media_id, distance FROM ( SELECT se.scene_id, se.media_id, \
-             vec_distance_cosine(se.embedding, ?) AS distance FROM {scene_table} se \
+             vec_distance_L2(se.embedding, ?) AS distance FROM {scene_table} se \
              WHERE se.media_id IN ( {media_filter} ) ) ranked \
              WHERE distance < ? AND (distance > ? OR (distance = ? AND scene_id > ?)) \
              ORDER BY distance, scene_id LIMIT ?"

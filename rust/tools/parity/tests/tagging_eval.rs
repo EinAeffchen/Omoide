@@ -272,6 +272,207 @@ fn scores_of(matrix: ArrayView2<f32>, features: &[Array2<f32>]) -> Array2<f64> {
     out
 }
 
+// Whole-word mentions in COCO 2017 validation captions. These are positive
+// examples only. An omitted word does not make the photograph a negative.
+const SCENES: &[(&str, &[u32])] = &[
+    ("beach", &[50326, 186938, 365208, 511398]),
+    ("mountain", &[141821]),
+    (
+        "group of people",
+        &[66231, 98287, 163314, 238410, 303653, 420069, 540414],
+    ),
+    (
+        "food",
+        &[
+            17714, 66231, 141821, 173371, 226903, 236592, 523811, 530061, 530624, 535253, 540414,
+        ],
+    ),
+    (
+        "city",
+        &[
+            15517, 138639, 184611, 249219, 338625, 350003, 356387, 373353, 380706, 381971, 411938,
+            412894, 413689, 423617, 443498, 463522, 531134,
+        ],
+    ),
+    ("park", &[15517, 87144, 88265, 197870, 222235, 459153]),
+    ("restaurant", &[66231, 405691, 564336]),
+    ("kitchen", &[45229, 66231, 111036, 221708, 424349]),
+    ("tree", &[87144, 88265, 117374, 309452, 374551, 561009]),
+    ("child", &[87144, 530061]),
+    (
+        "field",
+        &[
+            49269, 98287, 197870, 252216, 259690, 369081, 380203, 419201, 420069,
+        ],
+    ),
+    ("baseball", &[98287, 259690, 420069]),
+    ("tennis", &[37988, 98853, 229849, 410650]),
+];
+
+fn report(name: &str, m: Metrics) {
+    println!(
+        "{name}: TP={} FP={} FN={} precision={:.3} recall={:.3} F1={:.3}",
+        m.tp,
+        m.fp,
+        m.fn_,
+        m.tp as f64 / (m.tp + m.fp).max(1) as f64,
+        m.tp as f64 / (m.tp + m.fn_).max(1) as f64,
+        m.f1()
+    );
+}
+
+/// Offline comparison, outside the historical Python parity gate. Reuse one
+/// center pass per model and the same RAM++ scores for every comparison.
+#[test]
+#[ignore = "scores all cached CLIP models on the tagging lab"]
+fn model_calibration() {
+    use omoide_config::{ClipModel, TaggingSettings};
+    use omoide_ml::clip::{index_model_dir, model_dir};
+    let lab = lab_dir().expect("set OMOIDE_TAGGING_LAB");
+    let data: Predictions = read_json(&lab.join("validation-predictions.json"));
+    let labels = Array2::from_shape_fn((data.files.len(), data.tags.len()), |(r, c)| {
+        data.labels[r][c]
+    });
+    let ram_file = lab.join("ram-cpu-fp16-scores.npy");
+    let ram: Array2<f64> = if ram_file.exists() {
+        read_npy(ram_file).unwrap()
+    } else {
+        to_array(&data.scores["ram-hybrid"])
+    };
+    let ram_presets = tagging::ram_presets("ram++:vision_model_fp16.onnx:428548973");
+    let ram_cuts: Vec<_> = data
+        .tags
+        .iter()
+        .map(|tag| ram_presets.iter().find(|(k, _)| tag == k).map(|(_, v)| *v))
+        .collect();
+    let gpu = std::env::var("OMOIDE_EVAL_PREFER_GPU").is_ok_and(|v| v == "1");
+    let mut scored = 0;
+    for model in ClipModel::ALL {
+        if std::env::var("OMOIDE_EVAL_CLIP_REPO").is_ok_and(|repo| repo != model.hf_repo()) {
+            continue;
+        }
+        let Some(dir) = [
+            index_model_dir(model, &models_dir()),
+            model_dir(model.hf_repo(), &models_dir()),
+        ]
+        .into_iter()
+        .find(|d| d.join("textual/model.onnx").is_file() && d.join("visual/model.onnx").is_file()) else {
+            println!("Skipping uncached {model}");
+            continue;
+        };
+        let encoder = ClipEncoder::new(&dir, gpu).unwrap();
+        let detector = tagging::TagDetector::for_index(
+            &data.tags,
+            &TaggingSettings::default(),
+            model.model_name(),
+            &format!("{model}/1"),
+            &encoder,
+            || unreachable!(),
+        )
+        .unwrap();
+        let names: Vec<_> = data.tags.iter().map(String::as_str).collect();
+        let phrases: Vec<_> = names.iter().map(|t| format!("a photo of a {t}")).collect();
+        let queries = encoder
+            .encode_texts(
+                &names
+                    .iter()
+                    .copied()
+                    .chain(phrases.iter().map(String::as_str))
+                    .chain(SCENES.iter().map(|(name, _)| *name))
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+        let start = std::time::Instant::now();
+        let mut features = Vec::new();
+        for (r, file) in data.files.iter().enumerate() {
+            let folder = if data.train.contains(&r) {
+                "coco128/images/train2017"
+            } else {
+                "validation"
+            };
+            let image = load_rgb(&lab.join(folder).join(file));
+            features.push(encoder.encode_images(&[image]).unwrap());
+        }
+        println!(
+            "{model} center images: {:.1}s",
+            start.elapsed().as_secs_f64()
+        );
+        let search = scores_of(queries.view(), &features);
+        let scores = scores_of(detector.matrix.view(), &features);
+        let mut predictions = BTreeMap::new();
+        let recommended = 1.0 - (2.0 - model.search_default()).powi(2) / 2.0;
+        for step in 60..=90 {
+            let setting = f64::from(step) / 100.0;
+            let cutoff = 1.0 - (2.0 - setting).powi(2) / 2.0;
+            for (kind, offset) in [("plain", 0), ("phrase", names.len())] {
+                predictions.insert(
+                    format!("{kind} {step}"),
+                    Array2::from_shape_fn(labels.dim(), |(r, c)| search[(r, c + offset)] > cutoff),
+                );
+            }
+        }
+        let training = holdout(&predictions, &labels, &data.train);
+        for kind in ["plain", "phrase"] {
+            let (key, m) = training
+                .iter()
+                .filter(|(k, _)| k.starts_with(kind))
+                .max_by(|a, b| a.1.f1().total_cmp(&b.1.f1()))
+                .unwrap();
+            report(&format!("best training {key}"), *m);
+        }
+        let mut hits = 0;
+        let mut total = 0;
+        for (i, (_, ids)) in SCENES.iter().enumerate() {
+            for id in *ids {
+                let file = format!("{id:012}.jpg");
+                let r = *data.test.iter().find(|&&r| data.files[r] == file).unwrap();
+                hits += usize::from(search[(r, 2 * names.len() + i)] > recommended);
+                total += 1;
+            }
+        }
+        println!("Caption positives at default: {hits}/{total}");
+        for target in [0.80, 0.85, 0.90] {
+            let training: Vec<_> = data
+                .train
+                .iter()
+                .flat_map(|&r| (0..names.len()).map(move |c| (r, c)))
+                .collect();
+            let (s, l): (Vec<_>, Vec<_>) = training.iter().map(|&i| (scores[i], labels[i])).unzip();
+            let base = tagging::fit_tag_threshold(&s, &l, 0.20, target, 4);
+            let cuts: Vec<_> = (0..names.len())
+                .map(|c| {
+                    let (s, l): (Vec<_>, Vec<_>) = data
+                        .train
+                        .iter()
+                        .map(|&r| (scores[(r, c)], labels[(r, c)]))
+                        .unzip();
+                    tagging::fit_tag_threshold(&s, &l, base, target, 4)
+                })
+                .collect();
+            println!("fit {target} {:?}: {cuts:.7?}", names);
+            predictions.insert(
+                format!("fit {target}"),
+                Array2::from_shape_fn(labels.dim(), |(r, c)| scores[(r, c)] > cuts[c]),
+            );
+        }
+        let clip = Array2::from_shape_fn(labels.dim(), |(r, c)| {
+            scores[(r, c)] > f64::from(detector.thresholds[c])
+        });
+        let hybrid = Array2::from_shape_fn(labels.dim(), |(r, c)| match ram_cuts[c] {
+            Some(t) if ram[(r, c)].is_finite() => ram[(r, c)] > t,
+            _ => clip[(r, c)],
+        });
+        predictions.insert("CLIP fixed".into(), scores.mapv(|s| s > 0.20));
+        predictions.insert("CLIP preset".into(), clip);
+        predictions.insert("RAM++ hybrid".into(), hybrid);
+        for (key, m) in holdout(&predictions, &labels, &data.test) {
+            report(&key, m);
+        }
+        scored += 1;
+    }
+    assert!(scored > 0, "no cached models selected");
+}
+
 #[test]
 #[ignore = "loads CLIP and RAM++ and encodes 267 images; run with --ignored"]
 fn tagging_accuracy_not_worse_than_python() {

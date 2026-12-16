@@ -216,10 +216,12 @@ impl AutoTagger {
         let mode = st.tagging.photo_views;
         let recipe = feature_recipe(&self.recipe_model()?, mode);
         let cached = s.run(move |c| Box::pin(async move { repo::feature(c, id).await }))?;
+        let changed_file = cached
+            .as_ref()
+            .is_some_and(|f| f.source_mtime_ns != mtime_ns || f.source_size != size);
         if let Some(f) = &cached
             && f.recipe == recipe
-            && f.source_mtime_ns == mtime_ns
-            && f.source_size == size
+            && !changed_file
         {
             let vectors = vectors_from_blob(&f.vectors, f.dimension)?;
             return Ok(Features {
@@ -228,10 +230,10 @@ impl AutoTagger {
             });
         }
         // Center mode is the exact search view, so reuse an existing
-        // embedding when the file has not changed since it was indexed.
+        // embedding even after switching indexes or changing the crop mode.
         let mut vectors = None;
         if mode == PhotoViews::Center
-            && cached.is_none()
+            && !changed_file
             && local_timestamp(&media.inserted_at)
                 .is_some_and(|ts| mtime_ns as f64 / 1e9 <= ts + 1.0)
             && let Some(stored) = stored_vectors(s, index, id, false)?
@@ -251,8 +253,12 @@ impl AutoTagger {
                         &owned.rgb
                     }
                 };
-                let views = make_tag_views(rgb, mode);
-                self.encoder(ctx)?.encode_images(&views)?
+                let encoder = self.encoder(ctx)?;
+                if mode == PhotoViews::Center {
+                    encoder.encode_images(std::slice::from_ref(rgb))?
+                } else {
+                    encoder.encode_images(&make_tag_views(rgb, mode))?
+                }
             }
         };
         let blob = vectors_to_blob(&vectors);
@@ -269,7 +275,6 @@ impl AutoTagger {
                 ram_scores: None,
             },
             Some(mut f) => {
-                let changed_file = f.source_mtime_ns != mtime_ns || f.source_size != size;
                 f.recipe = recipe;
                 f.source_mtime_ns = mtime_ns;
                 f.source_size = size;
@@ -317,7 +322,12 @@ impl AutoTagger {
                 .unwrap_or_default(),
             _ => Map::new(),
         };
-        if !labels.iter().all(|l| cached.contains_key(l)) {
+        let missing: Vec<_> = labels
+            .iter()
+            .filter(|label| !cached.get(*label).is_some_and(Value::is_number))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
             let owned;
             let rgb = match scenes {
                 Scenes::Photo(photo) => &photo.rgb,
@@ -327,8 +337,7 @@ impl AutoTagger {
                     &owned.rgb
                 }
             };
-            let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-            for (label, score) in ram.predict(rgb, &refs)? {
+            for (label, score) in ram.predict(rgb, &missing)? {
                 cached.insert(label, Value::from(f64::from(score)));
             }
             if let Some(mut f) = cache {
@@ -357,12 +366,18 @@ impl AutoTagger {
         let st = Arc::clone(&ctx.settings);
         let clip = self.encoder(ctx)?;
         let models_dir = ctx.models_dir();
-        let mut detector =
-            TagDetector::new(tags, &st.tagging, &self.recipe_model()?, &*clip, || {
+        let mut detector = TagDetector::for_index(
+            tags,
+            &st.tagging,
+            self.index()?.model.model_name(),
+            &self.recipe_model()?,
+            &*clip,
+            || {
                 let path =
                     resolve_ram_model_path(st.tagging.ram_model_path.as_deref(), &models_dir)?;
                 RamTagger::new(&path, st.processors.prefer_gpu)
-            })?;
+            },
+        )?;
         if st.tagging.learn_from_feedback {
             let recipe = detector.recipe.clone();
             let rows =

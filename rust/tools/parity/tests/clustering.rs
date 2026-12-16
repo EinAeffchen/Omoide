@@ -299,12 +299,17 @@ fn clustering_matches_python() {
         let exact = algorithm == "cw";
         let mut sink = Vec::new();
         let data_dir = tempfile::tempdir().unwrap();
-        let db = Db::open(
+        let mut db = Db::open(
             &out.join("base.db"),
             &meta["config"],
             data_dir.path(),
             run["is_binary"].as_bool().unwrap(),
         );
+        // These snapshots describe Python's original seeding, radius and
+        // matching rules. Full identification scoring uses production HDBSCAN.
+        if db.algorithm == ClusterAlgorithm::Hdbscan {
+            db.algorithm = ClusterAlgorithm::ReferenceHdbscan;
+        }
         for step in run["steps"].as_array().unwrap() {
             let name = format!("{algorithm}/{}", step["name"].as_str().unwrap());
             let mut hard: Vec<String> = Vec::new();

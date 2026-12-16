@@ -1,4 +1,7 @@
 {
+  "Enter a number from 0 to 2.": "0 から 2 までの数値を入力してください。",
+  "Higher values return fewer matches. Leave a field empty to use the model default shown.": "値を高くすると検索結果が少なくなります。空欄にすると、表示されているモデルの既定値が使われます。",
+  "Text search strictness": "テキスト検索の厳密さ",
   " (all files)": "（すべてのファイル）",
   " + {0} more": " ほか{0}件",
   " · Blur {0}": " · ぼけ{0}",

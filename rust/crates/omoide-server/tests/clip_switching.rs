@@ -19,6 +19,10 @@ struct Profile {
 
 impl Profile {
     async fn new(cache: Option<PathBuf>) -> Self {
+        Self::with_search(cache, Some(0.0)).await
+    }
+
+    async fn with_search(cache: Option<PathBuf>, cutoff: Option<f64>) -> Self {
         let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../out");
         std::fs::create_dir_all(&out).unwrap();
         let dir = tempfile::Builder::new()
@@ -28,7 +32,9 @@ impl Profile {
         let mut settings = AppSettings::default();
         settings.general.data_dir = dir.path().to_owned();
         settings.general.config_dir = cache.unwrap_or_else(|| dir.path().join("config"));
-        settings.ai.min_search_dist = 0.0;
+        for model in ClipModel::ALL {
+            settings.ai.set_search_override(model, cutoff);
+        }
         settings.ai.min_similarity_dist = 0.0;
         settings.processors.prefer_gpu = false;
         let pool = omoide_db::connect(&settings.general.database_path())
@@ -199,6 +205,91 @@ async fn recovery_requires_confirmation_and_cancel_keeps_the_active_index() {
     let (_, catalog) = f.json("GET", "/api/config/clip", Value::Null).await;
     assert_eq!(catalog["active"], json!(original));
     assert_eq!(catalog["pending"]["status"], "cancelled");
+    pool.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires a cached default CLIP export and ONNX Runtime"]
+async fn person_and_global_search_use_the_same_l2_cutoff() {
+    let cache = PathBuf::from(std::env::var_os("OMOIDE_CLIP_TEST_CACHE").unwrap());
+    let f = Profile::with_search(Some(cache), None).await;
+    f.initialize().await;
+    let pool = f.state.pool();
+    let model = ClipModel::default();
+    let index = clip_index::active(&mut pool.acquire().await.unwrap(), model)
+        .await
+        .unwrap()
+        .unwrap()
+        .0;
+    let clip = omoide_ml::clip::get_index_encoder(
+        model,
+        &f.state.settings().general.models_dir(),
+        false,
+        true,
+    )
+    .unwrap();
+    let text = clip.encode_texts(&["mountain"]).unwrap();
+    let q = text.row(0);
+    // A perpendicular unit vector and a 0.20 cosine match straddle Base's
+    // 0.155 minimum. Both would pass a cosine-distance comparison with 1.30.
+    let mut perpendicular = q.to_vec();
+    for pair in perpendicular.chunks_exact_mut(2) {
+        (pair[0], pair[1]) = (-pair[1], pair[0]);
+    }
+    for (id, score) in [(1, 0.20_f32), (2, 0.0)] {
+        let v: Vec<_> = q
+            .iter()
+            .zip(&perpendicular)
+            .map(|(a, b)| score * a + (1.0 - score * score).sqrt() * b)
+            .collect();
+        f.media(id, Path::new(&format!("sample-{id}.mp4")), Some(1.0))
+            .await;
+        let mut c = pool.acquire().await.unwrap();
+        embeddings::put_media_embedding(&mut c, index, id, &v)
+            .await
+            .unwrap();
+        embeddings::put_scene_embedding(&mut c, index, id, id, &v)
+            .await
+            .unwrap();
+    }
+    sqlx::raw_sql(
+        "INSERT INTO scene(id,media_id,start_time,end_time) VALUES(1,1,0,1),(2,2,0,1);
+        INSERT INTO person(id,name,views,is_favorite,appearance_count) VALUES(4,'Ann',0,0,2);
+        INSERT INTO face(id,media_id,person_id,thumbnail_path,bbox)
+        VALUES(5,1,4,'face.jpg','[0,0,20,20]'),(6,2,4,'face2.jpg','[0,0,20,20]');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for query in ["mountain", "Ann+mountain"] {
+        for order in ["date", "relevance"] {
+            let (status, page) = f
+                .json(
+                    "GET",
+                    &format!("/api/search/combined?query={query}&order_by={order}"),
+                    Value::Null,
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{page}");
+            assert_eq!(page["media"].as_array().unwrap().len(), 1, "{page}");
+            assert_eq!(page["media"][0]["id"], 1);
+            assert_eq!(
+                page["persons"].as_array().unwrap().len(),
+                usize::from(query.contains("Ann"))
+            );
+        }
+        let (status, page) = f
+            .json(
+                "GET",
+                &format!("/api/search/scenes?query={query}"),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["items"].as_array().unwrap().len(), 1, "{page}");
+        let distance = page["items"][0]["distance"].as_f64().unwrap();
+        assert!((distance - 1.6_f64.sqrt()).abs() < 0.001);
+    }
     pool.close().await;
 }
 

@@ -233,16 +233,6 @@
   },
   {
     "section": "ai",
-    "key": "min_search_dist",
-    "label": "Min Search Distance",
-    "kind": "number",
-    "help": "Higher = stricter similarity for search (fewer, more accurate results)",
-    "options": [],
-    "nullable": false,
-    "integer": false
-  },
-  {
-    "section": "ai",
     "key": "min_similarity_dist",
     "label": "Min Similarity Distance",
     "kind": "number",

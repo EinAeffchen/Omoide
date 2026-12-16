@@ -126,12 +126,24 @@ pub fn match_chunk(
     threshold: f64,
     min_margin: f64,
 ) -> Vec<Option<i64>> {
+    match_chunk_with_thresholds(embeddings, d, person_ids, matrix, |_| threshold, min_margin)
+}
+
+/// Same best-person and runner-up test, with a quality-dependent floor.
+pub fn match_chunk_with_thresholds(
+    embeddings: &[f32],
+    d: usize,
+    person_ids: &[i64],
+    matrix: &[f32],
+    threshold: impl Fn(usize) -> f64,
+    min_margin: f64,
+) -> Vec<Option<i64>> {
     let protos = person_ids.len();
-    let threshold = threshold as f32;
     let min_margin = min_margin.max(0.0) as f32;
     embeddings
         .chunks(d)
-        .map(|row| {
+        .enumerate()
+        .map(|(i, row)| {
             let sq: Vec<f32> = row.iter().map(|v| v * v).collect();
             let norm = np_pairwise_sum_f32(&sq).sqrt();
             if !norm.is_finite() || norm <= 0.0 || protos == 0 {
@@ -155,7 +167,7 @@ pub fn match_chunk(
                 .map(|(s, _)| *s)
                 .fold(f32::NEG_INFINITY, f32::max);
             let second = if second.is_finite() { second } else { -1.0 };
-            let accept = sims[best] >= threshold && (sims[best] - second) >= min_margin;
+            let accept = sims[best] >= threshold(i) as f32 && (sims[best] - second) >= min_margin;
             (accept && best_person > 0).then_some(best_person)
         })
         .collect()

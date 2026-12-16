@@ -118,6 +118,16 @@ pub enum ClipModel {
 }
 
 impl ClipModel {
+    /// Text search on normalized vectors. See docs/clip-calibration.md.
+    pub fn search_default(self) -> f64 {
+        match self {
+            Self::RobertaBaseVitB32 => 0.70,
+            Self::RobertaLargeVitH14 => 0.68,
+            Self::VitB32 => 0.76,
+            Self::VitL14 => 0.74,
+        }
+    }
+
     pub const ALL: [ClipModel; 4] = [
         ClipModel::RobertaLargeVitH14,
         ClipModel::RobertaBaseVitB32,
@@ -510,25 +520,55 @@ impl Default for ScanSettings {
 #[serde(default)]
 pub struct AiSettings {
     pub clip_model: ClipModel,
-    /// Search strictness: `max_dist = 2.0 - min_search_dist` (L2 on unit vectors).
+    /// Legacy scalar for the configured model. Old profiles seeded 0.80.
     #[serde(deserialize_with = "lax::float")]
     pub min_search_dist: f64,
     /// Maximum distance for "similar" images.
     #[serde(deserialize_with = "lax::float")]
     pub min_similarity_dist: f64,
+    #[serde(skip_serializing_if = "IndexMap::is_empty")]
+    pub search_overrides: IndexMap<ClipModel, f64>,
 }
 
 impl Default for AiSettings {
     fn default() -> Self {
         AiSettings {
             clip_model: ClipModel::RobertaBaseVitB32,
-            min_search_dist: 0.80,
+            min_search_dist: Self::LEGACY_DEFAULT,
             min_similarity_dist: 1.2,
+            search_overrides: IndexMap::new(),
         }
     }
 }
 
 impl AiSettings {
+    const LEGACY_DEFAULT: f64 = 0.80;
+
+    pub fn search_override(&self, model: ClipModel) -> Option<f64> {
+        self.search_overrides.get(&model).copied().or_else(|| {
+            (model == self.clip_model && self.min_search_dist != Self::LEGACY_DEFAULT)
+                .then_some(self.min_search_dist)
+        })
+    }
+
+    pub fn set_search_override(&mut self, model: ClipModel, value: Option<f64>) {
+        if model == self.clip_model {
+            self.min_search_dist = Self::LEGACY_DEFAULT;
+        }
+        if let Some(value) = value {
+            self.search_overrides.insert(model, value);
+        } else {
+            self.search_overrides.shift_remove(&model);
+        }
+    }
+
+    /// Maximum Euclidean distance for both global and person-filtered text search.
+    pub fn search_max_distance(&self, model: ClipModel) -> f64 {
+        2.0 - self
+            .search_override(model)
+            .unwrap_or_else(|| model.search_default())
+    }
+
     pub fn clip_model_embedding_size(&self) -> usize {
         self.clip_model.embedding_size()
     }
@@ -1110,6 +1150,10 @@ impl TryFrom<RawAppSettings> for AppSettings {
             processors,
         } = raw;
 
+        check_range("ai.min_search_dist", ai.min_search_dist, 0.0, 2.0)?;
+        for &value in ai.search_overrides.values() {
+            check_range("ai.search_overrides", value, 0.0, 2.0)?;
+        }
         check_range(
             "tagging.similarity_threshold",
             tagging.similarity_threshold,
@@ -1202,6 +1246,29 @@ mod tests {
         .unwrap();
         assert_eq!(s.face_recognition.cw_threshold, 0.70);
         assert_eq!(s.face_recognition.preset, FaceClusteringPreset::Strict);
+    }
+
+    #[test]
+    fn search_defaults_and_overrides_follow_the_active_index() {
+        let base = ClipModel::RobertaBaseVitB32;
+        let other = ClipModel::VitB32;
+        let mut ai = AiSettings::default();
+        assert_eq!(ai.search_max_distance(base), 1.30);
+        ai.min_search_dist = 0.68;
+        assert!((ai.search_max_distance(base) - 1.32).abs() < 1e-9);
+        assert_eq!(ai.search_max_distance(other), 1.24);
+        ai.set_search_override(other, Some(0.80));
+        ai.set_search_override(base, None);
+        let restored: AiSettings =
+            serde_norway::from_str(&serde_norway::to_string(&ai).unwrap()).unwrap();
+        assert_eq!(restored.search_override(other), Some(0.80));
+        assert_eq!(restored.search_override(base), None);
+        assert!(
+            serde_json::from_value::<AppSettings>(serde_json::json!({
+                "ai":{"search_overrides":{"ViT-B-32":2.1}}
+            }))
+            .is_err()
+        );
     }
 
     #[test]

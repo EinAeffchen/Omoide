@@ -23,10 +23,10 @@ pub async fn unassigned_faces(
     last_id: i64,
     limit: i64,
     seed: Option<SeedFilter>,
-) -> sqlx::Result<Vec<(i64, Vec<u8>)>> {
+) -> sqlx::Result<Vec<(i64, Vec<u8>, Option<f64>, Option<f64>)>> {
     let filter = if seed.is_some() { QUALITY_SQL } else { "" };
     let sql = format!(
-        "SELECT f.id, fe.embedding FROM face AS f \
+        "SELECT f.id, fe.embedding, f.det_score, f.frontality FROM face AS f \
            JOIN face_embeddings AS fe ON fe.face_id = f.id \
           WHERE f.person_id IS NULL AND f.id > ?{filter} \
           ORDER BY f.id LIMIT ?"
@@ -36,6 +36,52 @@ pub async fn unassigned_faces(
         q = q.bind(s.min_det_score).bind(s.min_frontality);
     }
     q.bind(limit).fetch_all(c).await
+}
+
+/// Person, media and embedding of each usable reference face.
+pub async fn merge_evidence(
+    c: &mut SqliteConnection,
+    seed: SeedFilter,
+) -> sqlx::Result<Vec<(i64, i64, Vec<u8>)>> {
+    let sql = format!(
+        "SELECT f.person_id, f.media_id, fe.embedding FROM face AS f \
+         JOIN face_embeddings AS fe ON fe.face_id = f.id \
+         WHERE f.person_id IS NOT NULL{QUALITY_SQL}"
+    );
+    sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(seed.min_det_score)
+        .bind(seed.min_frontality)
+        .fetch_all(c)
+        .await
+}
+
+/// Reference boxes in the same photo or video frame. Only read these for
+/// proposed merges with common media, using the face.media_id index.
+pub async fn shared_frame_boxes(
+    c: &mut SqliteConnection,
+    a: i64,
+    b: i64,
+    media: &[i64],
+    seed: SeedFilter,
+) -> sqlx::Result<Vec<(Option<String>, Option<String>, Option<i64>)>> {
+    let sql = format!(
+        "WITH refs AS (
+            SELECT f.person_id, f.media_id, f.timestamp, f.bbox FROM face f
+            WHERE f.media_id IN (SELECT value FROM json_each(?)) {QUALITY_SQL}
+         )
+         SELECT a.bbox, b.bbox, max(m.width, m.height)
+         FROM refs a JOIN refs b ON b.media_id = a.media_id AND b.timestamp IS a.timestamp
+         JOIN media m ON m.id = a.media_id
+         WHERE a.person_id = ? AND b.person_id = ?"
+    );
+    sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(serde_json::to_string(media).expect("media ids serialize"))
+        .bind(seed.min_det_score)
+        .bind(seed.min_frontality)
+        .bind(a)
+        .bind(b)
+        .fetch_all(c)
+        .await
 }
 
 /// `get_face_total`: unassigned faces with an embedding.
@@ -224,19 +270,26 @@ pub async fn person_exists(c: &mut SqliteConnection, person_id: i64) -> sqlx::Re
         .await
 }
 
-/// Appearance counts for the two people in one merge decision.
-pub async fn merge_appearance_counts(
+/// Keep user-curated identities stable. Read the flags inside the merge
+/// transaction in case someone just named or edited one of these people.
+pub async fn merge_priority(
     c: &mut SqliteConnection,
     a: i64,
     b: i64,
-) -> sqlx::Result<Option<(i64, i64)>> {
+) -> sqlx::Result<Vec<(i64, bool, i64)>> {
     sqlx::query_as(
-        "SELECT coalesce(a.appearance_count, 0), coalesce(b.appearance_count, 0)
-                    FROM person a CROSS JOIN person b WHERE a.id = ? AND b.id = ?",
+        "SELECT p.id,
+                trim(coalesce(p.name, '')) != '' OR p.is_favorite
+                OR EXISTS(SELECT 1 FROM persontaglink WHERE person_id = p.id)
+                OR EXISTS(SELECT 1 FROM personmedialink WHERE person_id = p.id)
+                OR EXISTS(SELECT 1 FROM timelineevent WHERE person_id = p.id) AS curated,
+                coalesce(p.appearance_count, 0)
+         FROM person p WHERE p.id IN (?1, ?2)
+         ORDER BY p.id = ?1 DESC",
     )
     .bind(a)
     .bind(b)
-    .fetch_optional(c)
+    .fetch_all(c)
     .await
 }
 

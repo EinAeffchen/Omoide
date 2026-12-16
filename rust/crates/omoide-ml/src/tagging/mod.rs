@@ -532,6 +532,26 @@ impl TagDetector {
         encoder: &dyn TextEncoder,
         load_ram: impl FnOnce() -> Result<RamTagger, MlError>,
     ) -> Result<TagDetector, MlError> {
+        Self::for_index(
+            tags,
+            settings,
+            clip_model_name,
+            clip_model_name,
+            encoder,
+            load_ram,
+        )
+    }
+
+    /// Presets describe a model and preprocessing, while cached vectors,
+    /// feedback and prediction sources belong to a specific index.
+    pub fn for_index(
+        tags: &[String],
+        settings: &TaggingSettings,
+        model_name: &str,
+        recipe_model: &str,
+        encoder: &dyn TextEncoder,
+        load_ram: impl FnOnce() -> Result<RamTagger, MlError>,
+    ) -> Result<TagDetector, MlError> {
         let names_by_key = tags.iter().map(|t| (t.to_lowercase(), t.clone())).collect();
         let vectors = build_tag_vector_map(tags, &settings.tag_descriptions, encoder)?;
         let matrix = if tags.is_empty() {
@@ -540,15 +560,24 @@ impl TagDetector {
             let rows: Vec<_> = tags.iter().map(|t| vectors[t].view()).collect();
             ndarray::stack(Axis(0), &rows).map_err(|e| MlError::Model(e.to_string()))?
         };
-        let recipe = feature_recipe(clip_model_name, settings.photo_views);
+        let recipe = feature_recipe(recipe_model, settings.photo_views);
         let signature = format!("{recipe}:prompts-v2");
+        let model_signature = format!(
+            "{}:prompts-v2",
+            feature_recipe(model_name, settings.photo_views)
+        );
         let mut thresholds = vec![settings.similarity_threshold as f32; tags.len()];
-        let presets = clip_presets(&signature);
-        let calibrated_clip = settings
+        let presets = clip_presets(&model_signature);
+        let mut calibrated_clip = settings
             .calibrated_thresholds
-            .get(&signature)
+            .get(&model_signature)
             .cloned()
             .unwrap_or_default();
+        if signature != model_signature
+            && let Some(local) = settings.calibrated_thresholds.get(&signature)
+        {
+            calibrated_clip.extend(local.clone());
+        }
         let custom: BTreeSet<String> = settings
             .tag_descriptions
             .keys()

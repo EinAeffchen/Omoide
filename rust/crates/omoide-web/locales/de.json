@@ -1,4 +1,7 @@
 {
+  "Enter a number from 0 to 2.": "Gib eine Zahl von 0 bis 2 ein.",
+  "Higher values return fewer matches. Leave a field empty to use the model default shown.": "Höhere Werte liefern weniger Treffer. Leer lassen, um den angezeigten Modellstandard zu verwenden.",
+  "Text search strictness": "Strenge der Textsuche",
   " (all files)": " (alle Dateien)",
   " + {0} more": " + {0} weitere",
   " · Blur {0}": " · Unschärfe {0}",

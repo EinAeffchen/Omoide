@@ -76,7 +76,11 @@ Build albums from selected media and choose covers. Browse and curate the photo 
 
 ## Find people and follow their stories
 
-Face detection and clustering create people you can name and refine. A full-width face grid and an assignment panel with recent people, portraits and search help with manual review. Assigning or detaching faces supports Undo; merging people remains a separate confirmed operation. Similar-person cards support comparison before merging.
+Face detection and clustering create people you can name and refine. A full-width face grid and an assignment panel with recent people, portraits and search help with manual review. Assigning or detaching faces supports Undo. Similar-person cards let you compare people before confirming a manual merge.
+
+**Cluster Persons** checks existing people for duplicates on every run. When quality scores are available, a face needs at least 0.65 detection confidence and 0.5 frontality to serve as a reference. Stricter seed settings still apply. Side views and less certain detections can join a person if they meet both the face matching and person merge thresholds. Uncertain faces stay available for manual review.
+
+Automatic merges require supporting reference faces from at least two media items per person. Reference faces in the same photo or video frame block a merge. Naming, favoriting, tagging or manually linking a person protects their record when an unnamed duplicate is merged. Two such protected records stay separate. Running the task again does not split faces already grouped together.
 
 A person's page brings together their media, faces and timeline, including manually recorded events and yearly dates. The relationship graph starts with direct co-appearances, can expand up to five steps, and filters by minimum shared photos. Highlight a person to trace their neighbors, zoom or fit the graph, and choose whether edge counts are visible. Display-only changes preserve your graph positions and viewport.
 

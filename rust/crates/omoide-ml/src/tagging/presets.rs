@@ -1,12 +1,11 @@
-//! `app/tagging_presets.py`: model-specific starting cutoffs (object tags
-//! only), measured on COCO; user overrides and feedback take precedence.
-//! Generated from the Python file (values copied verbatim).
+//! COCO object cutoffs measured per model, view and prompt set.
+//! See docs/clip-calibration.md for the protocol and precision targets.
 
 /// `CLIP_THRESHOLDS.get(signature, {})`.
 pub fn clip_presets(signature: &str) -> &'static [(&'static str, f64)] {
     match signature {
         "xlm-roberta-base-ViT-B-32:views-v1:center:prompts-v2" => &[
-            ("person", 0.1144589),
+            ("person", 0.1619488),
             ("bicycle", 0.1849589),
             ("car", 0.172308),
             ("bus", 0.2142805),
@@ -22,7 +21,7 @@ pub fn clip_presets(signature: &str) -> &'static [(&'static str, f64)] {
             ("laptop", 0.1849589),
         ],
         "xlm-roberta-base-ViT-B-32:views-v1:full:prompts-v2" => &[
-            ("person", 0.1278445),
+            ("person", 0.1700680),
             ("bicycle", 0.1894142),
             ("car", 0.1707328),
             ("bus", 0.1695484),
@@ -38,7 +37,7 @@ pub fn clip_presets(signature: &str) -> &'static [(&'static str, f64)] {
             ("laptop", 0.1894142),
         ],
         "xlm-roberta-base-ViT-B-32:views-v1:multi:prompts-v2" => &[
-            ("person", 0.122782),
+            ("person", 0.1643663),
             ("bicycle", 0.1997616),
             ("car", 0.1857902),
             ("bus", 0.1822472),
@@ -52,6 +51,54 @@ pub fn clip_presets(signature: &str) -> &'static [(&'static str, f64)] {
             ("chair", 0.1997616),
             ("potted plant", 0.1997616),
             ("laptop", 0.1997616),
+        ],
+        "ViT-B-32:views-v1:center:prompts-v2" => &[
+            ("person", 0.1965556),
+            ("bicycle", 0.2742527),
+            ("car", 0.2529344),
+            ("bus", 0.2695279),
+            ("bird", 0.2742527),
+            ("cat", 0.2710935),
+            ("dog", 0.2454024),
+            ("horse", 0.2742527),
+            ("bottle", 0.2442516),
+            ("banana", 0.2742527),
+            ("pizza", 0.2454825),
+            ("chair", 0.2742527),
+            ("potted plant", 0.2160980),
+            ("laptop", 0.2742527),
+        ],
+        "ViT-L-14:views-v1:center:prompts-v2" => &[
+            ("person", 0.1805256),
+            ("bicycle", 0.2239900),
+            ("car", 0.2508389),
+            ("bus", 0.2531737),
+            ("bird", 0.2239900),
+            ("cat", 0.2242937),
+            ("dog", 0.2103595),
+            ("horse", 0.2239900),
+            ("bottle", 0.2384246),
+            ("banana", 0.2239900),
+            ("pizza", 0.2251469),
+            ("chair", 0.2239900),
+            ("potted plant", 0.1854706),
+            ("laptop", 0.2239900),
+        ],
+        "xlm-roberta-large-ViT-H-14:views-v1:center:prompts-v2" => &[
+            ("person", 0.0877270),
+            ("bicycle", 0.1530175),
+            ("car", 0.1436540),
+            ("bus", 0.1880263),
+            ("bird", 0.1530175),
+            ("cat", 0.1438104),
+            ("dog", 0.1488849),
+            ("horse", 0.1530175),
+            ("bottle", 0.1594343),
+            ("banana", 0.1530175),
+            ("pizza", 0.1720961),
+            ("chair", 0.1530175),
+            ("potted plant", 0.1133007),
+            ("laptop", 0.1530175),
         ],
         _ => &[],
     }

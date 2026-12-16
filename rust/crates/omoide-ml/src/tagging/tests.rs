@@ -227,6 +227,53 @@ fn presets_apply_unless_the_tag_has_custom_descriptions() {
 }
 
 #[test]
+fn every_search_model_has_center_presets_for_the_lab_objects() {
+    for model in omoide_config::ClipModel::ALL {
+        let signature = format!("{}:views-v1:center:prompts-v2", model.model_name());
+        let presets = clip_presets(&signature);
+        assert_eq!(presets.len(), 14, "{signature}");
+        let mut names = BTreeSet::new();
+        for &(tag, value) in presets {
+            assert!(names.insert(tag));
+            assert!((0.0..1.0).contains(&value));
+        }
+        assert!(names.contains("dog") && names.contains("person") && names.contains("cat"));
+    }
+    assert!(clip_presets("ViT-L-14:views-v1:multi:prompts-v2").is_empty());
+}
+
+#[test]
+fn registered_indexes_share_presets_but_keep_distinct_feedback_and_overrides() {
+    let mut settings = TaggingSettings::default();
+    let name = "xlm-roberta-base-ViT-B-32";
+    let indexed = format!("{name}/7");
+    let signature = format!("{name}:views-v1:center:prompts-v2");
+    let local = format!("{indexed}:views-v1:center:prompts-v2");
+    settings.calibrated_thresholds.insert(
+        signature,
+        IndexMap::from([("cat".into(), 0.32), ("bird".into(), 0.31)]),
+    );
+    settings
+        .calibrated_thresholds
+        .insert(local.clone(), IndexMap::from([("cat".into(), 0.35)]));
+    settings
+        .tag_descriptions
+        .insert("horse".into(), strings(&["a pony"]));
+    let d = TagDetector::for_index(
+        &strings(&["dog", "cat", "bird", "horse", "home"]),
+        &settings,
+        name,
+        &indexed,
+        &recorder(),
+        no_ram,
+    )
+    .unwrap();
+    assert_eq!(d.recipe, format!("{indexed}:views-v1:center"));
+    assert_eq!(d.signature, local);
+    assert_eq!(d.thresholds, [0.1580083, 0.35, 0.31, 0.20, 0.20]);
+}
+
+#[test]
 fn feedback_calibrates_only_unoverridden_tags() {
     let settings = TaggingSettings::default();
     // "cat" has no preset under this model name.

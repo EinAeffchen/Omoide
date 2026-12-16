@@ -2,10 +2,51 @@ use crate::api::{ApiClient, Method, Query};
 use crate::data::use_read;
 use crate::i18n::{t, tr};
 use crate::tasks::use_task_events;
-use crate::ui::{Button, ButtonVariant, Choice, Select};
+use crate::ui::{Button, ButtonVariant, Choice, Select, TextField};
 use dioxus::prelude::*;
+use omoide_types::{AiSettings, ClipModel};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+#[component]
+pub(super) fn SearchOverride(
+    model: ClipModel,
+    mut draft: Signal<Value>,
+    mut errors: Signal<HashMap<String, String>>,
+) -> Element {
+    let mut raw = use_signal(|| {
+        let ai: AiSettings =
+            serde_json::from_value(draft.peek()["ai"].clone()).expect("validated AI configuration");
+        ai.search_override(model)
+            .map(|v| v.to_string())
+            .unwrap_or_default()
+    });
+    let id = format!("config-ai-search-{model}");
+    let error = errors.read().get(&id).cloned();
+    rsx! {
+        TextField {
+            id: id.clone(), label: model.to_string(), value: raw(),
+            placeholder: format!("{:.2}", model.search_default()), error,
+            oninput: move |text: String| {
+                raw.set(text.clone());
+                let value = if text.trim().is_empty() {
+                    None
+                } else if let Ok(v) = text.trim().parse::<f64>() && (0.0..=2.0).contains(&v) {
+                    Some(v)
+                } else {
+                    errors.write().insert(id.clone(), crate::i18n::t("Enter a number from 0 to 2."));
+                    return;
+                };
+                errors.write().remove(&id);
+                let mut ai: AiSettings = serde_json::from_value(draft.peek()["ai"].clone())
+                    .expect("validated AI configuration");
+                ai.set_search_override(model, value);
+                draft.write()["ai"] = json!(ai);
+            }
+        }
+    }
+}
 
 #[derive(Clone, Deserialize)]
 struct Catalog {

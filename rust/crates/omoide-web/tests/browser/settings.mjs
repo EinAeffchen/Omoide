@@ -20,10 +20,31 @@ async function check(name,fn){try{await fn();results.push({name,status:'passed'}
 const exists=p=>stat(p).then(()=>true,()=>false);
 try{
  await check('all settings sections load, typed numeric validation and reset',async()=>{
-  await go();assert.equal(await page.getByRole('tab').count(),11);await page.getByLabel('Relationship Graph Node Limit',{exact:true}).fill('NaN');assert(await page.getByRole('button',{name:'Save configuration',exact:true}).isDisabled());await page.getByLabel('Relationship Graph Node Limit',{exact:true}).fill('125');await tab('AI');await page.getByLabel('Min Search Distance',{exact:true}).waitFor();await tab('General');assert.equal(await page.getByLabel('Relationship Graph Node Limit',{exact:true}).inputValue(),'125');await page.getByRole('button',{name:'Reset changes',exact:true}).click();assert.equal(await page.getByLabel('Relationship Graph Node Limit',{exact:true}).inputValue(),'100');await page.screenshot({path:path.join(output,'general-dark.png')});
+  await go();assert.equal(await page.getByRole('tab').count(),11);await page.getByLabel('Relationship Graph Node Limit',{exact:true}).fill('NaN');assert(await page.getByRole('button',{name:'Save configuration',exact:true}).isDisabled());await page.getByLabel('Relationship Graph Node Limit',{exact:true}).fill('125');await tab('AI');await page.getByRole('heading',{name:'Text search strictness'}).waitFor();await tab('General');assert.equal(await page.getByLabel('Relationship Graph Node Limit',{exact:true}).inputValue(),'125');await page.getByRole('button',{name:'Reset changes',exact:true}).click();assert.equal(await page.getByLabel('Relationship Graph Node Limit',{exact:true}).inputValue(),'100');await page.screenshot({path:path.join(output,'general-dark.png')});
  });
  await check('real config.yaml persistence, save/reload and runtime feature flags',async()=>{
   await page.getByRole('switch',{name:'Meme Mode',exact:true}).check();await page.getByLabel('Relationship Graph Node Limit',{exact:true}).fill('125');await save();const cfg=await api('/api/config/');assert.equal(cfg.general.meme_mode,true);assert.equal(cfg.general.person_relationship_max_nodes,125);assert((await readFile(path.join(profile,'config.yaml'),'utf8')).includes('meme_mode: true'));assert.equal(await page.getByRole('switch',{name:'Meme Mode',exact:true}).isChecked(),true);await page.getByRole('switch',{name:'Enable People',exact:true}).uncheck();await save();assert.equal(await page.getByRole('link',{name:'People',exact:true}).count(),0);assert.equal((await api('/api/config/')).processors.face_processor_active,false);const keys=await page.evaluate(()=>Object.keys(localStorage));assert(keys.every(k=>!k.startsWith('config')&&k!=='home_widgets_v1'));await reset();
+ });
+ await check('text search defaults, model overrides and reset',async()=>{
+  await tab('AI');
+  const baseModel='xlm-roberta-base-ViT-B-32';
+  const field=model=>page.getByLabel(model,{exact:true});
+  for(const [model,value] of [[baseModel,'0.70'],['ViT-B-32','0.76'],['ViT-L-14','0.74'],['xlm-roberta-large-ViT-H-14','0.68']]){
+   assert.equal(await field(model).getAttribute('placeholder'),value);
+  }
+  await field(baseModel).fill('2.01');
+  assert(await page.getByRole('button',{name:'Save configuration',exact:true}).isDisabled());
+  await field(baseModel).fill('0.68');
+  await field('ViT-B-32').fill('0.80');
+  await save();
+  await tab('AI');
+  assert.equal(await field(baseModel).inputValue(),'0.68');
+  assert.equal(await field('ViT-B-32').inputValue(),'0.8');
+  await field(baseModel).fill('');
+  await save();
+  const cfg=await api('/api/config/');
+  assert.deepEqual(cfg.ai.search_overrides,{'ViT-B-32':0.8});
+  await reset();
  });
  await check('scan suffix normalization and event options persist without browser settings storage',async()=>{
   await tab('Scan');await page.getByLabel('Image Formats',{exact:true}).fill('jpg, .HEIC, png, ');await page.getByLabel('Scan Interval (minutes)',{exact:true}).fill('19');await tab('Events');await page.getByLabel('Gap Between Events (hours)',{exact:true}).fill('5.5');await page.getByRole('switch',{name:'Enable Events tab',exact:true}).uncheck();await save();const cfg=await api('/api/config/');assert.deepEqual(cfg.scan.IMAGE_SUFFIXES.slice(0,3),['.jpg','.heic','.png']);assert(cfg.scan.IMAGE_SUFFIXES.includes('.arw'));assert.equal(cfg.scan.auto_scan,false);assert.equal(cfg.events.event_gap_hours,5.5);assert.equal(cfg.events.events_enabled,false);assert.equal(await page.getByRole('link',{name:'Events',exact:true}).count(),0);await reset();
