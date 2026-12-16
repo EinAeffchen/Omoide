@@ -108,10 +108,13 @@ def main():
         expected = "onnxruntime.dll" if sys.platform == "win32" else "libonnxruntime.dylib" if sys.platform == "darwin" else "libonnxruntime.so"
         assert (stage / expected).exists(), f"Missing {expected}"
     elif sys.platform == "win32":
-        # ort's static Windows DirectML build copies its redistributable beside the executable.
-        directml = executable.parent / "DirectML.dll"
-        assert directml.is_file(), "The static DirectML build did not provide DirectML.dll"
-        shutil.copy2(directml, stage / directml.name)
+        # ort's static Windows build copies its libraries beside the executable: DirectML and
+        # the provider for a TensorRT the user installed, which loads the CUDA provider's DLL.
+        for name in ("DirectML.dll", "onnxruntime_providers_shared.dll",
+                     "onnxruntime_providers_tensorrt.dll", "onnxruntime_providers_cuda.dll"):
+            source = executable.parent / name
+            assert source.is_file(), f"The static ONNX Runtime build did not provide {name}"
+            shutil.copy2(source, stage / name)
 
     if args.heif_dir:
         extension = "*.dll" if sys.platform == "win32" else "*.dylib" if sys.platform == "darwin" else "*.so*"

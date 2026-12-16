@@ -9,8 +9,7 @@ adds Home, Images, Videos and Favorites, home widgets and bulk selection actions
 P5-6 adds the media-detail viewer and editing tabs. P5-7 adds media/people/tag/scene
 search and header image upload. P5-8 through P5-11 complete people, organize/maps, review, settings and stats.
 P5-12 optimizes the release/large grids; P5-13 completes every-page and actual
-CLIP smoke tests. Build and native integration work now follows in
-[`PLAN.md`](../../../docs/rust-port/PLAN.md).
+CLIP smoke tests.
 
 The interface supports English, German, Japanese and Spanish. Choose a language
 in the header; it changes immediately and is remembered in this browser or
@@ -476,9 +475,8 @@ uses a personal profile. Chrome enables desktop header controls in its config
 response; native WebView checks remain separate.
 
 Individual processor runs now have persistent Pause/Resume controls in Tasks,
-including forced library-wide reruns. See [PROCESSOR_RUNS.md](../../../docs/rust-port/PROCESSOR_RUNS.md)
-for lifecycle, API details and the self-contained `npm run test:resume` Chrome
-check with a real blur worker and server restart.
+including forced library-wide reruns. The self-contained `npm run test:resume` Chrome
+check covers them with a real blur worker and server restart.
 
 Person timelines request 100 entries per page and pass the server's cursor
 through unchanged. New cursors identify the last date/type/ID, so the next page

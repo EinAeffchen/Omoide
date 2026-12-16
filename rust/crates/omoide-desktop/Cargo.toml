@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 omoide-config.workspace = true
+omoide-ml.workspace = true
 omoide-server.workspace = true
 tokio.workspace = true
 axum.workspace = true
@@ -28,7 +29,7 @@ cargo-packager-resource-resolver.workspace = true
 ort = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
-omoide-ml = { workspace = true, features = ["directml"] }
+omoide-ml = { workspace = true, features = ["directml", "tensorrt"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 omoide-ml = { workspace = true, features = ["coreml"] }

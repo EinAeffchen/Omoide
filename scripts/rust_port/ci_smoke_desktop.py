@@ -12,6 +12,24 @@ import subprocess
 import sys
 
 REPO = Path(__file__).resolve().parents[2]
+# What a release must be able to run AI models on, best first (README "GPU acceleration").
+# TensorRT is optional for users, so DirectML has to be there with and without it.
+GPU_PROVIDERS = {
+    "win32": ["TensorrtExecutionProvider", "DmlExecutionProvider"],
+    "darwin": ["CoreMLExecutionProvider"],
+}
+
+
+def check_providers(state, platform, *, packaged):
+    """The app must offer its OS's GPU provider, and never only the CPU where one is promised."""
+    expected = GPU_PROVIDERS.get(platform, [])
+    # Local --binary runs may bundle another ONNX Runtime; releases link the one with everything.
+    if packaged and state["runtime_gpu_providers"] != expected:
+        raise RuntimeError(f"ONNX Runtime has {state['runtime_gpu_providers']}, expected {expected}")
+    fallback = [p for p in expected if p != "TensorrtExecutionProvider"] + ["CPUExecutionProvider"]
+    offered = [p for p in state["providers"] if p != "TensorrtExecutionProvider"]
+    if offered != fallback:
+        raise RuntimeError(f"Without TensorRT the app would use {offered}, expected {fallback}")
 
 
 def main():
@@ -75,8 +93,10 @@ def main():
     if result.returncode != 0 or not report.is_file():
         raise RuntimeError(f"Native desktop startup failed ({result.returncode}); see {output}")
     state = json.loads(report.read_text(encoding="utf-8"))
-    if state != {"status":"passed", "webview_rendered":True}:
+    if state.get("status") != "passed" or state.get("webview_rendered") is not True:
         raise RuntimeError(f"Native WebView smoke did not pass: {state}")
+    check_providers(state, sys.platform, packaged=not args.binary)
+    print(f"AI providers: {state['providers']}")
     boot = (profile / "logs/boot.log").read_text(encoding="utf-8")
     if "shutdown: tasks cleaned up" not in boot or "launcher: stopped" not in boot:
         raise RuntimeError("The desktop did not cleanly stop its in-process server")

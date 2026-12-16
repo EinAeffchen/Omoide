@@ -172,13 +172,21 @@ pub fn build_desktop(paths: &Paths, options: &Options) -> Result<PathBuf> {
             runtime.display()
         );
     } else if cfg!(windows) {
-        // ort's static Windows DirectML build copies its redistributable beside the executable.
-        let directml = executable.with_file_name("DirectML.dll");
-        ensure!(
-            directml.is_file(),
-            "The static DirectML build did not provide DirectML.dll"
-        );
-        fs::copy(&directml, stage.join("DirectML.dll"))?;
+        // ort's static Windows build copies its libraries beside the executable: DirectML and
+        // the provider for a TensorRT the user installed, which loads the CUDA provider's DLL.
+        for name in [
+            "DirectML.dll",
+            "onnxruntime_providers_shared.dll",
+            "onnxruntime_providers_tensorrt.dll",
+            "onnxruntime_providers_cuda.dll",
+        ] {
+            let source = executable.with_file_name(name);
+            ensure!(
+                source.is_file(),
+                "The static ONNX Runtime build did not provide {name}"
+            );
+            fs::copy(&source, stage.join(name))?;
+        }
     }
     if let Some(heif) = &heif {
         // Wheel builds hash DLL names and import their dependencies by those names.

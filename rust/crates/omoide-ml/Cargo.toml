@@ -30,11 +30,14 @@ sha2.workspace = true
 tempfile.workspace = true
 omoide-config = { workspace = true, default-features = false }
 
+[target.'cfg(windows)'.dependencies]
+libloading = { workspace = true, optional = true }
+
 [features]
 # ONNX Runtime execution providers (PLAN.md §5.1). CPU is always available;
 # each feature makes ort download/link a build with that provider.
 cuda = ["ort/cuda"]
-tensorrt = ["ort/tensorrt"]
+tensorrt = ["ort/tensorrt", "dep:libloading"]
 rocm = ["ort/rocm"]
 migraphx = ["ort/migraphx"]
 directml = ["ort/directml"]

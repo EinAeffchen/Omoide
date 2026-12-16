@@ -11,6 +11,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/rust_port"))
 import ci_release
+import ci_smoke_desktop
 
 
 class ReleaseArchiveTests(unittest.TestCase):
@@ -41,6 +42,31 @@ class ReleaseArchiveTests(unittest.TestCase):
             for line in next(artifacts.glob("*.sha256")).read_text().splitlines():
                 digest, name = line.split("  ", 1)
                 self.assertEqual(hashlib.sha256((artifacts / name).read_bytes()).hexdigest(), digest)
+
+
+class GpuProviderTests(unittest.TestCase):
+    TENSORRT, DIRECTML = "TensorrtExecutionProvider", "DmlExecutionProvider"
+    COREML, CPU = "CoreMLExecutionProvider", "CPUExecutionProvider"
+
+    def check(self, platform, runtime, providers):
+        ci_smoke_desktop.check_providers({"runtime_gpu_providers":runtime, "providers":providers}, platform, packaged=True)
+
+    def test_every_os_offers_what_the_readme_promises(self):
+        self.check("win32", [self.TENSORRT, self.DIRECTML], [self.DIRECTML, self.CPU])
+        self.check("win32", [self.TENSORRT, self.DIRECTML], [self.TENSORRT, self.DIRECTML, self.CPU])
+        self.check("darwin", [self.COREML], [self.COREML, self.CPU])
+        self.check("linux", [], [self.CPU])
+
+    def test_losing_the_gpu_fallback_fails_the_release(self):
+        for platform, runtime, providers in (
+            ("win32", [self.TENSORRT], [self.CPU]),
+            ("win32", [self.TENSORRT], [self.TENSORRT, self.CPU]),
+            ("win32", [self.DIRECTML], [self.DIRECTML, self.CPU]),
+            ("win32", [self.TENSORRT, self.DIRECTML], [self.CPU]),
+            ("darwin", [], [self.CPU]),
+        ):
+            with self.subTest(platform=platform, runtime=runtime, providers=providers), self.assertRaises(RuntimeError):
+                self.check(platform, runtime, providers)
 
 
 if __name__ == "__main__":

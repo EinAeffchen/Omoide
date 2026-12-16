@@ -333,7 +333,12 @@ fn main() {
     let result = run(env, boot.clone(), smoke_test.is_some());
     if let Some(report) = smoke_test {
         let document = match &result {
-            Ok(()) => serde_json::json!({"status":"passed", "webview_rendered":true}),
+            Ok(()) => serde_json::json!({
+                "status":"passed",
+                "webview_rendered":true,
+                "runtime_gpu_providers":omoide_ml::session::runtime_gpu_providers(),
+                "providers":omoide_ml::session::resolve_providers(true).0,
+            }),
             Err(error) => serde_json::json!({"status":"failed", "error":error.to_string()}),
         };
         if let Err(error) = std::fs::write(report, document.to_string()) {

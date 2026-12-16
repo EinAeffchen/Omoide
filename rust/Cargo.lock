@@ -4672,6 +4672,7 @@ dependencies = [
  "caseless",
  "image",
  "indexmap",
+ "libloading 0.8.9",
  "memmap2",
  "nalgebra",
  "ndarray",

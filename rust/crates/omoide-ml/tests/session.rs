@@ -99,6 +99,7 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
 
 /// The GPU providers of this build, or `None` (skip) without any.
 fn gpu_build() -> Option<Vec<&'static str>> {
+    init_logging();
     let (requested, uses_gpu) = resolve_providers(true);
     assert_eq!(requested.last(), Some(&CPU_PROVIDER));
     eprintln!("requested providers: {requested:?}");

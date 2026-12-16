@@ -10,7 +10,10 @@
 //! - TensorRT (fp32): engine + timing cache in `<model dir>/tensorrt/`,
 //!   optimization profiles from [`SessionOptions`]; a model whose dynamic
 //!   dimensions aren't covered runs without TensorRT.
-//! - DirectML: no memory patterns, sequential execution.
+//! - DirectML: no memory patterns, sequential execution; not combined with
+//!   TensorRT or CUDA in one session.
+//! - Windows: TensorRT needs NVIDIA libraries the desktop app doesn't ship, so
+//!   it is only offered when those are on `PATH` and the GPU fits (F372).
 //! - A failing GPU session is retried without TensorRT, then falls back to a
 //!   CPU session, with a warning each time.
 //! - Always loads from a file path, so external weight files next to
@@ -121,6 +124,29 @@ fn gpu_priority() -> Vec<GpuProvider> {
     ]
 }
 
+/// Whether this PC can use a provider its ONNX Runtime has. TensorRT is
+/// installed by the user on Windows; the GPU image brings it.
+fn usable(name: &str) -> bool {
+    #[cfg(all(windows, feature = "tensorrt"))]
+    if name == TENSORRT_PROVIDER
+        && let Err(reason) = crate::nvidia::check_tensorrt()
+    {
+        tracing::info!("Not using TensorRT, {reason}");
+        return false;
+    }
+    let _ = name;
+    true
+}
+
+/// The GPU providers the linked ONNX Runtime has, usable on this PC or not.
+pub fn runtime_gpu_providers() -> Vec<&'static str> {
+    gpu_priority()
+        .iter()
+        .filter(|p| (p.available)().unwrap_or(false))
+        .map(|p| p.name)
+        .collect()
+}
+
 /// ONNX Runtime's name for DirectML (needs sequential execution).
 const DIRECTML: &str = "DmlExecutionProvider";
 
@@ -149,11 +175,8 @@ pub fn resolve_providers(prefer_gpu: bool) -> (Vec<&'static str>, bool) {
             if !prefer_gpu {
                 return (vec![CPU_PROVIDER], false);
             }
-            let mut providers: Vec<&'static str> = gpu_priority()
-                .iter()
-                .filter(|p| (p.available)().unwrap_or(false))
-                .map(|p| p.name)
-                .collect();
+            let mut providers = runtime_gpu_providers();
+            providers.retain(|name| usable(name));
             let uses_gpu = !providers.is_empty();
             providers.push(CPU_PROVIDER);
             (providers, uses_gpu)
@@ -359,6 +382,10 @@ fn build(
     let mut registered = Vec::new();
     for provider in gpu_priority() {
         if !providers.contains(&provider.name) {
+            continue;
+        }
+        // DirectML is the fallback for sessions no NVIDIA provider takes.
+        if provider.name == DIRECTML && !registered.is_empty() {
             continue;
         }
         let dispatch: ExecutionProviderDispatch = if provider.name == TENSORRT_PROVIDER {

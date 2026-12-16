@@ -1,7 +1,7 @@
 # Omoide: Rust application
 
-The Rust/Dioxus rewrite of Omoide. The plan, task board and progress log live in
-[`docs/rust-port/PLAN.md`](../docs/rust-port/PLAN.md); read it before working here.
+The Rust/Dioxus rewrite of Omoide. `PLAN.md` and task or finding numbers such as
+F80 in code comments refer to internal development notes that are not published.
 
 **Build and run locally** (from the repository root; works in cmd, PowerShell and Git Bash):
 
@@ -57,7 +57,7 @@ cargo check -p omoide-web --target wasm32-unknown-unknown
 The toolchain is pinned in `rust-toolchain.toml` (rustup installs it automatically).
 Frontend development and deployment commands are in
 [`omoide-web/README.md`](crates/omoide-web/README.md).
-Parity fixtures are generated locally (see `docs/rust-port/fixtures/README.md`);
+Parity fixtures are generated locally by `scripts/rust_port/dump_*.py`;
 without them the parity tests skip themselves.
 
 The native desktop preview, installer commands and isolated validation workflow

@@ -148,8 +148,12 @@ omoide.env
 .claude/settings.local.json
 .data
 # Rust port: generated fixtures contain library paths/names (never commit)
-/docs/rust-port/fixtures/*
-!/docs/rust-port/fixtures/README.md
+/docs/rust-port/fixtures/
+# Development notes stay local; openapi.json and schema/ are inputs for tests and scripts.
+/docs/rust-port/*.md
+/docs/tagging-benchmark.json
+/docs/tagging-evaluation.md
+/docs/tinge-interop.md
 
 # Local Dioxus tooling and isolated frontend verification artifacts.
 /out/tools/

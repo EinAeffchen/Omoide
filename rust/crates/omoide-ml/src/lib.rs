@@ -8,6 +8,8 @@ pub mod cv;
 pub mod download;
 pub mod faces;
 pub mod geocode;
+#[cfg(all(windows, feature = "tensorrt"))]
+mod nvidia;
 pub mod onnx_proto;
 pub mod phash;
 pub mod pillow;

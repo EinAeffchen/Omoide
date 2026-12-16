@@ -385,7 +385,7 @@ fn cmd_tools(paths: &Paths) -> Result<()> {
     }
     if !missing.is_empty() {
         bail!(
-            "Missing: {}. Run `cargo xtask fetch` (Windows) or install the versions pinned in docs/rust-port/PLAN.md §4.0.",
+            "Missing: {}. Run `cargo xtask fetch` (Windows) or install the versions pinned in rust/tools/xtask/src/fetch.rs.",
             missing.join(", ")
         );
     }

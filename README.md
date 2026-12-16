@@ -219,7 +219,65 @@ docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
 
 Use both `-f` options for every later `docker compose` command, such as `pull` or `logs`. The first processing run builds TensorRT engines for each model, which takes several minutes; they are kept in the data folder and reused afterwards. Without a usable GPU the image falls back to the CPU. TensorRT FP16 can be enabled with `OMOIDE_TENSORRT_FP16=1` in `omoide.env`; it is faster and uses less GPU memory, but face similarities can shift slightly, so enable it before building people.
 
-The CPU image works without a GPU. Desktop inference can use DirectML on Windows and CoreML on macOS; Docker Desktop does not expose those desktop acceleration paths. Keep a server on a trusted network or behind a VPN; Omoide is not an internet-facing account/sharing service.
+The CPU image works without a GPU. See [GPU acceleration](#gpu-acceleration) for how the desktop apps compare. Keep a server on a trusted network or behind a VPN; Omoide is not an internet-facing account/sharing service.
+
+### GPU acceleration
+
+Omoide uses your GPU automatically when it can and falls back to the CPU otherwise. The desktop apps need no extra components for this, only a current graphics driver.
+
+| | Windows desktop | macOS desktop | Linux desktop | Docker GPU image | Docker CPU image |
+| --- | --- | --- | --- | --- | --- |
+| **AI models**: semantic search embeddings, face detection and recognition, RAM++ tagging | DirectML on any DirectX 12 GPU; [TensorRT](#tensorrt-on-windows-optional) if you install it | CoreML | CPU | TensorRT and CUDA (NVIDIA) | CPU |
+| **Video conversion** to MP4 copies | NVENC, Intel QSV or AMD AMF | VideoToolbox | NVENC or QSV, if your FFmpeg supports it | NVENC | CPU |
+
+- Storing and searching the index, grouping faces into people, and converting videos live during playback always use the CPU.
+- Automatic video conversion is off by default; enable it in Configuration. Videos the hardware encoder rejects are converted in software.
+- To use only the CPU, set `prefer_gpu: false` under `processors` in the profile's `config.yaml` and restart Omoide.
+
+**Check what is used:** open `logs/omoide.log` in the profile's data folder and look for lines such as `Loaded visual/model.onnx with providers ['DmlExecutionProvider', 'CPUExecutionProvider']`. The first name is the one doing the work: `DmlExecutionProvider` is DirectML, `TensorrtExecutionProvider` is TensorRT, `CoreMLExecutionProvider` is CoreML. If only `CPUExecutionProvider` is listed, the GPU is not used.
+
+In Windows Task Manager, DirectML work appears under **3D** or **Graphics**, not under CUDA or Compute. To tell it apart from drawing the interface, open the **Details** tab and add the **GPU** column: processing belongs to `omoide-desktop.exe`, the interface to `msedgewebview2.exe`.
+
+#### TensorRT on Windows (optional)
+
+With an NVIDIA GPU, the Windows app can run its AI models with TensorRT instead of DirectML. Omoide detects it at startup; there is no setting. Results stay practically the same, so nothing needs to be processed again.
+
+Time per model run on an RTX 3060:
+
+| Model | CPU | DirectML (default) | TensorRT | TensorRT FP16 |
+| --- | --- | --- | --- | --- |
+| Image embedding (CLIP ViT-B/32) | 16 ms | 3.9 ms | 2.5 ms | 1.4 ms |
+| Face detection | 27 ms | 6.7 ms | 5.4 ms | 3.2 ms |
+| Face recognition, per face | 32 ms | 6.0 ms | 3.6 ms | 1.6 ms |
+| RAM++ tagging | 1370 ms | 850 ms | 610 ms | 620 ms |
+
+Processing as a whole speeds up less, because reading and decoding files takes time too. The first run builds an engine for each model, which takes up to a few minutes; engines are kept in the models folder and rebuilt after a TensorRT or GPU change.
+
+You need a GTX 16 / RTX 20 or newer GPU, an NVIDIA driver from the R580 branch or newer, and about 4 GB of disk space for NVIDIA's libraries. Omoide does not include them; NVIDIA's license terms apply.
+
+1. With [Python 3](https://www.python.org/downloads/) installed, download the libraries in PowerShell. These are the versions Omoide was tested with:
+
+   ```powershell
+   $dir = "$env:LOCALAPPDATA\omoide-tensorrt"
+   py -m pip install --no-deps --target $dir --extra-index-url https://pypi.nvidia.com `
+     tensorrt-cu13-libs==10.16.1.11 nvidia-cuda-runtime==13.2.86 nvidia-cublas==13.2.2.2 nvidia-cudnn-cu13==9.23.2.1
+   ```
+
+2. Add their folders to your user `PATH` with this single command:
+
+   ```powershell
+   [Environment]::SetEnvironmentVariable("Path", "$([Environment]::GetEnvironmentVariable('Path', 'User'))".TrimEnd(";") + ";$env:LOCALAPPDATA\omoide-tensorrt\tensorrt_libs;$env:LOCALAPPDATA\omoide-tensorrt\nvidia\cu13\bin\x86_64;$env:LOCALAPPDATA\omoide-tensorrt\nvidia\cudnn\bin", "User")
+   ```
+
+   To check it, open a **new** PowerShell window and run `where.exe nvinfer_10.dll`. It should print a path.
+
+3. Close Omoide and start it again from the Start menu or the new window; windows that were already open keep the old `PATH`. Start processing and check the log for `TensorrtExecutionProvider` as described above. If TensorRT can't be used, the log gives the reason in a line starting with `Not using TensorRT`, for example the libraries that are missing, and Omoide keeps using DirectML.
+
+Existing installations of TensorRT 10, CUDA 13 and cuDNN 9 work as well. `nvinfer_10.dll`, `nvonnxparser_10.dll`, `cudart64_13.dll`, `cublas64_13.dll` and `cudnn64_9.dll` must all be in folders on `PATH`; `where.exe nvinfer_10.dll` shows whether Windows finds one. TensorRT 11 is not supported.
+
+**FP16** uses half precision: it is faster and uses less GPU memory, but face similarities can shift slightly, so enable it before building people. Run `[Environment]::SetEnvironmentVariable("OMOIDE_TENSORRT_FP16", "1", "User")` in PowerShell and restart Omoide. It has no effect on DirectML.
+
+To go back to DirectML, remove the three folders from `PATH` and delete `%LOCALAPPDATA%\omoide-tensorrt`.
 
 ### First use: add your photos and videos
 
@@ -240,9 +298,9 @@ The application is written in Rust: **axum** serves the API, **SQLx/SQLite** sto
 
 Desktop configuration starts under `%APPDATA%\omoide` on Windows, `~/Library/Application Support/omoide` on macOS, and `~/.config/omoide` on Linux (or `$XDG_CONFIG_HOME/omoide`). Profiles may live elsewhere. Back up the complete profile, configuration and original media. Models and generated thumbnails are separate from the original files.
 
-Existing profiles can reuse databases, thumbnails, models and configuration without wholesale reprocessing. Validate upgrades on a copy first. Historical timestamps are preserved; new record timestamps use UTC and capture/EXIF wall times keep their existing meaning. See the [upgrade, rollback and beta notes](docs/rust-port/BETA.md). The frozen Python/React version remains available at [v0.7.9](https://github.com/EinAeffchen/Omoide/releases/tag/v0.7.9).
+Existing profiles can reuse databases, thumbnails, models and configuration without wholesale reprocessing. Validate upgrades on a copy first. Historical timestamps are preserved; new record timestamps use UTC and capture/EXIF wall times keep their existing meaning. The frozen Python/React version remains available at [v0.7.9](https://github.com/EinAeffchen/Omoide/releases/tag/v0.7.9).
 
-For building from source and platform prerequisites, see the [native build guide](rust/desktop/README.md), [web build guide](rust/crates/omoide-web/README.md) and [implementation plan](docs/rust-port/PLAN.md). Native validation across macOS, Linux X11/Wayland and inference hardware remains tracked in the plan; local Windows checks do not establish support on every machine.
+For building from source and platform prerequisites, see the [native build guide](rust/desktop/README.md) and [web build guide](rust/crates/omoide-web/README.md). Local Windows checks do not establish support on every machine.
 
 ## License
 
