@@ -7,14 +7,20 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Added
 
+### Changed
+
+### Fixed
+
+## [1.1.0] - 2026-12-16
+
+### Added
+
 - The Windows desktop app can run its AI models with NVIDIA TensorRT, including the optional FP16 mode. It is used automatically when TensorRT 10, CUDA 13 and cuDNN 9 are installed; otherwise the app keeps using DirectML, and the log gives the reason. The README explains the setup and what it changes.
 - The README has a GPU acceleration section that compares the desktop apps and Docker images.
 
 ### Changed
 
 - The Windows download is roughly 55 MB larger, because it now contains the files that connect Omoide to TensorRT.
-
-### Fixed
 
 ## [1.0.1] - 2026-12-15
 
