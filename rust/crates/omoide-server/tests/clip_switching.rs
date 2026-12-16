@@ -233,7 +233,7 @@ async fn person_and_global_search_use_the_same_l2_cutoff() {
     // A perpendicular unit vector and a 0.20 cosine match straddle Base's
     // 0.155 minimum. Both would pass a cosine-distance comparison with 1.30.
     let mut perpendicular = q.to_vec();
-    for pair in perpendicular.chunks_exact_mut(2) {
+    for pair in perpendicular.as_chunks_mut::<2>().0 {
         (pair[0], pair[1]) = (-pair[1], pair[0]);
     }
     for (id, score) in [(1, 0.20_f32), (2, 0.0)] {
