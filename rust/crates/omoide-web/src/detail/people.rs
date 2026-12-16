@@ -25,7 +25,8 @@ pub fn DetectedPeople(detail: MediaDetail) -> Element {
         let query = query();
         let action = action();
         async move {
-            if !["attach", "assign"].contains(&action.as_str()) || query.trim().len() < 2 {
+            if !["attach", "assign"].contains(&action.as_str()) || query.trim().chars().count() < 2
+            {
                 return Ok(vec![]);
             }
             let abort = RequestAbort::new();
@@ -101,9 +102,9 @@ pub fn DetectedPeople(detail: MediaDetail) -> Element {
         Dialog{open:!action().is_empty(),title:match action().as_str(){"assign"=>crate::i18n::text("Assign to Person"),"attach"=>crate::i18n::text("Attach Media to Person"),"create_person"=>crate::i18n::text("Create New Person"),"delete"=>crate::i18n::text("Delete Faces"),_=>crate::i18n::text("Detach Faces")},busy:busy(),onclose:move |_|action.set(String::new()),
             if let Some(e)=error(){p{role:"alert","{e}"}}
             if action()=="assign" || action()=="attach"{TextField{id:"face-person-search",label:crate::i18n::t("Search for person"),value:query(),disabled:busy(),oninput:move |v|{person.set(None);query.set(v);},hint:crate::i18n::t("Type at least two characters")}
-                if people.pending(){p{role:"status",{crate::i18n::t("Searching people…")}}}
-                if let Some(Err(e))=people(){p{role:"alert","{e}"}Button{onclick:move |_|people.restart(),{crate::i18n::t("Retry people")}}}
-                if let Some(Ok(people))=people(){div{class:"person-choices",for p in people{label{input{r#type:"radio",name:"target-person",checked:person()==Some(p.id),disabled:busy(),onchange:move |_|person.set(Some(p.id))}{p.name.unwrap_or_else(||crate::i18n::tr("Person {0}", &[("0", format!("{:}", p.id))]))}}}}}
+                if people.state()() == UseResourceState::Pending{p{role:"status",{crate::i18n::t("Searching people…")}}}
+                else if let Some(Err(e))=people(){p{role:"alert","{e}"}Button{onclick:move |_|people.restart(),{crate::i18n::t("Retry people")}}}
+                else if let Some(Ok(people))=people(){div{class:"person-choices",for p in people{label{input{r#type:"radio",name:"target-person",checked:person()==Some(p.id),disabled:busy(),onchange:move |_|person.set(Some(p.id))}{p.name.unwrap_or_else(||crate::i18n::tr("Person {0}", &[("0", format!("{:}", p.id))]))}}}}}
             }else if action()=="create_person"{TextField{id:"face-person-name",label:crate::i18n::t("Person name (optional)"),value:name(),disabled:busy(),oninput:move |v|name.set(v)}}else{p{if action()=="delete"{{crate::i18n::t("Delete the selected faces? This cannot be undone.")}}else{{crate::i18n::t("Detach the selected faces from their persons?")}}}}
             div{class:"ui-dialog-actions",Button{disabled:busy(),variant:ButtonVariant::Quiet,onclick:move |_|action.set(String::new()),{crate::i18n::t("Cancel")}}Button{loading:busy(),disabled:(action()=="assign" || action()=="attach") && person().is_none(),onclick:move |_|run.call(()),{crate::i18n::t("Confirm")}}}
         }

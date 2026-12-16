@@ -9,7 +9,7 @@ use crate::{
     actions::ActionDialog,
     api::{ApiClient, Method, Query, RequestAbort},
     config::RuntimeConfig,
-    data::PagedMedia,
+    data::{PagedMedia, use_read},
     interop::thumbnail_url,
     routes::Route,
     search::use_search_store,
@@ -39,22 +39,15 @@ fn PersonDetailRoute(id: i64) -> Element {
     let mut store = use_search_store();
     let events = crate::tasks::use_task_events(true);
     let mut revision = use_signal(|| 0_u64);
-    let mut detail = use_resource(move || {
-        let _ = revision();
-        let _ = events
-            .snapshot
-            .read()
-            .version(&["process_media", "cluster_persons"]);
-        async move {
-            let abort = RequestAbort::new();
-            api.get::<PersonDetail>(
-                &format!("/api/person/{id}"),
-                Query::default(),
-                abort.signal(),
-            )
-            .await
-        }
-    });
+    let version = events
+        .snapshot
+        .read()
+        .version(&["process_media", "cluster_persons"]);
+    let mut detail = use_read::<PersonDetail>(
+        format!("/api/person/{id}"),
+        Query::default(),
+        revision() + version,
+    );
     let settings = use_resource(move || async move {
         if config.presentation_mode {
             return None;
@@ -66,19 +59,22 @@ fn PersonDetailRoute(id: i64) -> Element {
         .flatten()
         .is_some_and(|s| !s.general.is_docker && !s.general.presentation_mode);
     let mut name = use_signal(String::new);
+    // Only a successful rename releases the draft. An empty edit is intentional too.
+    let mut name_edited = use_signal(|| false);
     use_effect(move || {
-        if let Some(Ok(person)) = detail() {
-            name.set(person.name.unwrap_or_default());
+        if let Some(Ok(person)) = detail.read().as_ref()
+            && !*name_edited.peek()
+        {
+            name.set(person.name.clone().unwrap_or_default());
         }
     });
     let mut tab = use_signal(|| "media".to_owned());
     let mut face_tab = use_signal(|| "confirmed".to_owned());
     let mut pinned = use_signal(|| None::<i64>);
     let mut action = use_signal(String::new);
-    let mut target = use_signal(|| None::<i64>);
     // The merge picker shows portraits (U6); the request still sends an id.
     let mut merge_choice = use_signal(|| None::<PersonOption>);
-    use_effect(move || target.set(merge_choice().map(|c| c.id)));
+    let target = use_memo(move || merge_choice.read().as_ref().map(|c| c.id));
     let mut destination = use_signal(String::new);
     let mut mode = use_signal(|| "copy".to_owned());
     let mut acknowledged = use_signal(|| false);
@@ -123,6 +119,8 @@ fn PersonDetailRoute(id: i64) -> Element {
                 Ok(_) => {
                     if kind == "favorite" {
                         store.person_favorites.write().remove(&id);
+                    } else if kind == "rename" {
+                        name_edited.set(false);
                     }
                     revision += 1;
                     notice.set(Some(crate::i18n::text("Person updated.").into()));
@@ -184,7 +182,7 @@ fn PersonDetailRoute(id: i64) -> Element {
                     }}
                 }
             }
-            if !config.presentation_mode{form{class:"library-toolbar",onsubmit:move |e|{e.prevent_default();perform.call("rename".into());},TextField{id:"person-name",label:crate::i18n::t("Person name"),value:name(),disabled:busy(),oninput:move |v|name.set(v)}Button{kind:"submit",loading:busy(),{crate::i18n::t("Save person")}}}}
+            if !config.presentation_mode{form{class:"library-toolbar",onsubmit:move |e|{e.prevent_default();perform.call("rename".into());},TextField{id:"person-name",label:crate::i18n::t("Person name"),value:name(),disabled:busy(),oninput:move |v|{name_edited.set(true);name.set(v);}}Button{kind:"submit",loading:busy(),{crate::i18n::t("Save person")}}}}
             Tabs{id:"person-tabs",label:crate::i18n::t("Person content tabs"),selected:tab(),options:vec![Choice::new("media",crate::i18n::tr("Media Appearances ({0})", &[("0", format!("{:}", person.appearance_count))])),Choice::new("faces",crate::i18n::t("Faces")),Choice::new("similar",crate::i18n::t("Similar People")),Choice::new("graph",crate::i18n::t("Relationship Graph")),Choice::new("timeline",crate::i18n::t("Timeline")),Choice::new("tags",crate::i18n::t("Tags"))],onchange:move |v|{pinned.set(None);tab.set(v);}}
             div{class:"person-tab",role:"tabpanel",match tab().as_str(){
                 "faces"=>rsx!{Tabs{id:"face-tabs",label:crate::i18n::t("Face tabs"),selected:face_tab(),options:vec![Choice::new("confirmed",{crate::i18n::t("Confirmed")}),Choice::new("suggested",{crate::i18n::t("Suggested")})],onchange:move |v|face_tab.set(v)}if pinned().is_some(){Button{variant:ButtonVariant::Quiet,onclick:move |_|pinned.set(None),{crate::i18n::t("Clear pinned media")}}}for face_key in [face_tab()]{FaceManager{key:"{face_key}",person_id:Some(id),suggested:face_tab()=="suggested",revision:revision(),pinned_media:pinned(),onchanged:move |_|revision+=1}}},

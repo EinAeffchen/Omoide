@@ -13,6 +13,39 @@ use omoide_types::MediaPreview;
 pub use results::SearchResultsPage;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
+const TAG_SORTS: [(&str, &str); 6] = [
+    ("newest", "Newest first"),
+    ("oldest", "Oldest first"),
+    ("name_asc", "Name (A–Z)"),
+    ("name_desc", "Name (Z–A)"),
+    ("usage_desc", "Most used"),
+    ("usage_asc", "Least used"),
+];
+
+pub(crate) fn use_tag_sort() -> Signal<String> {
+    use_signal(|| {
+        crate::library::preference("tagsSort")
+            .filter(|v| TAG_SORTS.iter().any(|(key, _)| key == v))
+            .unwrap_or_else(|| "newest".into())
+    })
+}
+
+#[component]
+pub(crate) fn TagSort(mut sort: Signal<String>) -> Element {
+    rsx! {
+        div { class: "library-toolbar",
+            crate::ui::Select {
+                id: "tags-sort", label: crate::i18n::t("Sort tags"), value: sort(),
+                options: TAG_SORTS.iter().map(|(key, label)| crate::ui::Choice::new(*key, crate::i18n::t(label))).collect(),
+                onchange: move |value: String| {
+                    crate::library::save_preference("tagsSort", &value);
+                    sort.set(value);
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct SearchStore {
     cache: Rc<RefCell<HashMap<String, SearchState>>>,

@@ -314,6 +314,9 @@ pub fn Autocomplete(
             onfocus: move |_| open.set(true), onblur: move |_| open.set(false),
             oninput: move |event| { open.set(true); active.set(0); oninput.call(event.value()); },
             onkeydown: move |event| {
+                if event.is_composing() {
+                    return;
+                }
                 let len = key_candidates.len();
                 match event.key() {
                     Key::ArrowDown if len > 0 => { event.prevent_default();

@@ -402,17 +402,20 @@ pub fn PersonChooser(
         }
     });
     let searching = query().trim().chars().count() >= 2;
+    let loading = found.state()() == UseResourceState::Pending;
     let mut sections: Vec<(&str, Vec<PersonOption>)> = vec![];
     if searching {
-        sections.push((
-            crate::i18n::text("Matches"),
-            found()
-                .and_then(Result::ok)
-                .unwrap_or_default()
-                .into_iter()
-                .map(PersonOption::from)
-                .collect(),
-        ));
+        // The resource retains the last query's results during the debounce.
+        if !loading && let Some(Ok(matches)) = found() {
+            sections.push((
+                crate::i18n::text("Matches"),
+                matches
+                    .into_iter()
+                    .filter(|p| Some(p.id) != exclude)
+                    .map(PersonOption::from)
+                    .collect(),
+            ));
+        }
     } else {
         let recent = recent
             .iter()
@@ -433,13 +436,13 @@ pub fn PersonChooser(
     }
     let selected = choice().map(|c| c.id);
     rsx! {div{class:"person-chooser",
-        TextField{id:"assign-person-search",label:crate::i18n::t("Who is this?"),value:query(),oninput:move |v|query.set(v),hint:crate::i18n::t("Type a name, or pick a portrait")}
-        if searching && found.pending(){p{role:"status",{crate::i18n::t("Searching people…")}}}
-        if let Some(Err(e))=found(){p{role:"alert","{e}"}}
+        TextField{id:"assign-person-search",label:crate::i18n::t("Who is this?"),value:query(),oninput:move |v|{choice.set(None);query.set(v);},hint:crate::i18n::t("Type a name, or pick a portrait")}
+        if searching && loading{p{role:"status",{crate::i18n::t("Searching people…")}}}
+        else if searching && let Some(Err(e))=found(){p{role:"alert","{e}"}}
         for (title,people) in sections{
             if !people.is_empty(){h3{class:"person-chooser-title","{title}"}
                 ul{class:"person-options",role:"listbox",aria_label:"{title}",
-                    for person in people.into_iter().filter(|p|Some(p.id)!=exclude){li{key:"{title}-{person.id}",
+                    for person in people{li{key:"{title}-{person.id}",
                         button{r#type:"button",class:"person-option",role:"option",aria_label:"{person.name}",aria_selected:(selected==Some(person.id)).to_string(),onclick:{let person=person.clone();move |_|choice.set(Some(person.clone()))},
                             if let Some(thumb)=person.thumb.clone(){img{src:thumbnail_url(&thumb),alt:"",loading:"lazy"}}else{span{class:"person-option-blank",aria_hidden:"true"}}
                             span{class:"person-option-name","{person.name}"}
@@ -448,7 +451,7 @@ pub fn PersonChooser(
                     }}
                 }
             }
-            else if searching && !found.pending(){p{class:"assign-hint",{crate::i18n::tr("No people match “{0}”.", &[("0", format!("{:}", query))])}}}
+            else if searching{p{class:"assign-hint",{crate::i18n::tr("No people match “{0}”.", &[("0", format!("{:}", query))])}}}
         }
     }}
 }

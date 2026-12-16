@@ -797,6 +797,7 @@ pub async fn search_tags(
         limit,
         cursor,
     } = text_query(&q, &mut checks);
+    let sort = super::tags::tag_sort(&q, &mut checks);
     checks.finish()?;
     if query.is_empty() {
         return Ok(Json(CursorPage {
@@ -804,7 +805,6 @@ pub async fn search_tags(
             next_cursor: None,
         }));
     }
-    const KEYS: [SortKey; 1] = [SortKey::new("tag.id", false, KeyKind::Int)];
     let mut c = state.pool().acquire().await?;
     let (tags, next_cursor) = paginate_with_lookahead::<TagSimple>(
         &mut c,
@@ -815,12 +815,7 @@ pub async fn search_tags(
                 .push_bind(format!("%{query}%"))
                 .push(")");
         },
-        Page {
-            keys: &KEYS,
-            cursor: cursor.as_deref(),
-            limit,
-            tag: "",
-        },
+        super::tags::tag_page(&sort, cursor.as_deref(), limit),
     )
     .await?;
     let items = tag_search_reads(&mut c, &tags).await?;

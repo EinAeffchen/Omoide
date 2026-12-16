@@ -1,7 +1,8 @@
 use super::{
+    TagSort,
     cards::{PersonResultCard, SceneResultCard, TagResultCard},
     model::SearchSpec,
-    use_search_store,
+    use_search_store, use_tag_sort,
 };
 use crate::{
     api::{
@@ -20,6 +21,7 @@ use dioxus::prelude::*;
 pub fn SearchResultsPage(params: RouteQuery) -> Element {
     let config = use_context::<RuntimeConfig>();
     let category = SearchCategory::parse(params.get("category"));
+    let tag_sort = use_tag_sort();
     let mut order = use_signal(|| {
         preference("searchOrderBy")
             .filter(|v| v == "date" || v == "relevance")
@@ -36,6 +38,8 @@ pub fn SearchResultsPage(params: RouteQuery) -> Element {
         query: query.clone(),
         order: if category == SearchCategory::Media && image.is_none() {
             order()
+        } else if category == SearchCategory::Tag {
+            tag_sort()
         } else {
             String::new()
         },
@@ -52,6 +56,7 @@ pub fn SearchResultsPage(params: RouteQuery) -> Element {
         else{
             if category==SearchCategory::Media{div{class:"library-toolbar",if spec.image.is_none(){Select{id:"search-order",label:crate::i18n::t("Order results"),value:order(),options:vec![Choice::new("relevance",crate::i18n::t("Relevance")),Choice::new("date",crate::i18n::t("Newest first"))],onchange:move |v:String|{save_preference("searchOrderBy",&v);order.set(v);}}}if !config.presentation_mode{crate::library::SelectionControls{}}crate::library::DensityToggle{}}}
             if category==SearchCategory::Person{div{class:"library-toolbar",crate::library::DensityToggle{}}}
+            if category==SearchCategory::Tag{TagSort{sort:tag_sort}}
             for key in [spec.key()]{SearchListing{key:"{key}",spec:spec.clone()}}
         }
     }}

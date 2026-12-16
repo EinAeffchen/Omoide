@@ -108,7 +108,7 @@ impl ApiClient {
             SearchCategory::Tag => {
                 let p = self
                     .request(Method::Get, "/api/search/tags")
-                    .query(params)
+                    .query(params.push("sort", order))
                     .abort_signal(signal)
                     .read::<CursorPage<TagSearchHit>>()
                     .await?;

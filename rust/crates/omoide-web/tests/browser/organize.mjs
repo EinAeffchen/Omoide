@@ -51,6 +51,32 @@ try{
  await check('map focus bookmark, viewport data, clusters and popup navigation',async()=>{
   await page.goto(base+'/map?lat=35.68&lng=139.76&zoom=15');const map=page.getByRole('region',{name:'Media locations',exact:true});await map.locator(':scope[data-state="ready"]').waitFor();await page.waitForFunction(()=>document.querySelector('[aria-label="Media locations"]').dataset.locationCount==='2');await map.locator('.omoide-map-cluster').click();await page.waitForFunction(()=>document.querySelectorAll('.omoide-map-marker').length===2);await map.locator('.omoide-map-marker').first().click();await page.getByRole('button',{name:/View media [12]/}).click();await page.getByRole('dialog',{name:'Media detail',exact:true}).waitFor();await page.getByRole('button',{name:'Back to results',exact:true}).click();assert.equal(new URL(page.url()).searchParams.get('zoom'),'15');await page.screenshot({path:path.join(output,'map-dark.png')});
  });
+ await check('tag sorting across gallery and search, and removing the last link',async()=>{
+  const sort=page.getByRole('combobox',{name:'Sort tags',exact:true});
+  const firstTag=id=>page.waitForFunction(id=>document.querySelector('[data-tag-id]')?.dataset.tagId===String(id),id);
+  await page.goto(base+'/tags');
+  await sort.selectOption('name_asc');
+  await firstTag(2);
+  await sort.selectOption('usage_desc');
+  await firstTag(1);
+  await page.goto(base+'/searchresults?category=tag&query=search');
+  await firstTag(1);
+  assert.equal(await sort.inputValue(),'usage_desc');
+  await sort.selectOption('usage_asc');
+  await firstTag(2);
+  await page.goto(base+'/tags');
+  await firstTag(2);
+  assert.equal(await sort.inputValue(),'usage_asc');
+  const remove=page.getByRole('button',{name:'Remove tag search 旅行 & sea',exact:true});
+  for(const route of ['/medium/1','/person/1']){
+   await page.goto(base+route);
+   await page.getByRole('tab',{name:'Tags',exact:true}).click();
+   await remove.click();
+   await remove.waitFor({state:'hidden'});
+   assert.equal((await fetch(base+'/api/tags/1')).status,route==='/medium/1'?200:404);
+  }
+  assert.deepEqual((await api('/api/search/tags?query='+encodeURIComponent('旅行'))).items,[]);
+ });
  await check('geotagger folder/order bookmarks and abortable external place search',async()=>{
   await page.goto(base+'/geotagger');await page.locator('.geo-media').first().waitFor();const folder=await page.locator('#geo-folder option').nth(1).getAttribute('value');await page.getByLabel('Folder',{exact:true}).selectOption(folder);await page.getByLabel('Order',{exact:true}).selectOption('path');assert.equal(new URL(page.url()).searchParams.get('folder'),folder);assert.equal(new URL(page.url()).searchParams.get('sort'),'path');await page.getByLabel('Search for a location',{exact:true}).fill('Fixture Tokyo');await page.getByRole('option',{name:'Fixture Tokyo 旅行',exact:true}).click();assert(requests.some(r=>r.url.startsWith('https://nominatim.openstreetmap.org/search?')));await page.screenshot({path:path.join(output,'geotagger-dark.png')});
  });

@@ -2,6 +2,6 @@
   "name": "omoide-web-browser-checks",
   "private": true,
   "type": "module",
-  "scripts": { "test:i18n": "node i18n.mjs", "test": "node smoke.mjs", "test:brand": "node brand.mjs", "test:interop": "node interop.mjs", "test:tasks": "node tasks.mjs", "test:resume": "node resume.mjs", "test:library": "node library.mjs", "test:detail": "node detail.mjs", "test:search": "node search.mjs", "test:people": "node people.mjs", "test:relationships": "node relationships.mjs", "test:timeline": "node timeline.mjs", "test:followup": "node followup.mjs", "test:organize": "node organize.mjs", "test:review": "node review.mjs" },
+  "scripts": { "test:i18n": "node i18n.mjs", "test": "node smoke.mjs", "test:brand": "node brand.mjs", "test:interop": "node interop.mjs", "test:tasks": "node tasks.mjs", "test:resume": "node resume.mjs", "test:library": "node library.mjs", "test:detail": "node detail.mjs", "test:search": "node search.mjs", "test:inputs": "node inputs.mjs", "test:people": "node people.mjs", "test:relationships": "node relationships.mjs", "test:timeline": "node timeline.mjs", "test:followup": "node followup.mjs", "test:organize": "node organize.mjs", "test:review": "node review.mjs" },
   "devDependencies": { "playwright": "1.62.1" }
 }

@@ -6,11 +6,11 @@ use crate::{
     data::{PagedMedia, use_paged, use_read},
     library::{MediaCard, use_library_store},
     routes::{Route, RouteQuery},
-    search::{PersonResultCard, TagResultCard},
+    search::{PersonResultCard, TagResultCard, TagSort, use_tag_sort},
     ui::{Button, ButtonVariant, Choice, InfiniteList, Select},
 };
 use dioxus::prelude::*;
-use omoide_types::{HighlightYear, MediaPreview, PersonRead, PlaceCountry, TagRead};
+use omoide_types::{HighlightYear, MediaPreview, PersonRead, PlaceCountry, TagRead, TagSearchHit};
 
 #[component]
 pub fn PlacesPage() -> Element {
@@ -46,14 +46,17 @@ pub fn PlacePage(params: RouteQuery) -> Element {
 #[component]
 pub fn TagsPage() -> Element {
     let library = use_library_store();
-    let pager = use_paged::<TagRead>(
+    let sort = use_tag_sort();
+    let pager = use_paged::<TagSearchHit>(
         "/api/tags/".into(),
-        Query::default(),
+        Query::default().push("sort", sort()).push("previews", true),
         (library.tag_version)(),
     );
     let state = (pager.state)();
-    rsx! {document::Title{{crate::i18n::t("Tags · Omoide")}}section{class:"page",h1{{crate::i18n::t("Tags")}}if state.items.is_empty() && state.initialized{p{{crate::i18n::t("No tags yet.")}}}
-        InfiniteList{item_count:state.items.len(),has_more:pager.has_more(),loading:state.loading,error:state.error,cursor_key:pager.cursor_key(),onloadmore:move |_|pager.more(),div{class:"search-tags-grid",for tag in state.items{TagResultCard{key:"{tag.id}",hit:tag.into(),ondelete:move |_|pager.reload()}}}}
+    rsx! {document::Title{{crate::i18n::t("Tags · Omoide")}}section{class:"page",h1{{crate::i18n::t("Tags")}}
+        TagSort{sort}
+        if state.items.is_empty() && state.initialized{p{{crate::i18n::t("No tags yet.")}}}
+        InfiniteList{item_count:state.items.len(),has_more:pager.has_more(),loading:state.loading,error:state.error,cursor_key:pager.cursor_key(),onloadmore:move |_|pager.more(),div{class:"search-tags-grid",for hit in state.items{TagResultCard{key:"{hit.tag.id}",hit,ondelete:move |_|pager.reload()}}}}
     }}
 }
 #[component]

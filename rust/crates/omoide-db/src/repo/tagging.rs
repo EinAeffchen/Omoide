@@ -14,6 +14,59 @@ pub struct TagLink {
     pub auto_source: Option<String>,
 }
 
+/// Called in the unlink transaction, only when a link was actually removed.
+pub async fn remove_unused_tag(c: &mut SqliteConnection, tag_id: i64) -> sqlx::Result<()> {
+    let unused: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT 1 FROM mediataglink WHERE tag_id = ?1)
+            AND NOT EXISTS (SELECT 1 FROM persontaglink WHERE tag_id = ?1)",
+    )
+    .bind(tag_id)
+    .fetch_one(&mut *c)
+    .await?;
+    if !unused {
+        return Ok(());
+    }
+
+    // Feedback has a foreign key to the tag. Keep rejections by name while
+    // the tag is absent so auto-tagging cannot immediately recreate it.
+    // Restore them on creation by any writer (manual, XMP, or auto-tagging).
+    sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS detached_tag_rejection (
+            media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+            name TEXT NOT NULL, updated_at DATETIME NOT NULL,
+            PRIMARY KEY (name, media_id)
+        );
+        CREATE INDEX IF NOT EXISTS ix_detached_tag_rejection_media
+            ON detached_tag_rejection (media_id);
+        CREATE TRIGGER IF NOT EXISTS restore_tag_rejections AFTER INSERT ON tag
+        BEGIN
+            INSERT INTO mediatagfeedback (media_id, tag_id, accepted, updated_at)
+                SELECT media_id, NEW.id, 0, updated_at FROM detached_tag_rejection
+                WHERE name = NEW.name;
+            DELETE FROM detached_tag_rejection WHERE name = NEW.name;
+        END;",
+    )
+    .execute(&mut *c)
+    .await?;
+    sqlx::query(
+        "INSERT INTO detached_tag_rejection (media_id, name, updated_at)
+         SELECT f.media_id, tag.name, f.updated_at FROM mediatagfeedback f
+         JOIN tag ON tag.id = f.tag_id WHERE f.tag_id = ? AND f.accepted = 0",
+    )
+    .bind(tag_id)
+    .execute(&mut *c)
+    .await?;
+    sqlx::query("DELETE FROM mediatagfeedback WHERE tag_id = ?")
+        .bind(tag_id)
+        .execute(&mut *c)
+        .await?;
+    sqlx::query("DELETE FROM tag WHERE id = ?")
+        .bind(tag_id)
+        .execute(c)
+        .await?;
+    Ok(())
+}
+
 /// Names of the tags explicitly rejected on `media_id`.
 pub async fn rejected_tag_names(
     c: &mut SqliteConnection,
@@ -26,7 +79,23 @@ pub async fn rejected_tag_names(
     .bind(media_id)
     .fetch_all(&mut *c)
     .await?;
-    Ok(rows.iter().map(|r| r.get::<String, _>(0)).collect())
+    let mut names: HashSet<String> = rows.iter().map(|r| r.get(0)).collect();
+    let has_detached: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='detached_tag_rejection')",
+    )
+    .fetch_one(&mut *c)
+    .await?;
+    if has_detached {
+        names.extend(
+            sqlx::query_scalar::<_, String>(
+                "SELECT name FROM detached_tag_rejection WHERE media_id = ?",
+            )
+            .bind(media_id)
+            .fetch_all(c)
+            .await?,
+        );
+    }
+    Ok(names)
 }
 
 /// The media's tag links, keyed by tag name.

@@ -88,6 +88,47 @@ async fn get_and_list_with_cursor() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn tag_sort_is_stable_across_pages_and_search() {
+    let f = fixture().await;
+    f.exec("INSERT INTO tag (id, name) VALUES (8, 'stone'), (9, 'Sand'), (10, 'sea')")
+        .await;
+    f.exec("INSERT INTO persontaglink (person_id, tag_id) VALUES (5, 7), (5, 8)")
+        .await;
+    f.exec("INSERT INTO mediataglink (media_id, tag_id) VALUES (1, 9)")
+        .await;
+    let (_, _, gallery) = f.get("/api/tags/?sort=usage_desc&previews=true").await;
+    assert_eq!(gallery["items"][0]["media_count"], 1);
+    assert_eq!(gallery["items"][0]["person_count"], 1);
+    assert_eq!(gallery["items"][3]["media_count"], 0);
+    for (sort, expected) in [
+        ("newest", [10, 9, 8, 7]),
+        ("oldest", [7, 8, 9, 10]),
+        ("name_asc", [9, 10, 7, 8]),
+        ("name_desc", [8, 7, 10, 9]),
+        ("usage_desc", [7, 9, 8, 10]),
+        ("usage_asc", [10, 9, 8, 7]),
+    ] {
+        for path in ["/api/tags/?", "/api/search/tags?query=s&"] {
+            let url = format!("{path}sort={sort}&limit=2");
+            let (status, _, first) = f.get(&url).await;
+            assert_eq!(status, StatusCode::OK, "{url}: {first}");
+            assert_eq!(ids(&first), expected[..2], "{url}");
+            let cursor = first["next_cursor"].as_str().unwrap();
+            let (_, _, second) = f.get(&format!("{url}&cursor={cursor}")).await;
+            assert_eq!(ids(&second), expected[2..], "{url}");
+            if sort == "usage_desc" {
+                let uri = format!("{path}sort=usage_asc&cursor={cursor}");
+                assert_eq!(f.get(&uri).await.0, StatusCode::BAD_REQUEST);
+            }
+        }
+    }
+    assert_eq!(
+        f.get("/api/tags/?sort=invalid").await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn media_tags_record_feedback() {
     let f = fixture().await;
     // a new manual link: accepted feedback, no auto score
@@ -104,12 +145,34 @@ async fn media_tags_record_feedback() {
         count(&f, "SELECT count(*) FROM mediataglink WHERE media_id = 3 AND tag_id = 8 AND auto_score IS NULL AND auto_source IS NULL").await,
         1
     );
-    // removing records the rejection
+    // Removing the last link deletes the tag but keeps its rejection by name.
     let (status, _, _) = f.delete("/api/tags/media/3/8").await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(feedback(&f, 3, 8).await, Some(false));
+    assert_eq!(f.get("/api/tags/8").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(feedback(&f, 3, 8).await, None);
+    let rejected = omoide_db::repo::tagging::rejected_tag_names(
+        &mut f.state.pool().acquire().await.unwrap(),
+        3,
+    )
+    .await
+    .unwrap();
+    assert!(rejected.contains("beach"));
+    // SQLite can reuse the deleted id. The rejection must follow the name.
+    f.exec("INSERT INTO tag (id, name) VALUES (8, 'another')")
+        .await;
+    assert_eq!(feedback(&f, 3, 8).await, None);
+    let (_, _, beach) = f.json("POST", "/api/tags/", json!({"name":"Beach"})).await;
+    let beach = beach["id"].as_i64().unwrap();
+    assert_eq!(feedback(&f, 3, beach).await, Some(false));
     assert_eq!(
         count(&f, "SELECT count(*) FROM mediataglink WHERE media_id = 3").await,
+        0
+    );
+    f.json("POST", &format!("/api/tags/media/3/{beach}"), Value::Null)
+        .await;
+    assert_eq!(feedback(&f, 3, beach).await, Some(true));
+    assert_eq!(
+        count(&f, "SELECT count(*) FROM detached_tag_rejection").await,
         0
     );
     // 404s and validation in declaration order
@@ -133,6 +196,47 @@ async fn media_tags_record_feedback() {
         locs,
         [json!(["path", "media_id"]), json!(["path", "tag_id"])]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn last_link_across_media_and_people_removes_only_that_tag() {
+    let f = fixture().await;
+    f.exec("INSERT INTO tag (id, name) VALUES (8, 'pending'), (9, 'portrait')")
+        .await;
+    f.exec("INSERT INTO persontaglink (person_id, tag_id) VALUES (5, 7), (5, 9)")
+        .await;
+    f.exec("INSERT INTO mediataglink (media_id, tag_id) VALUES (3, 7)")
+        .await;
+    for media in [2, 3] {
+        assert_eq!(
+            f.delete(&format!("/api/tags/media/{media}/7")).await.0,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(f.get("/api/tags/7").await.0, StatusCode::OK);
+        assert_eq!(feedback(&f, media, 7).await, Some(false));
+    }
+    for id in [7, 9] {
+        assert_eq!(
+            f.delete(&format!("/api/tags/person/5/{id}")).await.0,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            f.get(&format!("/api/tags/{id}")).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert!(ids(&f.get("/api/search/tags?query=spring").await.2).is_empty());
+    // No-op unlink must not remove an unrelated tag between create and attach.
+    assert_eq!(
+        f.delete("/api/tags/person/5/8").await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(ids(&f.get("/api/tags/").await.2), [8]);
+    assert_eq!(
+        count(&f, "SELECT count(*) FROM detached_tag_rejection").await,
+        2
+    );
+    assert_eq!(count(&f, "SELECT count(*) FROM mediatagfeedback").await, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

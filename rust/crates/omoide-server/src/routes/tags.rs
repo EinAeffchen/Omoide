@@ -8,14 +8,14 @@ use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use omoide_db::repo::utc_now;
+use omoide_db::repo::{tagging::remove_unused_tag, utc_now};
 use omoide_tasks::sidecars::sync_sidecar;
 use serde::Serialize;
 use sqlx::SqliteConnection;
 
 use crate::body::Body;
 use crate::error::{ApiError, ApiResult};
-use crate::models::{CursorPage, TagRead, TagSimple, tag_reads};
+use crate::models::{CursorPage, TagRead, TagSimple, tag_reads, tag_search_reads};
 use crate::pagination::{KeyKind, Page, SortKey, paginate};
 use crate::params::{Checks, QueryMap};
 use crate::routes::person::{person_exists, person_not_found};
@@ -104,33 +104,84 @@ async fn sync_sidecars(state: &Arc<AppState>, media_ids: Vec<i64>) -> ApiResult<
     .await
 }
 
-/// `GET /api/tags/?limit=&cursor=`: tags by id, newest first.
+pub(super) fn tag_sort(q: &QueryMap, checks: &mut Checks) -> String {
+    checks
+        .query_literal(
+            q,
+            "sort",
+            &[
+                "newest",
+                "oldest",
+                "name_asc",
+                "name_desc",
+                "usage_desc",
+                "usage_asc",
+            ],
+            "newest",
+        )
+        .unwrap_or_default()
+}
+
+/// The gallery and search use the same total order, including across page boundaries.
+pub(super) fn tag_page<'a>(sort: &'a str, cursor: Option<&'a str>, limit: i64) -> Page<'a> {
+    const ID: SortKey = SortKey::new("tag.id", true, KeyKind::Int);
+    const NEWEST: SortKey = SortKey::new("tag.id", false, KeyKind::Int);
+    const NAME: SortKey = SortKey::new("lower(tag.name)", true, KeyKind::Text);
+    const USES: &str = "((SELECT count(*) FROM mediataglink WHERE tag_id = tag.id)
+                       + (SELECT count(*) FROM persontaglink WHERE tag_id = tag.id))";
+    const MOST: SortKey = SortKey::new(USES, false, KeyKind::Int);
+    const LEAST: SortKey = SortKey::new(USES, true, KeyKind::Int);
+    let keys: &[SortKey] = match sort {
+        "oldest" => &[ID],
+        "name_asc" => &[NAME, ID],
+        "name_desc" => &[
+            SortKey {
+                ascending: false,
+                ..NAME
+            },
+            NEWEST,
+        ],
+        "usage_desc" => &[MOST, NAME, ID],
+        "usage_asc" => &[LEAST, NAME, ID],
+        _ => &[NEWEST],
+    };
+    Page {
+        keys,
+        cursor,
+        limit,
+        // Existing newest-first cursors have an empty sort identifier.
+        tag: if sort == "newest" { "" } else { sort },
+    }
+}
+
+/// `GET /api/tags/?sort=&limit=&cursor=`: newest first by default. Gallery
+/// previews return counts and a bounded collage even for heavily used tags.
 pub async fn list_tags(
     State(state): State<Arc<AppState>>,
     RawQuery(query): RawQuery,
-) -> ApiResult<Json<CursorPage<TagRead>>> {
+) -> ApiResult<Response> {
     let q = QueryMap::parse(query.as_deref());
     let mut checks = Checks::new();
     let limit = checks.query_int(&q, "limit").unwrap_or(50);
+    let sort = tag_sort(&q, &mut checks);
+    let previews = checks.query_bool(&q, "previews").unwrap_or(false);
     let cursor = q.get("cursor").map(str::to_string);
     checks.finish()?;
-    const KEYS: [SortKey; 1] = [SortKey::new("tag.id", false, KeyKind::Int)];
     let mut c = state.pool().acquire().await?;
     let (tags, next_cursor) = paginate::<TagSimple>(
         &mut c,
         "tag.id, tag.name",
         "FROM tag WHERE 1",
         |_| {},
-        Page {
-            keys: &KEYS,
-            cursor: cursor.as_deref(),
-            limit,
-            tag: "",
-        },
+        tag_page(&sort, cursor.as_deref(), limit),
     )
     .await?;
+    if previews {
+        let items = tag_search_reads(&mut c, &tags).await?;
+        return Ok(Json(CursorPage { items, next_cursor }).into_response());
+    }
     let items = tag_reads(&mut c, &tags).await?;
-    Ok(Json(CursorPage { items, next_cursor }))
+    Ok(Json(CursorPage { items, next_cursor }).into_response())
 }
 
 /// `POST /api/tags/` (`name` embedded): the tag with the lowercased name,
@@ -259,18 +310,21 @@ pub async fn remove_tag_from_media(
     UrlPath((media_id, tag_id)): UrlPath<(String, String)>,
 ) -> ApiResult<Response> {
     let (media_id, tag_id) = path_ids(("media_id", &media_id), ("tag_id", &tag_id))?;
-    let mut tx = state.pool().begin().await?;
+    let mut tx = state.pool().begin_with("BEGIN IMMEDIATE").await?;
     if !media_exists(&mut tx, media_id).await? || tag_simple(&mut tx, tag_id).await?.is_none() {
         return Err(ApiError::not_found("Media or tag not found"));
     }
     record_tag_feedback(&mut tx, media_id, tag_id, false).await?;
-    sqlx::query(
+    let removed = sqlx::query(
         "DELETE FROM mediataglink WHERE mediataglink.media_id = ? AND mediataglink.tag_id = ?",
     )
     .bind(media_id)
     .bind(tag_id)
     .execute(&mut *tx)
     .await?;
+    if removed.rows_affected() > 0 {
+        remove_unused_tag(&mut tx, tag_id).await?;
+    }
     tx.commit().await?;
     sync_sidecars(&state, vec![media_id]).await?;
     Ok(no_content())
@@ -311,13 +365,16 @@ pub async fn remove_tag_from_person(
     if tag_simple(&mut tx, tag_id).await?.is_none() {
         return Err(tag_not_found());
     }
-    sqlx::query(
+    let removed = sqlx::query(
         "DELETE FROM persontaglink WHERE persontaglink.person_id = ? AND persontaglink.tag_id = ?",
     )
     .bind(person_id)
     .bind(tag_id)
     .execute(&mut *tx)
     .await?;
+    if removed.rows_affected() > 0 {
+        remove_unused_tag(&mut tx, tag_id).await?;
+    }
     tx.commit().await?;
     Ok(no_content())
 }

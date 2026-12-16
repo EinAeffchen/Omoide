@@ -76,10 +76,9 @@ fn DetailRoute(id: i64, params: RouteQuery, mut tab: Signal<String>) -> Element 
         }
     }));
     let events = use_task_events(true);
-    let mut fetch = use_resource(move || {
-        let _ = revision();
-        let _ = (store.tag_version)();
-        let _ = events.snapshot.read().version(&[
+    // Subscribe to completions, not every progress poll.
+    let task_version = use_memo(move || {
+        events.snapshot.read().version(&[
             "scan",
             "process_media",
             "run_processor",
@@ -87,7 +86,12 @@ fn DetailRoute(id: i64, params: RouteQuery, mut tab: Signal<String>) -> Element 
             "auto_tag_custom",
             "convert_media",
             "convert_videos",
-        ]);
+        ])
+    });
+    let mut fetch = use_resource(move || {
+        let _ = revision();
+        let _ = (store.tag_version)();
+        let _ = task_version();
         async move {
             let abort = RequestAbort::new();
             let result = api.media(id, abort.signal()).await;
