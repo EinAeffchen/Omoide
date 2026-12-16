@@ -11,6 +11,26 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Fixed
 
+## [1.1.1] - 2026-12-16
+
+### Added
+
+- Sort tags by name, creation order, or total uses across media and people. The Tags page and tag search results remember the same choice.
+- Set text search strictness separately for each CLIP model in **Configuration → AI**. Clear a field to use that model’s default. Changes take effect without rebuilding the index.
+
+### Changed
+
+- Removing a tag from its last media item or person now deletes the tag from the library. Automatic tagging still remembers which tags you removed from each item.
+- Text search and automatic tagging now use defaults tuned for each CLIP model. Auto Tags can reuse existing search embeddings and RAM++ scores for unchanged photos.
+
+### Fixed
+
+- Background updates no longer erase a name while you type. Unsaved edits also survive a failed save.
+- Changing the search in a person picker clears the previous selection and hides old matches while new results load.
+- Autocomplete now lets you finish composing text with an input method before Enter selects a suggestion.
+- Filtering a text search by person now applies the same matching threshold as a library-wide search.
+- **Cluster Persons** now uses clearer, more frontal views to establish a person and requires a stronger match for side views. It checks for duplicate people again after assigning the remaining faces, including on repeat runs. Two separately named or curated people stay separate.
+
 ## [1.1.0] - 2026-12-16
 
 ### Added
