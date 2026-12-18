@@ -205,8 +205,9 @@ pub async fn delete_faces(
     Ok(Json(json!({"message": "Faces deleted successfully"})))
 }
 
-/// `GET /api/faces/orphans?cursor=&limit=`: faces without a person,
-/// newest first.
+/// `GET /api/faces/orphans?cursor=&sort_by=&limit=`: faces without a
+/// person, newest face first (or by capture time with `date_desc`/`date_asc`,
+/// like a person's faces).
 pub async fn get_orphans(
     State(state): State<Arc<AppState>>,
     RawQuery(query): RawQuery,
@@ -214,20 +215,38 @@ pub async fn get_orphans(
     let q = QueryMap::parse(query.as_deref());
     let mut checks = Checks::new();
     let cursor = q.get("cursor").map(str::to_owned);
+    let sort_by = q.get("sort_by").unwrap_or("id_desc");
     let limit = checks.query_int(&q, "limit");
     checks.finish()?;
-    const KEYS: [SortKey; 1] = [SortKey::new("face.id", false, KeyKind::Int)];
+    const DATE_ASC: [SortKey; 2] = [
+        SortKey::new("media.created_at", true, KeyKind::DateTime),
+        SortKey::new("face.id", true, KeyKind::Int),
+    ];
+    const DATE_DESC: [SortKey; 2] = [
+        SortKey::new("media.created_at", false, KeyKind::DateTime),
+        SortKey::new("face.id", false, KeyKind::Int),
+    ];
+    const ID_DESC: [SortKey; 1] = [SortKey::new("face.id", false, KeyKind::Int)];
+    const BY_DATE: &str =
+        "FROM face JOIN media ON face.media_id = media.id WHERE face.person_id IS NULL";
+    // The default order keeps the empty cursor tag the Python API used, so
+    // earlier cursors and the contract recordings stay valid.
+    let (from_where, keys, tag): (&str, &[SortKey], &str) = match sort_by {
+        "date_asc" => (BY_DATE, &DATE_ASC, "date_asc"),
+        "date_desc" => (BY_DATE, &DATE_DESC, "date_desc"),
+        _ => ("FROM face WHERE face.person_id IS NULL", &ID_DESC, ""),
+    };
     let mut c = state.pool().acquire().await?;
     let (faces, next_cursor) = paginate::<FaceRow>(
         &mut c,
         FACE_COLUMNS,
-        "FROM face WHERE face.person_id IS NULL",
+        from_where,
         |_: &mut QueryBuilder<Sqlite>| {},
         Page {
-            keys: &KEYS,
+            keys,
             cursor: cursor.as_deref(),
             limit: limit.unwrap_or(48),
-            tag: "",
+            tag,
         },
     )
     .await?;
