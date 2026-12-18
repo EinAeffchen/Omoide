@@ -16,8 +16,8 @@ pub fn MissingPage() -> Element {
     let invalidate = super::use_invalidate_media();
     let config = use_context::<RuntimeConfig>();
     let events = crate::tasks::use_task_events(true);
-    let mut path = use_signal(String::new);
-    let mut confirmed = use_signal(|| false);
+    let mut path = crate::history::use_view_signal("path", String::new);
+    let mut confirmed = crate::history::use_view_signal("confirmed", || false);
     let mut revision = use_signal(|| 0_u64);
     let mut selected = use_signal(Vec::<i64>::new);
     let debounced = use_resource(move || {
@@ -28,7 +28,7 @@ pub fn MissingPage() -> Element {
             path.trim().to_owned()
         }
     });
-    let prefix = debounced().unwrap_or_default();
+    let prefix = debounced().unwrap_or_else(|| path.peek().trim().to_owned());
     let version = revision() + events.snapshot.read().version(&["clean_missing_files"]);
     let pager = use_paged::<MissingMediaRead>(
         "/api/missing/".into(),

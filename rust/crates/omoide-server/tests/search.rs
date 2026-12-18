@@ -290,3 +290,72 @@ async fn by_image_validation_and_uploads() {
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(r["detail"], "Choose an image of 64 MiB or smaller.");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn combined_filters_camera_family_size_and_person_before_paging() {
+    let f = fixture().await;
+    f.exec("INSERT INTO personmedialink(person_id,media_id,created_at) VALUES(5,1,'2026-02-01'),(5,3,'2026-02-01'),(5,4,'2026-02-01')").await;
+    f.exec("UPDATE media SET size=125,width=2000,height=1500")
+        .await;
+    f.exec("INSERT INTO exifdata(media_id,make,model,extracted,location_set_manually) VALUES(2,'Apple','iPhone 13 Pro',1,0),(3,'Apple','iPhone 15',1,0)").await;
+    let url = "/api/search/combined?query=Ann&media_type=image&camera_make=apple&camera_model=IPHONE&max_bytes=125&min_pixels=3000000&limit=1";
+    let (_, _, first) = f.get(url).await;
+    assert_eq!(media_ids(&first["media"]), [3]);
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let (_, _, second) = f.get(&format!("{url}&cursor={cursor}")).await;
+    assert_eq!(media_ids(&second["media"]), [2]);
+    assert_eq!(second["persons"], json!([]));
+    for extra in [
+        "min_bytes=126&max_bytes=130",
+        "camera_model=iphone%25",
+        "media_type=video",
+        "max_pixels=2999999&min_pixels=1",
+    ] {
+        assert_eq!(f.get(&format!("{url}&{extra}")).await.2["media"], json!([]));
+    }
+    assert_eq!(
+        media_ids(
+            &f.get("/api/search/combined?query=2.jpg&camera_model=iPhone")
+                .await
+                .2["media"]
+        ),
+        [2]
+    );
+    let (_, _, excluded) = f
+        .get("/api/search/combined?query=2.jpg&camera_model=canon")
+        .await;
+    assert_eq!(excluded["media"], json!([]));
+    let (_, _, subset) = f
+        .get("/api/media/?media_ids=1&media_ids=2&camera_model=iphone&camera_match=contains")
+        .await;
+    assert_eq!(media_ids(&subset["items"]), [2]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn people_filters_require_all_and_exclude_any_across_faces_and_links() {
+    let f = fixture().await;
+    f.exec("INSERT INTO person(id,name,views,is_favorite,appearance_count) VALUES(6,'Beth',0,0,1),(7,'Chris',0,0,1)").await;
+    f.exec("INSERT INTO personmedialink(person_id,media_id,created_at) VALUES (5,1,'2026-02-01'),(6,1,'2026-02-01'),(6,2,'2026-02-01'),(7,1,'2026-02-01')").await;
+    let url = "/api/search/combined?query=Ann&include_person_ids=5&include_person_ids=6&exclude_person_ids=7&limit=1";
+    let (_, _, hits) = f.get(url).await;
+    assert_eq!(media_ids(&hits["media"]), [2]);
+    assert!(hits["next_cursor"].is_null());
+    let (_, _, hits) = f
+        .get("/api/search/combined?query=2.jpg&exclude_person_ids=5")
+        .await;
+    assert_eq!(hits["media"], json!([]));
+    let (_, _, subset) = f
+        .get("/api/media/?media_ids=1&media_ids=2&include_person_ids=6&exclude_person_ids=7")
+        .await;
+    assert_eq!(media_ids(&subset["items"]), [2]);
+    assert_eq!(
+        f.get(&format!("{url}&exclude_person_ids=5")).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        f.get("/api/search/combined?query=Ann&include_person_ids=bad")
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+}

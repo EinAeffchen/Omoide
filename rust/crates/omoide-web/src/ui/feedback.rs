@@ -142,7 +142,26 @@ pub fn Snackbar(
     onclose: EventHandler<()>,
     #[props(default)] action: Option<Element>,
 ) -> Element {
+    let mut hovered = use_signal(|| false);
+    let mut focused = use_signal(|| false);
+    // Never time out errors, warnings or an action the user might need.
+    // A keyed snackbar owns its timer, so unmounting cancels it.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let timed = action.is_none() && matches!(tone, Tone::Success | Tone::Neutral);
+        use_resource(use_reactive((&message, &timed), move |(_, timed)| {
+            let paused = hovered() || focused();
+            async move {
+                if timed && !paused {
+                    gloo_timers::future::TimeoutFuture::new(4000).await;
+                    onclose.call(());
+                }
+            }
+        }));
+    }
     rsx! { div { class: "ui-snackbar {tone.class()}", role: if tone == Tone::Error { "alert" } else { "status" },
+        onmouseenter:move |_|hovered.set(true),onmouseleave:move |_|hovered.set(false),
+        onfocusin:move |_|focused.set(true),onfocusout:move |_|focused.set(false),
         span { "{message}" }
         {action}
         IconButton { label: crate::i18n::t("Dismiss notification"), icon: IconKind::Close, onclick: move |_| onclose.call(()) }
@@ -162,8 +181,6 @@ pub struct ToastQueue {
     next_id: Signal<usize>,
 }
 impl ToastQueue {
-    /// Messages stay until dismissed so assistive-technology users can read
-    /// them. Callers decide when a notification is relevant.
     pub fn push(mut self, tone: Tone, message: impl Into<String>) {
         let id = (self.next_id)();
         self.next_id.set(id + 1);

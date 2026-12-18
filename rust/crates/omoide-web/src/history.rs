@@ -2,7 +2,14 @@
 //! WebHistory reports both directions as available, including the native
 //! launcher's loading document before the app's first page.
 use dioxus::history::History;
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use dioxus::prelude::*;
+use std::{
+    any::Any,
+    cell::{Cell, RefCell},
+    collections::{HashMap, VecDeque},
+    rc::Rc,
+    sync::Arc,
+};
 use wasm_bindgen::{JsCast, closure::Closure};
 
 pub struct AppHistory {
@@ -91,4 +98,60 @@ impl History for AppHistory {
 
 pub fn browser_history() -> Rc<dyn History> {
     Rc::new(AppHistory::default())
+}
+
+type Fields = HashMap<&'static str, Box<dyn Any>>;
+
+/// Small UI choices only. Never cache responses or confirmation dialogs here.
+/// Keep a bounded set of recent routes in this app instance (one library).
+#[derive(Clone, Default)]
+pub(crate) struct ViewMemory(Rc<RefCell<VecDeque<(String, Fields)>>>);
+
+impl ViewMemory {
+    fn get<T: Clone + 'static>(&self, route: &str, key: &'static str) -> Option<T> {
+        self.0
+            .borrow()
+            .iter()
+            .find(|(r, _)| r == route)
+            .and_then(|(_, fields)| fields.get(key)?.downcast_ref::<T>())
+            .cloned()
+    }
+
+    fn save<T: 'static>(&self, route: String, key: &'static str, value: T) {
+        let mut views = self.0.borrow_mut();
+        let mut fields = views
+            .iter()
+            .position(|(r, _)| r == &route)
+            .and_then(|i| views.remove(i))
+            .map(|(_, v)| v)
+            .unwrap_or_default();
+        fields.insert(key, Box::new(value));
+        views.push_front((route, fields));
+        views.truncate(64);
+    }
+}
+
+/// Restore only on mount. Key detail components by their id so navigation
+/// between two people always saves to the original person's route.
+pub(crate) fn use_view_signal<T: Clone + 'static>(
+    key: &'static str,
+    initial: impl FnOnce() -> T,
+) -> Signal<T> {
+    let memory = use_context::<ViewMemory>();
+    let route = use_route::<crate::routes::Route>().to_string();
+    let value = use_signal(|| memory.get(&route, key).unwrap_or_else(initial));
+    use_drop(move || memory.save(route, key, value.peek().clone()));
+    value
+}
+
+/// Capture transient values such as the viewport before the view disappears.
+pub(crate) fn use_view_snapshot<T: Clone + 'static>(
+    key: &'static str,
+    capture: impl FnOnce() -> T + 'static,
+) -> Signal<Option<T>> {
+    let memory = use_context::<ViewMemory>();
+    let route = use_route::<crate::routes::Route>().to_string();
+    let saved = use_signal(|| memory.get(&route, key));
+    use_drop(move || memory.save(route, key, capture()));
+    saved
 }

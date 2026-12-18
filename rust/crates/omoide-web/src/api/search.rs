@@ -66,6 +66,7 @@ impl ApiClient {
         category: SearchCategory,
         query: &str,
         order: &str,
+        filters: &[(String, String)],
         cursor: Option<&str>,
         signal: Option<web_sys::AbortSignal>,
     ) -> Result<SearchPage, ApiError> {
@@ -73,6 +74,9 @@ impl ApiClient {
             .push("query", query)
             .push("limit", 30)
             .optional("cursor", cursor);
+        let params = filters
+            .iter()
+            .fold(params, |q, (key, value)| q.push(key, value));
         let page = match category {
             SearchCategory::Media => {
                 let params = if order == "date" {
@@ -133,6 +137,42 @@ impl ApiClient {
             }
         };
         Ok(page)
+    }
+    /// Refine the temporary image matches without retaining or sending the
+    /// uploaded file again. The original similarity order stays intact.
+    pub async fn filter_image_matches(
+        &self,
+        mut matches: Vec<MediaPreview>,
+        filters: &[(String, String)],
+        signal: Option<web_sys::AbortSignal>,
+    ) -> Result<SearchPage, ApiError> {
+        // The upload already returned all candidates and their durations.
+        // A type-only change needs no request or repeat upload.
+        if let [(key, value)] = filters
+            && key == "media_type"
+        {
+            matches.retain(|m| match value.as_str() {
+                "image" => m.duration.is_none(),
+                "video" => m.duration.is_some(),
+                _ => true,
+            });
+        } else if !matches.is_empty() && !filters.is_empty() {
+            let mut query = Query::default()
+                .push("camera_match", "contains")
+                .push("limit", matches.len());
+            for (k, v) in filters {
+                query = query.push(k, v);
+            }
+            for item in &matches {
+                query = query.push("media_ids", item.id);
+            }
+            let page: CursorPage<MediaPreview> = self.get("/api/media/", query, signal).await?;
+            matches.retain(|m| page.items.iter().any(|row| row.id == m.id));
+        }
+        Ok(SearchPage {
+            items: matches.into_iter().map(SearchItem::Media).collect(),
+            ..Default::default()
+        })
     }
     pub async fn image_search(
         &self,

@@ -16,13 +16,13 @@ pub fn PersonGraph(id: i64, revision: u64) -> Element {
     let config = use_context::<RuntimeConfig>();
     let theme = use_context::<Signal<ThemeMode>>();
     let nav = use_navigator();
-    let mut depth = use_signal(|| 1_u8);
-    let mut spacing = use_signal(|| 190_f64);
-    let mut weight = use_signal(|| 1_i64);
-    let mut labels = use_signal(|| false);
+    let mut depth = crate::history::use_view_signal("depth", || 1_u8);
+    let mut spacing = crate::history::use_view_signal("spacing", || 190_f64);
+    let mut weight = crate::history::use_view_signal("weight", || 1_i64);
+    let mut labels = crate::history::use_view_signal("labels", || false);
     let mut fit = use_signal(|| 0_u32);
     let mut zoom = use_signal(|| 0_i32);
-    let mut focus = use_signal(|| None::<i64>);
+    let mut focus = crate::history::use_view_signal("focus", || None::<i64>);
     let mut data = use_resource(use_reactive((&id, &revision), move |(id, revision)| {
         let depth = depth();
         async move {

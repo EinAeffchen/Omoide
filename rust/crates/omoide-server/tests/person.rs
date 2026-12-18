@@ -726,3 +726,54 @@ async fn relationship_graph() {
     let (status, _, _) = f.get("/api/person/9/relationships").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn appearance_filters_and_order_apply_before_paging() {
+    let f = fixture().await;
+    f.exec("INSERT INTO personmedialink (person_id, media_id, created_at) VALUES (5,1,'2026-01-01'),(5,3,'2026-01-01'),(5,4,'2026-01-01')").await;
+    f.exec("UPDATE media SET width=2000,height=1000,size=100,filename='A.JPG',is_favorite=1 WHERE id=1").await;
+    f.exec("UPDATE media SET width=1000,height=2000,size=200,filename='B.png' WHERE id=2")
+        .await;
+    f.exec("UPDATE media SET width=100,height=100,size=300,filename='C.jpg.bak' WHERE id=3")
+        .await;
+    f.exec("UPDATE media SET filename='clip.mp4' WHERE id=4")
+        .await;
+    let url = "/api/person/5/media-appearances";
+    let query = format!(
+        "{url}?sort=resolution_desc&format=.jpg,PNG&min_pixels=2000000&max_pixels=2000000&min_bytes=100&max_bytes=200&limit=1"
+    );
+    let first = f.get(&query).await.2;
+    assert_eq!(ids(&first), [2]);
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let second = f.get(&format!("{query}&cursor={cursor}")).await.2;
+    assert_eq!(ids(&second), [1]);
+    assert_eq!(second["items"][0]["is_favorite"], true);
+    for change in ["sort=size_asc", "min_bytes=101", "tags=spring"] {
+        assert_eq!(
+            f.get(&format!("{query}&{change}&cursor={cursor}")).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    for (filter, expected) in [
+        ("media_type=image&sort=size_desc", vec![3, 2, 1]),
+        ("media_type=video&min_duration=1", vec![4]),
+        ("format=jpg", vec![1]),
+        ("format=png&tags=spring&orientation=portrait", vec![2]),
+        ("favorite=true&filename=A.&max_bytes=100", vec![1]),
+    ] {
+        assert_eq!(
+            ids(&f.get(&format!("{url}?{filter}")).await.2),
+            expected,
+            "{filter}"
+        );
+    }
+    for filter in [
+        "min_bytes=-1",
+        "min_bytes=2&max_bytes=1",
+        "format=*",
+        "sort=unknown",
+        "media_type=other",
+    ] {
+        assert!(f.get(&format!("{url}?{filter}")).await.0.is_client_error());
+    }
+}

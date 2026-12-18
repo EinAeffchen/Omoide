@@ -64,6 +64,10 @@ Videos support playback, extracted scene previews and scene search. FFmpeg suppl
 
 Describe a scene in natural language, search for named people or tags, or submit an image to find visually related media. Local OpenCLIP embeddings power semantic retrieval and similar-content suggestions. Scene results can take you to a moment inside a video. Optional automatic tagging provides a vocabulary you can extend with custom tags; manual tags let you organize media deliberately. AI results are suggestions you can review, and depend on the chosen model and completed processing.
 
+To find photos of a person on a train, search for `train` and set **Media type** to **Images**. Open **Filters**, select the person under **Include all of these people**, enter `iPhone` in **Camera model contains**, and select **Apply filters**. This includes different iPhone generations and excludes files without a recorded camera model. You can also narrow results by file size, resolution, format and other metadata.
+
+You can select multiple people to find photos of them together. **Exclude any of these people** hides results linked to anyone on that list. Both detected faces and manual links count. For video scenes, the people filters apply to the whole video. You can still use a saved name directly in a query such as `Anna train`.
+
 ![Semantic search results for snowy mountains above a flower meadow](docs/screenshots/search-semantic.png)
 
 ## Organize albums, tags, events and places
@@ -76,7 +80,11 @@ Build albums from selected media and choose covers. Browse and curate the photo 
 
 ## Find people and follow their stories
 
-Face detection and clustering create people you can name and refine. A full-width face grid and an assignment panel with recent people, portraits and search help with manual review. Assigning or detaching faces supports Undo. Similar-person cards let you compare people before confirming a manual merge.
+Face detection and clustering create people you can name and refine. A full-width face grid and an assignment panel with recent people, portraits and search help with manual review. The face review panel supports Undo after assigning or detaching faces. Similar-person cards let you compare people before confirming a manual merge.
+
+Open a photo or video and select **People** to see the actual face crops grouped under each person. Use a timestamp to jump to that face in a video. To correct a match, select the specific face and choose **Assign** or **Detach Faces**. Manual links without a face are labeled separately.
+
+In a photo’s **People** tab, choose **Start face cleanup** to see names on the photo. Dashed boxes mark unassigned faces. Select a box or its matching crop to make a correction. Choose **Finish face cleanup** to return to normal viewing. Switching tabs, hiding details or leaving the photo also turns off the overlay. If the boxes on an older scan appear misplaced, toggle **Use original photo coordinates for older scans**. This changes only the display for that session.
 
 **Cluster Persons** checks existing people for duplicates on every run. When quality scores are available, a face needs at least 0.65 detection confidence and 0.5 frontality to serve as a reference. Stricter seed settings still apply. Side views and less certain detections can join a person if they meet both the face matching and person merge thresholds. Uncertain faces stay available for manual review.
 

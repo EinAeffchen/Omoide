@@ -10,10 +10,12 @@ use crate::{
     api::{ApiClient, Method, Query, RequestAbort},
     config::RuntimeConfig,
     data::{PagedMedia, use_read},
+    history::use_view_signal,
     interop::thumbnail_url,
-    routes::Route,
+    library::{LIBRARY_SORTS, MediaFilters},
+    routes::{Route, RouteQuery},
     search::use_search_store,
-    ui::{Button, ButtonVariant, Choice, Tabs, TextField},
+    ui::{Button, ButtonVariant, Choice, Select, Tabs, TextField},
 };
 use dioxus::prelude::*;
 use omoide_types::{PersonDetail, SimilarPerson};
@@ -68,9 +70,9 @@ fn PersonDetailRoute(id: i64) -> Element {
             name.set(person.name.clone().unwrap_or_default());
         }
     });
-    let mut tab = use_signal(|| "media".to_owned());
-    let mut face_tab = use_signal(|| "confirmed".to_owned());
-    let mut pinned = use_signal(|| None::<i64>);
+    let mut tab = use_view_signal("tab", || "media".to_owned());
+    let mut face_tab = use_view_signal("face_tab", || "confirmed".to_owned());
+    let mut pinned = use_view_signal("pinned", || None::<i64>);
     let mut action = use_signal(String::new);
     // The merge picker shows portraits (U6); the request still sends an id.
     let mut merge_choice = use_signal(|| None::<PersonOption>);
@@ -190,7 +192,7 @@ fn PersonDetailRoute(id: i64) -> Element {
                 "graph"=>rsx!{PersonGraph{id,revision:revision()}},
                 "timeline"=>rsx!{PersonTimeline{id,revision:revision(),onchanged:move |_|revision+=1,onjump:move |media|{pinned.set(Some(media));face_tab.set("confirmed".into());tab.set("faces".into());}}},
                 "tags"=>rsx!{TagsEditor{owner:"person",id,tags:person.tags,onchange:move |_|revision+=1}},
-                _=>rsx!{PersonMedia{id,revision:revision()}},
+                _=>rsx!{PersonMedia{id,revision:revision(),onchanged:move |_|revision+=1}},
             }}
         }
         ActionDialog{open:!action().is_empty(),title:match action().as_str(){"delete"=>crate::i18n::text("Delete person?"),"merge"=>crate::i18n::text("Merge person"),_=>crate::i18n::text("Export person media")},method,path,body,destructive:action()=="delete" || action()=="merge" || mode()=="move",valid:match action().as_str(){"merge"=>target().is_some(),"export"=>!destination.read().trim().is_empty() && (mode()=="copy" || acknowledged()),_=>true},onclose:move |_|action.set(String::new()),ondone:move |value:serde_json::Value|{
@@ -203,18 +205,48 @@ fn PersonDetailRoute(id: i64) -> Element {
     }}
 }
 #[component]
-fn PersonMedia(id: i64, revision: u64) -> Element {
-    let mut expanded = use_signal(|| false);
-    let people = use_signal(Vec::<Choice>::new);
-    let tags = use_signal(Vec::<Choice>::new);
-    let query = people()
+fn PersonMedia(id: i64, revision: u64, onchanged: EventHandler<()>) -> Element {
+    let mut expanded = use_view_signal("expanded", || false);
+    let mut people = use_view_signal("people", Vec::<Choice>::new);
+    let mut tags = use_view_signal("tags", Vec::<Choice>::new);
+    let mut sort = use_view_signal("sort", || "newest".to_owned());
+    let mut applied = use_view_signal("filters", RouteQuery::default);
+    let params = applied();
+    let query = params
+        .0
         .iter()
-        .fold(Query::default(), |q, p| q.push("with_person_ids", &p.value));
-    let query = tags().iter().fold(query, |q, t| q.push("tags", &t.value));
-    let count = people.read().len() + tags.read().len();
-    rsx! {PagedMedia{path:format!("/api/person/{id}/media-appearances"),query,revision,person_id:Some(id),
-        toolbar:rsx!{button{r#type:"button",class:"ui-button secondary",aria_expanded:expanded().to_string(),aria_controls:"person-media-filters",onclick:move |_|expanded.toggle(),{crate::i18n::tr("Filters ({0})", &[("0", format!("{:}", count))])} span{class:if expanded(){"filter-chevron expanded"}else{"filter-chevron"},crate::ui::Icon{kind:crate::ui::IconKind::ChevronRight}}}},
-        filters:rsx!{div{id:"person-media-filters",hidden:!expanded(),class:"person-media-filters",FilterPicker{label:crate::i18n::t("Also including"),kind:"person",selected:people,exclude:Some(id)}FilterPicker{label:crate::i18n::t("Filter by tags"),kind:"tag",selected:tags}}}
+        .fold(Query::default().push("sort", sort()), |q, (k, v)| {
+            q.push(k, v)
+        });
+    let query = people
+        .read()
+        .iter()
+        .fold(query, |q, p| q.push("with_person_ids", &p.value));
+    let query = tags
+        .read()
+        .iter()
+        .fold(query, |q, t| q.push("tags", &t.value));
+    let count = people.read().len() + tags.read().len() + params.0.len();
+    rsx! {PagedMedia{path:format!("/api/person/{id}/media-appearances"),query,revision,person_id:Some(id),ondetach:onchanged,
+        toolbar:rsx!{
+            Select{id:"person-media-sort",label:crate::i18n::t("Sort by"),value:sort(),
+                options:LIBRARY_SORTS.into_iter().map(|(k,v)|Choice::new(k,crate::i18n::t(v))).collect(),
+                onchange:move |v|sort.set(v)}
+            button{r#type:"button",class:"ui-button secondary",aria_expanded:expanded().to_string(),aria_controls:"person-media-filters",onclick:move |_|expanded.toggle(),
+                {crate::i18n::tr("Filters ({0})", &[("0", count.to_string())])}
+                span{class:if expanded(){"filter-chevron expanded"}else{"filter-chevron"},crate::ui::Icon{kind:crate::ui::IconKind::ChevronRight}}
+            }
+        },
+        filters:rsx!{div{id:"person-media-filters",hidden:!expanded(),
+            div{class:"person-media-filters",
+                FilterPicker{label:crate::i18n::t("Also including"),kind:"person",selected:people,exclude:Some(id)}
+                FilterPicker{label:crate::i18n::t("Filter by tags"),kind:"tag",selected:tags}
+            }
+            MediaFilters{params,video:true,mixed:true,favorites:false,
+                onapply:move |p|applied.set(p),
+                onclear:move |_|{people.set(vec![]);tags.set(vec![]);}
+            }
+        }}
     }}
 }
 #[component]
@@ -241,13 +273,51 @@ fn SimilarPeople(
             .await
         }
     }));
-    let mut selected = use_signal(Vec::<i64>::new);
+    let mut selected = use_view_signal("selected", Vec::<i64>::new);
     let mut action = use_signal(String::new);
     let mut frozen = use_signal(Vec::<i64>::new);
     let mut notice = use_signal(|| None::<String>);
     let mut matches = use_signal(Vec::<SimilarPerson>::new);
     let mut merge_threshold = use_signal(|| 0.0_f64);
-    let count = selected.read().len();
+    // An inspected candidate may have been merged or deleted. Only current
+    // matches can be submitted, and never while the list is refreshing.
+    let current = use_memo(move || {
+        let response = data.read();
+        let Some(Ok(items)) = response.as_ref() else {
+            return Vec::new();
+        };
+        selected
+            .read()
+            .iter()
+            .copied()
+            .filter(|id| items.iter().any(|p| p.id == *id))
+            .collect::<Vec<_>>()
+    });
+    use_effect(move || {
+        if matches!(data.read().as_ref(), Some(Ok(_))) && *selected.peek() != current() {
+            selected.set(current());
+        }
+    });
+    let mut scroll = crate::history::use_view_snapshot("similar-scroll", crate::library::scroll_y);
+    use_effect(move || {
+        if let Some(y) = scroll()
+            && matches!(data.read().as_ref(), Some(Ok(_)))
+        {
+            crate::library::scroll_to(y);
+            scroll.set(None);
+        }
+    });
+    let count = current.read().len();
+    let loading = data.state()() == UseResourceState::Pending;
+    let can_confirm = !loading
+        && data.read().as_ref().is_some_and(|result| {
+            result.as_ref().is_ok_and(|items| {
+                frozen
+                    .read()
+                    .iter()
+                    .all(|id| items.iter().any(|p| p.id == *id))
+            })
+        });
     let close_matches = data()
         .and_then(Result::ok)
         .unwrap_or_default()
@@ -263,12 +333,13 @@ fn SimilarPeople(
         // card selects. Merging is a separate, confirmed action.
         if let Some(Ok(items))=data(){if items.is_empty(){p{{crate::i18n::t("No similar people found yet.")}}}div{class:"similar-grid",for item in items{SimilarCard{key:"{item.id}",item:item.clone(),selectable:!config.presentation_mode,selected:selected.read().contains(&item.id),ontoggle:move |id|super::toggle(&mut selected,id)}}}}
         if !config.presentation_mode{div{class:"library-toolbar merge-bar",
-            Button{variant:ButtonVariant::Danger,disabled:count==0,onclick:move |_|{frozen.set(selected());action.set("merge-multiple".into());},if count==0{{crate::i18n::t("Select people to merge")}}else if count==1{{crate::i18n::tr("Merge 1 person into {0}…", &[("0", name.to_string())])}}else{{crate::i18n::tr("Merge {0} people into {1}…", &[("0", format!("{:}", count)), ("1", name.to_string())])}}}
-            Button{variant:ButtonVariant::Secondary,disabled:threshold.is_none() || data.pending() || close_count==0,onclick:move |_|{
+            Button{variant:ButtonVariant::Danger,disabled:loading || count==0,onclick:move |_|{frozen.set(current());action.set("merge-multiple".into());},if count==0{{crate::i18n::t("Select people to merge")}}else if count==1{{crate::i18n::tr("Merge 1 person into {0}…", &[("0", name.to_string())])}}else{{crate::i18n::tr("Merge {0} people into {1}…", &[("0", format!("{:}", count)), ("1", name.to_string())])}}}
+            if count>0{Button{variant:ButtonVariant::Quiet,onclick:move |_|selected.set(vec![]),{crate::i18n::t("Clear")}}}
+            Button{variant:ButtonVariant::Secondary,disabled:threshold.is_none() || loading || close_count==0,onclick:move |_|{
                 frozen.set(close_matches.iter().map(|p|p.id).collect());matches.set(close_matches.clone());merge_threshold.set(threshold.unwrap_or_default());action.set("merge-similar".into());},{crate::i18n::t("Merge all close matches…")}}
             if let Some(t)=threshold{span{class:"merge-hint",{crate::i18n::tr("Close matches: at least {0}% similarity ({1} people).", &[("0", format!("{:}", t)), ("1", format!("{:}", close_count))])}}}else{span{role:"status",{crate::i18n::t("Loading merge threshold...")}}}
         }}
-        ActionDialog{open:!action().is_empty(),title:crate::i18n::t("Merge similar people?"),method:Method::Post,path:format!("/api/person/{id}/merge-multiple"),body:Some(json!({"source_ids":frozen()})),destructive:true,onclose:move |_|action.set(String::new()),ondone:move |value:serde_json::Value|{notice.set(Some(crate::i18n::tr("Merged {0} people; {1} skipped.", &[("0", format!("{:}", value["merged_ids"].as_array().map_or(0,Vec::len))), ("1", format!("{:}", value["skipped_ids"].as_array().map_or(0,Vec::len)))])));selected.set(vec![]);refresh+=1;onchanged.call(());},p{if action()=="merge-multiple"{{crate::i18n::tr("Merge {0} people into {1}? Their faces and media move to {2}. This cannot be undone.", &[("0", format!("{:}", frozen.read().len())), ("1", name.to_string()), ("2", name.to_string())])}}else{{crate::i18n::tr("Merge these {0} close matches (at least {1}% similarity) into {2}? Their faces and media move to {3} and their separate person records are removed. This cannot be undone.", &[("0", format!("{:}", frozen.read().len())), ("1", format!("{:}", merge_threshold)), ("2", name.to_string()), ("3", name.to_string())])}}}
+        ActionDialog{open:!action().is_empty(),title:crate::i18n::t("Merge similar people?"),method:Method::Post,path:format!("/api/person/{id}/merge-multiple"),body:Some(json!({"source_ids":frozen()})),valid:can_confirm,destructive:true,onclose:move |_|action.set(String::new()),ondone:move |value:serde_json::Value|{notice.set(Some(crate::i18n::tr("Merged {0} people; {1} skipped.", &[("0", format!("{:}", value["merged_ids"].as_array().map_or(0,Vec::len))), ("1", format!("{:}", value["skipped_ids"].as_array().map_or(0,Vec::len)))])));selected.set(vec![]);refresh+=1;onchanged.call(());},p{if action()=="merge-multiple"{{crate::i18n::tr("Merge {0} people into {1}? Their faces and media move to {2}. This cannot be undone.", &[("0", format!("{:}", frozen.read().len())), ("1", name.to_string()), ("2", name.to_string())])}}else{{crate::i18n::tr("Merge these {0} close matches (at least {1}% similarity) into {2}? Their faces and media move to {3} and their separate person records are removed. This cannot be undone.", &[("0", format!("{:}", frozen.read().len())), ("1", format!("{:}", merge_threshold)), ("2", name.to_string()), ("3", name.to_string())])}}}
             if action()=="merge-similar"{ul{for person in matches(){li{key:"{person.id}",{format!("{} - {:.2}%",person.name.clone().filter(|n|!n.trim().is_empty()).unwrap_or_else(||crate::i18n::tr("Unnamed #{0}", &[("0", format!("{:}", person.id))])),person.similarity)}}}}p{{crate::i18n::t("Only the people listed here will be merged. Review their portraits before confirming.")}}}
         }
     }

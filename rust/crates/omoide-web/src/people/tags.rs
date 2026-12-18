@@ -13,28 +13,39 @@ pub fn FilterPicker(
     kind: String,
     mut selected: Signal<Vec<Choice>>,
     #[props(default)] exclude: Option<i64>,
+    #[props(default)] opposite: Option<Signal<Vec<Choice>>>,
+    #[props(default = true)] active: bool,
 ) -> Element {
     let api = use_context::<ApiClient>();
     let mut query = use_signal(String::new);
     let kind_query = kind.clone();
-    let data = use_resource(move || {
+    let data = use_resource(use_reactive((&active,), move |(active,)| {
         let q = query();
         let kind = kind_query.clone();
         async move {
+            if !active {
+                return Ok(Vec::new());
+            }
             let abort = RequestAbort::new();
             #[cfg(target_arch = "wasm32")]
             gloo_timers::future::TimeoutFuture::new(300).await;
             if kind == "person" {
                 api.people_options(&q, abort.signal()).await.map(|people| {
+                    let mut counts = std::collections::HashMap::new();
+                    for p in &people {
+                        *counts.entry(p.name.clone()).or_insert(0) += 1;
+                    }
                     people
                         .into_iter()
                         .filter(|p| Some(p.id) != exclude)
                         .map(|p| {
-                            Choice::new(
-                                p.id.to_string(),
-                                p.name
-                                    .unwrap_or_else(|| crate::i18n::text("Unnamed person").into()),
-                            )
+                            let duplicate = counts[&p.name] > 1;
+                            let label = match p.name.filter(|v| !v.trim().is_empty()) {
+                                Some(name) if duplicate => format!("{name} (#{})", p.id),
+                                Some(name) => name,
+                                None => crate::i18n::tr("Person {0}", &[("0", p.id.to_string())]),
+                            };
+                            Choice::new(p.id.to_string(), label)
                         })
                         .collect::<Vec<_>>()
                 })
@@ -46,12 +57,13 @@ pub fn FilterPicker(
                 })
             }
         }
-    });
+    }));
     let options = data()
         .and_then(Result::ok)
         .unwrap_or_default()
         .into_iter()
         .filter(|v| !selected.read().iter().any(|s| s.value == v.value))
+        .filter(|v| !opposite.is_some_and(|other| other.read().iter().any(|s| s.value == v.value)))
         .collect::<Vec<_>>();
     let choices = options.clone();
     rsx! {div{class:"people-filter",Autocomplete{id:format!("filter-{kind}-{}",label.replace(' ',"-")),label,value:query(),options,loading:data.pending(),oninput:move |v|query.set(v),onselect:move |v|{if let AutocompleteSelection::Existing(id)=v && let Some(choice)=choices.iter().find(|c|c.value==id){selected.write().push(choice.clone());query.set(String::new());}}}

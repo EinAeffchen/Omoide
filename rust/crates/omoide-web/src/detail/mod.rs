@@ -25,6 +25,9 @@ pub(super) struct DetailContext {
     pub revision: Signal<u64>,
     pub seek: Signal<(f64, u64)>,
     pub position: Signal<f64>,
+    pub cleanup: Signal<bool>,
+    pub original_boxes: Signal<Option<bool>>,
+    pub selected_faces: Signal<Vec<i64>>,
 }
 impl DetailContext {
     pub fn reload(mut self) {
@@ -38,7 +41,7 @@ impl DetailContext {
 
 #[component]
 pub fn MediaDetailPage(id: String, params: RouteQuery) -> Element {
-    let tab = use_signal(String::new);
+    let tab = crate::history::use_view_signal("tab", String::new);
     match id.parse::<i64>() {
         Ok(id) => rsx! {for key in [id]{DetailRoute{key:"{key}",id:key,params:params.clone(),tab}}},
         Err(_) => {
@@ -63,7 +66,14 @@ fn DetailRoute(id: i64, params: RouteQuery, mut tab: Signal<String>) -> Element 
         )
     });
     let position = use_signal(|| 0.0);
+    // These are scoped to the current media, never to history or preferences.
+    let cleanup = use_signal(|| false);
+    let original_boxes = use_signal(|| None);
+    let selected_faces = use_signal(Vec::new);
     let ctx = use_context_provider(|| DetailContext {
+        cleanup,
+        original_boxes,
+        selected_faces,
         id,
         data,
         revision,
@@ -130,7 +140,13 @@ fn DetailRoute(id: i64, params: RouteQuery, mut tab: Signal<String>) -> Element 
     };
     let close_to = return_to.clone();
     let close = use_callback(move |_| {
-        nav.replace(close_to.clone());
+        // A viewer opened within the app already has a return entry.
+        // Replacing it would leave two copies of the results in history.
+        if nav.can_go_back() {
+            nav.go_back();
+        } else {
+            nav.replace(close_to.clone());
+        }
     });
     let go = use_callback(move |target: Option<i64>| {
         if let Some(id) = target {
@@ -205,18 +221,8 @@ fn DetailRoute(id: i64, params: RouteQuery, mut tab: Signal<String>) -> Element 
                 "convert" => api.convert_media(id, &mode()).await.map(|task| {
                     task_id.set(Some(task.id));
                     events.refresh();
-                    toast.push(Tone::Success, crate::i18n::text("Conversion started."));
                 }),
-                _ => api.detail_action(id, &kind).await.map(|_| {
-                    toast.push(
-                        Tone::Success,
-                        if kind == "xmp" {
-                            crate::i18n::text("XMP sidecar exported.")
-                        } else {
-                            crate::i18n::text("Opened.")
-                        },
-                    )
-                }),
+                _ => api.detail_action(id, &kind).await,
             };
             match result {
                 Ok(()) => {
@@ -282,15 +288,21 @@ fn DetailRoute(id: i64, params: RouteQuery, mut tab: Signal<String>) -> Element 
                 div{class:"viewer-stage",ontouchstart:move |e|{if let Some(t)=e.touches().first(){let p=t.client_coordinates();touch.set(Some((p.x,p.y)));}},ontouchend:move |e|{if let (Some((x,y)),Some(t))=(touch(),e.touches_changed().first()){let p=t.client_coordinates();if (p.x-x).abs()>50.0 && (p.x-x).abs()>(p.y-y).abs()*1.5{go.call(if p.x<x{next}else{previous});}}touch.set(None);},
                     if let Some(Err(e))=fetch(){div{class:"viewer-message",p{role:"alert","{e}"}Button{onclick:move |_|fetch.restart(),{crate::i18n::t("Retry media")}}}}
                     if current.is_none() && fetch.pending(){p{class:"viewer-message",role:"status",{crate::i18n::t("Loading media…")}}}
-                    if let Some(detail)=current.clone(){viewer::MediaDisplay{media:detail.media.clone(),converted:detail.converted_available}}
+                    if let Some(detail)=current.clone(){
+                        if show_info && tab()=="people" && cleanup() && config.enable_people && !config.presentation_mode && detail.media.duration.is_none(){
+                            people::CleanupPhoto{detail}
+                        }else{
+                            viewer::MediaDisplay{media:detail.media.clone(),converted:detail.converted_available}
+                        }
+                    }
                     // Messages stay visible with the details panel closed (U5).
                     div{class:"viewer-notices",
                         if action().is_empty(){if let Some(e)=error(){p{role:"alert","{e}"}}}
-                        if let Some(message)=notice(){p{role:"status","{message}"}}
+                        if let Some(message)=notice(){crate::ui::Snackbar{message,tone:Tone::Success,onclose:move |_|notice.set(None)}}
                         if let Some(Err(e))=task_poll(){p{role:"alert",{crate::i18n::tr("Could not refresh conversion status: {0}", &[("0", format!("{:}", e))])}}Button{onclick:move |_|task_poll.restart(),{crate::i18n::t("Retry conversion status")}}}
                         if let Some(task)=task.clone(){p{role:"status",{crate::i18n::tr("Conversion: {0} · {1}%", &[("0", format!("{:?}", task.status)), ("1", format!("{:}", task.processed))])}}}
                     }
-                    if hint() && (previous.is_some() || next.is_some()){div{class:"swipe-hint",p{{crate::i18n::t("Swipe left or right to browse media.")}}Button{variant:ButtonVariant::Quiet,onclick:move |_|{hint.set(false);session_mark("swipeHintShown");},{crate::i18n::t("Got it")}}}}
+                    if hint() && !cleanup() && (previous.is_some() || next.is_some()){div{class:"swipe-hint",p{{crate::i18n::t("Swipe left or right to browse media.")}}Button{variant:ButtonVariant::Quiet,onclick:move |_|{hint.set(false);session_mark("swipeHintShown");},{crate::i18n::t("Got it")}}}}
                 }
                 if show_info{aside{class:"viewer-info",aria_label:crate::i18n::t("Details"),
                     if let Some(detail)=current{

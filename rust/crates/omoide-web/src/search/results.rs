@@ -7,15 +7,19 @@ use super::{
 use crate::{
     api::{
         ApiClient, RequestAbort,
-        search::{SearchCategory, SearchItem, SearchPage},
+        search::{SearchCategory, SearchItem},
     },
     config::RuntimeConfig,
+    library::{FILTER_KEYS, MediaFilters},
     library::{MediaCard, preference, save_preference, scroll_to, scroll_y, use_library_store},
-    routes::RouteQuery,
+    people::FilterPicker,
+    routes::{Route, RouteQuery},
     tasks::use_task_events,
     ui::{Button, ButtonVariant, Choice, InfiniteList, Select, Skeleton},
 };
 use dioxus::prelude::*;
+
+pub(super) const PEOPLE_FILTERS: [&str; 2] = ["include_person_ids", "exclude_person_ids"];
 
 #[component]
 pub fn SearchResultsPage(params: RouteQuery) -> Element {
@@ -33,7 +37,23 @@ pub fn SearchResultsPage(params: RouteQuery) -> Element {
     } else {
         None
     };
+    let nav = use_navigator();
+    let filterable = matches!(category, SearchCategory::Media | SearchCategory::Scene);
+    let filters = params
+        .0
+        .iter()
+        .filter(|(k, v)| {
+            filterable
+                && !v.is_empty()
+                && (FILTER_KEYS.contains(&k.as_str())
+                    || (config.enable_people && PEOPLE_FILTERS.contains(&k.as_str())))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let count = filters.len();
+    let mut expanded = use_signal(|| count > 0);
     let spec = SearchSpec {
+        filters,
         category,
         query: query.clone(),
         order: if category == SearchCategory::Media && image.is_none() {
@@ -54,13 +74,109 @@ pub fn SearchResultsPage(params: RouteQuery) -> Element {
         if category==SearchCategory::Person && !config.enable_people{p{role:"status",{crate::i18n::t("People search is disabled.")}}}
         else if query.trim().is_empty() && spec.image.is_none(){p{{crate::i18n::t("Enter a search above to find media, people, tags or scenes.")}}}
         else{
-            if category==SearchCategory::Media{div{class:"library-toolbar",if spec.image.is_none(){Select{id:"search-order",label:crate::i18n::t("Order results"),value:order(),options:vec![Choice::new("relevance",crate::i18n::t("Relevance")),Choice::new("date",crate::i18n::t("Newest first"))],onchange:move |v:String|{save_preference("searchOrderBy",&v);order.set(v);}}}if !config.presentation_mode{crate::library::SelectionControls{}}crate::library::DensityToggle{}}}
+            if filterable{
+                div{class:"library-toolbar",
+                    if category==SearchCategory::Media && spec.image.is_none(){
+                        Select{id:"search-order",label:crate::i18n::t("Order results"),value:order(),
+                            options:vec![Choice::new("relevance",crate::i18n::t("Relevance")),Choice::new("date",crate::i18n::t("Newest first"))],
+                            onchange:move |v:String|{save_preference("searchOrderBy",&v);order.set(v);}}
+                    }
+                    if category==SearchCategory::Media{
+                        Select{id:"search-media-filter",label:crate::i18n::t("Media type"),value:params.get("media_type").unwrap_or("all").to_owned(),
+                            options:vec![Choice::new("all",crate::i18n::t("All")),Choice::new("image",crate::i18n::t("Images")),Choice::new("video",crate::i18n::t("Videos"))],
+                            onchange:{let params=params.clone();move |v:String|{
+                                let params=if v=="image"{params.updated(&[("min_duration",None),("max_duration",None)])}else{params.clone()};
+                                nav.push(Route::Search{params:params.updated(&[("media_type",(v!="all").then_some(v))])});
+                            }}}
+                    }
+                    button{r#type:"button",class:"ui-button secondary",aria_expanded:expanded().to_string(),aria_controls:"search-filters",onclick:move |_|expanded.toggle(),
+                        {crate::i18n::tr("Filters ({0})", &[("0", count.to_string())])}
+                        span{class:if expanded(){"filter-chevron expanded"}else{"filter-chevron"},crate::ui::Icon{kind:crate::ui::IconKind::ChevronRight}}
+                    }
+                    if category==SearchCategory::Media{
+                        if !config.presentation_mode{crate::library::SelectionControls{}}
+                        crate::library::DensityToggle{}
+                    }
+                }
+                div{id:"search-filters",hidden:!expanded(),
+                    for key in [params.updated(&[("media_type", None)])] {
+                        SearchFilters{key:"{key}",params:params.clone(),active:expanded()}
+                    }
+                }
+            }
             if category==SearchCategory::Person{div{class:"library-toolbar",crate::library::DensityToggle{}}}
             if category==SearchCategory::Tag{TagSort{sort:tag_sort}}
             for key in [spec.key()]{SearchListing{key:"{key}",spec:spec.clone()}}
         }
     }}
 }
+// URLs carry stable person IDs. Resolve the labels again on return so
+// renames are reflected and a missing person can still be removed.
+fn use_people_filter(params: &RouteQuery, key: &str, enabled: bool) -> Signal<Vec<Choice>> {
+    let api = use_context::<ApiClient>();
+    let mut selected = use_signal(|| {
+        params
+            .0
+            .iter()
+            .filter(|(k, _)| enabled && k == key)
+            .filter_map(|(_, v)| v.parse::<i64>().ok())
+            .map(|id| {
+                Choice::new(
+                    id.to_string(),
+                    crate::i18n::tr("Person {0}", &[("0", id.to_string())]),
+                )
+            })
+            .collect::<Vec<_>>()
+    });
+    use_resource(move || {
+        let initial = selected.peek().clone();
+        async move {
+            let abort = RequestAbort::new();
+            for choice in initial {
+                let path = format!("/api/person/{}", choice.value);
+                if let Ok(person) = api
+                    .get::<omoide_types::PersonDetail>(&path, Default::default(), abort.signal())
+                    .await
+                    && let Some(name) = person.name.filter(|v| !v.trim().is_empty())
+                    && let Some(item) = selected
+                        .write()
+                        .iter_mut()
+                        .find(|p| p.value == choice.value)
+                {
+                    item.label = name;
+                }
+            }
+        }
+    });
+    selected
+}
+
+#[component]
+fn SearchFilters(params: RouteQuery, active: bool) -> Element {
+    let nav = use_navigator();
+    let enabled = use_context::<RuntimeConfig>().enable_people;
+    let mut included = use_people_filter(&params, PEOPLE_FILTERS[0], enabled);
+    let mut excluded = use_people_filter(&params, PEOPLE_FILTERS[1], enabled);
+    rsx! {
+        if enabled {
+            div{class:"person-media-filters",
+                FilterPicker{label:crate::i18n::t("Include all of these people"),kind:"person",selected:included,opposite:excluded,active}
+                FilterPicker{label:crate::i18n::t("Exclude any of these people"),kind:"person",selected:excluded,opposite:included,active}
+            }
+        }
+        MediaFilters{params,video:true,favorites:false,
+            onclear:move |_|{included.set(vec![]);excluded.set(vec![]);},
+            onapply:move |mut params:RouteQuery|{
+                params.0.retain(|(key,_)|!PEOPLE_FILTERS.contains(&key.as_str()));
+                for (key, people) in PEOPLE_FILTERS.into_iter().zip([included,excluded]){
+                    params.0.extend(people.read().iter().map(|p|(key.to_owned(),p.value.clone())));
+                }
+                nav.push(Route::Search{params});
+            }
+        }
+    }
+}
+
 #[component]
 fn SearchListing(spec: SearchSpec) -> Element {
     let api = use_context::<ApiClient>();
@@ -88,13 +204,7 @@ fn SearchListing(spec: SearchSpec) -> Element {
     {
         initial.reset();
     }
-    let filter = if initial.filter.is_empty() {
-        "all".into()
-    } else {
-        initial.filter.clone()
-    };
     let mut state = use_signal(|| initial);
-    let mut media_filter = use_signal(|| filter);
     let is_image = spec.image.is_some();
     let image_items = spec
         .image
@@ -109,14 +219,7 @@ fn SearchListing(spec: SearchSpec) -> Element {
         if reset {
             state.write().reset();
         }
-        if is_image {
-            let mut data = state.write();
-            if let Some(items) = image_items.clone() {
-                data.apply(SearchPage {
-                    items: items.into_iter().map(SearchItem::Media).collect(),
-                    ..Default::default()
-                });
-            }
+        if missing_image {
             return;
         }
         if !reset && state.peek().initialized && state.peek().cursor.is_none() {
@@ -131,17 +234,23 @@ fn SearchListing(spec: SearchSpec) -> Element {
             data.error = None;
         }
         let spec = request_spec.clone();
+        let image_items = image_items.clone();
         spawn(async move {
             let abort = RequestAbort::new();
-            let result = api
-                .search_page(
+            let result = if let Some(items) = image_items {
+                api.filter_image_matches(items, &spec.filters, abort.signal())
+                    .await
+            } else {
+                api.search_page(
                     spec.category,
                     &spec.query,
                     &spec.order,
+                    &spec.filters,
                     cursor.as_deref(),
                     abort.signal(),
                 )
-                .await;
+                .await
+            };
             if state.peek().generation != generation {
                 return;
             }
@@ -195,7 +304,6 @@ fn SearchListing(spec: SearchSpec) -> Element {
     use_drop(move || {
         let mut saved = state.peek().clone();
         saved.loading = false;
-        saved.filter = media_filter.peek().clone();
         saved.scroll = scroll_y();
         cleanup.borrow_mut().insert(cleanup_key, saved);
     });
@@ -210,19 +318,7 @@ fn SearchListing(spec: SearchSpec) -> Element {
         }
         warm
     }));
-    let visible = data
-        .items
-        .iter()
-        .filter(|v| match v {
-            SearchItem::Media(m) => match media_filter().as_str() {
-                "image" => m.duration.is_none(),
-                "video" => m.duration.is_some(),
-                _ => true,
-            },
-            _ => true,
-        })
-        .cloned()
-        .collect::<Vec<_>>();
+    let visible = data.items.clone();
     let ids = std::rc::Rc::new(
         visible
             .iter()
@@ -245,7 +341,6 @@ fn SearchListing(spec: SearchSpec) -> Element {
     });
     rsx! {if missing_image{p{role:"status",{crate::i18n::t("These image search results are no longer available. Choose the image again using Search by image.")}}}
         else{
-            if category==SearchCategory::Media{div{class:"library-toolbar",Select{id:"search-media-filter",label:crate::i18n::t("Media type"),value:media_filter(),options:vec![Choice::new("all",crate::i18n::t("All")),Choice::new("image",crate::i18n::t("Images")),Choice::new("video",crate::i18n::t("Videos"))],onchange:move |v|media_filter.set(v)}}}
             if !is_image{Button{variant:ButtonVariant::Quiet,disabled:data.loading,onclick:move |_|fetch.call(true),{crate::i18n::t("Refresh results")}}}
             if warmup()==Some(true) && warm{p{role:"status",{crate::i18n::t("Warming up AI models for search. The first search can take a minute.")}}}
             if !data.initialized && data.loading{div{class:"search-grid",aria_label:crate::i18n::t("Loading search results"),for i in 0..6{Skeleton{key:"{i}",height:"180px"}}}}

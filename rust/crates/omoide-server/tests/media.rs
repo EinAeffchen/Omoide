@@ -28,6 +28,23 @@ async fn normalized_tag_filters_do_not_repeat_media_and_embedding_status_uses_ve
         let (_, _, next) = f.get(&format!("{query}&cursor={cursor}")).await;
         assert_eq!(ids(&next), [1]);
     }
+    // A tagged video on a later page must be found even when the first
+    // unfiltered item is an image.
+    f.exec("UPDATE media SET duration=5 WHERE id=1").await;
+    assert_eq!(
+        ids(&f
+            .get("/api/media/?tags=travel&media_type=video&limit=1")
+            .await
+            .2),
+        [1]
+    );
+    assert_eq!(
+        ids(&f
+            .get("/api/media/?tags=travel&media_type=image&limit=1")
+            .await
+            .2),
+        [2]
+    );
     // A tag whose name contains a comma is matched exactly, not split.
     f.exec("INSERT INTO tag (id, name) VALUES (9, 'travel, spring')")
         .await;
@@ -264,7 +281,15 @@ async fn detail_favorite_and_delete() {
     assert_eq!(detail["persons"][0]["name"], "Ann");
     assert_eq!(detail["persons"][0]["profile_face"]["id"], 11);
     assert_eq!(detail["orphans"][0]["bbox"], json!([5, 6, 7, 8]));
-    assert_eq!(detail["faces"], json!([]));
+    assert_eq!(detail["faces"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["faces"][0]["id"], 11);
+    assert_eq!(detail["faces"][0]["person_id"], 5);
+    f.exec("UPDATE face SET bbox='[1.0, 2.0, 3.0, 4.0]' WHERE id=11")
+        .await;
+    assert_eq!(
+        f.get("/api/media/2").await.2["faces"][0]["bbox"],
+        json!([1, 2, 3, 4])
+    );
     assert_eq!(f.get("/api/media/99").await.0, StatusCode::NOT_FOUND);
     assert_eq!(
         f.get("/api/media/x").await.0,

@@ -64,6 +64,17 @@ impl SearchStore {
         let seq = self.fresh.peek().2 + 1;
         self.fresh.set((category, query, seq));
     }
+    pub(crate) fn invalidate_people(&self) {
+        self.cache.borrow_mut().retain(|key, _| {
+            serde_json::from_str::<SearchSpec>(key).is_ok_and(|spec| {
+                spec.image.is_some()
+                    && !spec
+                        .filters
+                        .iter()
+                        .any(|(k, _)| results::PEOPLE_FILTERS.contains(&k.as_str()))
+            })
+        });
+    }
     pub fn invalidate_media(&mut self) {
         self.cache.borrow_mut().clear();
         self.images.write().clear();

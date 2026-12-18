@@ -9,6 +9,8 @@ pub struct SearchSpec {
     pub query: String,
     pub order: String,
     pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<(String, String)>,
 }
 impl SearchSpec {
     pub fn key(&self) -> String {
@@ -26,13 +28,11 @@ pub struct SearchState {
     pub generation: u64,
     pub scroll: f64,
     pub revision: u64,
-    pub filter: String,
 }
 impl SearchState {
     pub fn reset(&mut self) {
         *self = Self {
             generation: self.generation + 1,
-            filter: self.filter.clone(),
             ..Default::default()
         };
     }
@@ -117,10 +117,8 @@ mod tests {
             ..Default::default()
         });
         assert!(state.error.is_some());
-        state.filter = "video".into();
         state.reset();
         assert_eq!(state.generation, 1);
-        assert_eq!(state.filter, "video");
         assert!(state.has_more());
     }
     #[test]

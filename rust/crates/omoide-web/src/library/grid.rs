@@ -29,7 +29,7 @@ pub fn original(path: &str) -> String {
     crate::interop::thumbnail_url(path).replacen("/thumbnails/", "/originals/", 1)
 }
 
-const LIBRARY_SORTS: [(&str, &str); 13] = [
+pub(crate) const LIBRARY_SORTS: [(&str, &str); 13] = [
     ("newest", "Newest first"),
     ("oldest", "Oldest first"),
     ("latest", "Recently added"),
@@ -44,7 +44,13 @@ const LIBRARY_SORTS: [(&str, &str); 13] = [
     ("duration_desc", "Longest first"),
     ("duration_asc", "Shortest first"),
 ];
-const FILTER_KEYS: [&str; 7] = [
+pub(crate) const FILTER_KEYS: [&str; 13] = [
+    "camera_make",
+    "camera_model",
+    "min_bytes",
+    "max_bytes",
+    "format",
+    "media_type",
     "min_pixels",
     "max_pixels",
     "min_duration",
@@ -111,17 +117,21 @@ pub fn MediaListPage(collection: String, params: RouteQuery) -> Element {
             super::DensityToggle{}
         }
         div{id:"library-filters",hidden:!expanded(),
-            MediaFilters{key:"{params}",params:params.clone(),video:title!=crate::i18n::text("Images"),favorites:title==crate::i18n::text("Favorites"),onapply:move |p|update.call(p)}
+            for key in [params.updated(&[("sort", None)])] {
+                MediaFilters{key:"{key}",params:params.clone(),video:title!=crate::i18n::text("Images"),mixed:title==crate::i18n::text("Favorites"),favorites:title==crate::i18n::text("Favorites"),onapply:move |p|update.call(p)}
+            }
         }
         for (key,spec) in [(spec.key(),spec)]{CursorMediaGrid{key:"{key}",spec}}
     }}
 }
 
 #[component]
-fn MediaFilters(
+pub(crate) fn MediaFilters(
     params: RouteQuery,
     video: bool,
     favorites: bool,
+    #[props(default)] mixed: bool,
+    #[props(default)] onclear: EventHandler<()>,
     onapply: EventHandler<RouteQuery>,
 ) -> Element {
     let mut min_pixels = use_signal(|| {
@@ -143,27 +153,56 @@ fn MediaFilters(
     let mut orientation = use_signal(|| params.get("orientation").unwrap_or_default().to_owned());
     let mut favorite = use_signal(|| params.get("favorite").unwrap_or_default().to_owned());
     let mut filename = use_signal(|| params.get("filename").unwrap_or_default().to_owned());
+    let mut camera_make = use_signal(|| params.get("camera_make").unwrap_or_default().to_owned());
+    let mut camera_model = use_signal(|| params.get("camera_model").unwrap_or_default().to_owned());
+    let mut min_bytes = use_signal(|| params.get("min_bytes").unwrap_or_default().to_owned());
+    let mut max_bytes = use_signal(|| params.get("max_bytes").unwrap_or_default().to_owned());
+    let mut format = use_signal(|| params.get("format").unwrap_or_default().to_owned());
+    let mut media_type = use_signal(|| params.get("media_type").unwrap_or_default().to_owned());
+    // Search has its own immediate type selector outside this form. Read
+    // its current route value on every render, including back/forward.
+    let selected_type = if mixed {
+        media_type()
+    } else {
+        params.get("media_type").unwrap_or_default().to_owned()
+    };
+    let show_duration = video && selected_type != "image";
     let clear_params = params.clone();
     rsx! {form{class:"library-filter-panel",onsubmit:move |e|{
         e.prevent_default();
         let pixels = |v:String|v.parse::<f64>().ok().map(|n|(n*1_000_000.0).to_string());
         let optional = |v:String|(!v.is_empty()).then_some(v);
         onapply.call(params.updated(&[
+            ("camera_make",optional(camera_make().trim().to_owned())),("camera_model",optional(camera_model().trim().to_owned())),
+            ("min_bytes",optional(min_bytes())), ("max_bytes",optional(max_bytes())),
+            ("format",optional(format().trim().to_owned())), ("media_type",optional(selected_type.clone())),
             ("min_pixels",pixels(min_pixels())),("max_pixels",pixels(max_pixels())),
-            ("min_duration",if video{optional(min_duration())}else{None}),("max_duration",if video{optional(max_duration())}else{None}),
+            ("min_duration",if show_duration{optional(min_duration())}else{None}),("max_duration",if show_duration{optional(max_duration())}else{None}),
             ("orientation",optional(orientation())),("favorite",optional(favorite())),("filename",optional(filename())),
         ]));
     },
+        if mixed {Select{id:"library-media-type",label:crate::i18n::t("Media type"),value:media_type(),options:vec![Choice::new("",crate::i18n::t("All media")),Choice::new("image",crate::i18n::t("Images")),Choice::new("video",crate::i18n::t("Videos"))],onchange:move |v|media_type.set(v)}}
+        crate::ui::TextField{id:"camera-make",label:crate::i18n::t("Camera make contains"),value:camera_make(),placeholder:"Apple",oninput:move |v|camera_make.set(v)}
+        crate::ui::TextField{id:"camera-model",label:crate::i18n::t("Camera model contains"),value:camera_model(),placeholder:"iPhone",oninput:move |v|camera_model.set(v)}
+        crate::ui::TextField{id:"library-format",label:crate::i18n::t("File extensions"),value:format(),placeholder:"jpg, png, mp4",oninput:move |v|format.set(v)}
+        label{class:"ui-field",{crate::i18n::t("Minimum file size (bytes)")} input{r#type:"number",min:"0",step:"1",value:min_bytes(),oninput:move |e|min_bytes.set(e.value())}}
+        label{class:"ui-field",{crate::i18n::t("Maximum file size (bytes)")} input{r#type:"number",min:"0",step:"1",value:max_bytes(),oninput:move |e|max_bytes.set(e.value())}}
         label{class:"ui-field",{crate::i18n::t("Minimum resolution (MP)")} input{r#type:"number",min:"0",step:"any",value:min_pixels(),oninput:move |e|min_pixels.set(e.value())}}
         label{class:"ui-field",{crate::i18n::t("Maximum resolution (MP)")} input{r#type:"number",min:"0",step:"any",value:max_pixels(),oninput:move |e|max_pixels.set(e.value())}}
         Select{id:"library-orientation",label:crate::i18n::t("Orientation"),value:orientation(),options:vec![Choice::new("",crate::i18n::t("Any orientation")),Choice::new("landscape",crate::i18n::t("Landscape")),Choice::new("portrait",crate::i18n::t("Portrait")),Choice::new("square",crate::i18n::t("Square"))],onchange:move |v|orientation.set(v)}
-        if video{
+        if show_duration{
             label{class:"ui-field",{crate::i18n::t("Minimum length (seconds)")} input{r#type:"number",min:"0",step:"any",value:min_duration(),oninput:move |e|min_duration.set(e.value())}}
             label{class:"ui-field",{crate::i18n::t("Maximum length (seconds)")} input{r#type:"number",min:"0",step:"any",value:max_duration(),oninput:move |e|max_duration.set(e.value())}}
         }
         if !favorites{Select{id:"library-favorite-filter",label:crate::i18n::t("Favorites"),value:favorite(),options:vec![Choice::new("",crate::i18n::t("All media")),Choice::new("true",crate::i18n::t("Favorites only")),Choice::new("false",crate::i18n::t("Non-favorites only"))],onchange:move |v|favorite.set(v)}}
         crate::ui::TextField{id:"library-filename",label:crate::i18n::t("Filename contains"),value:filename(),placeholder:crate::i18n::t("Name or extension, e.g. .jpg"),oninput:move |v|filename.set(v)}
-        div{class:"library-filter-actions",Button{kind:"submit",{crate::i18n::t("Apply filters")}}Button{variant:ButtonVariant::Quiet,onclick:move |_|onapply.call(clear_params.updated(&FILTER_KEYS.map(|key|(key,None)))),{crate::i18n::t("Clear filters")}}}
+        div{class:"library-filter-actions",Button{kind:"submit",{crate::i18n::t("Apply filters")}}Button{variant:ButtonVariant::Quiet,onclick:move |_|{
+            camera_make.set(String::new()); camera_model.set(String::new());
+            min_bytes.set(String::new()); max_bytes.set(String::new()); format.set(String::new()); media_type.set(String::new());
+            min_pixels.set(String::new()); max_pixels.set(String::new()); min_duration.set(String::new()); max_duration.set(String::new());
+            orientation.set(String::new()); favorite.set(String::new()); filename.set(String::new());
+            onclear.call(());onapply.call(clear_params.updated(&FILTER_KEYS.map(|key|(key,None))));
+        },{crate::i18n::t("Clear filters")}}}
         p{class:"library-filter-hint",{crate::i18n::t("Resolution is width x height in megapixels (MP); 1920 x 1080 is about 2.07 MP. Media with unknown dimensions is excluded when a resolution or orientation filter is active.")}}
     }}
 }

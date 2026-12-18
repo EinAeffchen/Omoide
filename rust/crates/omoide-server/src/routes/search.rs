@@ -18,6 +18,7 @@ use omoide_ml::clip::text::py_is_space;
 use serde::Serialize;
 use sqlx::{AssertSqlSafe, QueryBuilder, Sqlite, SqliteConnection};
 
+use super::media::listing::MediaFilters;
 use crate::error::{ApiError, ApiResult};
 use crate::models::{
     CursorPage, MediaPreview, MediaPreviewRow, PERSON_COLUMNS, PREVIEW_COLUMNS, PersonRead,
@@ -230,6 +231,7 @@ async fn find_by_filename(
     order: &str,
     limit: i64,
     cursor: Option<&str>,
+    filters: &MediaFilters,
 ) -> ApiResult<(Vec<MediaPreview>, Option<String>)> {
     if query.is_empty() {
         return Ok((Vec::new(), None));
@@ -249,7 +251,10 @@ async fn find_by_filename(
     } else {
         std::slice::from_ref(&KEY)
     };
-    let tag = format!("{order}:{lower}");
+    let mut tag = format!("{order}:{lower}");
+    if *filters != MediaFilters::default() {
+        tag.push_str(&serde_json::to_string(filters).expect("serializable filters"));
+    }
     let (rows, next) = paginate_with_lookahead::<MediaPreviewRow>(
         c,
         PREVIEW_COLUMNS,
@@ -262,6 +267,7 @@ async fn find_by_filename(
                 .push(" ESCAPE '\\' AND instr(substr(media.filename, length(")
                 .push_bind(lower)
                 .push(") + 2), '.') = 0))");
+            filters.bind(q);
         },
         Page {
             keys,
@@ -326,6 +332,81 @@ fn image_too_large() -> ApiError {
     )
 }
 
+#[derive(sqlx::FromRow)]
+struct RankedHit {
+    hit_id: i64,
+    media_id: i64,
+    score: f64,
+}
+
+/// Search eligible vectors before applying the result limit. Filtering the
+/// global top 300 would discard less common cameras and later pages.
+struct FilteredSearch<'a> {
+    filters: &'a MediaFilters,
+    people: &'a [i64],
+    text: &'a str,
+    index: omoide_db::clip_index::Index,
+    max_distance: f64,
+}
+impl FilteredSearch<'_> {
+    async fn page(
+        &self,
+        c: &mut SqliteConnection,
+        embedding: Vec<u8>,
+        scenes: bool,
+        order: &str,
+        limit: i64,
+        cursor: Option<&str>,
+    ) -> ApiResult<(Vec<RankedHit>, Option<String>)> {
+        let (table, id) = if scenes {
+            (self.index.scenes(), "scene_id")
+        } else {
+            (self.index.media(), "media_id")
+        };
+        let keys = if order == "date" {
+            [
+                SortKey::new("media.inserted_at", false, KeyKind::DateTime),
+                SortKey::new("ranked.hit_id", false, KeyKind::Int),
+            ]
+        } else {
+            [
+                SortKey::new("ranked.score", true, KeyKind::Float),
+                SortKey::new("ranked.hit_id", true, KeyKind::Int),
+            ]
+        };
+        let tag = serde_json::to_string(&(scenes, order, self.text, self.people, self.filters))
+            .expect("serializable search");
+        let from =
+            format!("FROM (SELECT v.{id} AS hit_id, v.media_id, vec_distance_L2(v.embedding, ");
+        paginate_with_lookahead(
+            c,
+            "ranked.hit_id, ranked.media_id, ranked.score",
+            &from,
+            |b| {
+                b.push_bind(embedding).push(format!(
+                    ") AS score FROM {table} v WHERE v.media_id IN \
+                     (SELECT media.id FROM media WHERE 1"
+                ));
+                if !self.people.is_empty() {
+                    b.push(" AND media.id IN (")
+                        .push(person_media_filter_sql(self.people))
+                        .push(")");
+                }
+                self.filters.bind(b);
+                b.push(")) ranked JOIN media ON media.id=ranked.media_id WHERE ranked.score < ")
+                    .push_bind(self.max_distance);
+            },
+            Page {
+                keys: &keys,
+                cursor,
+                limit,
+                tag: &tag,
+            },
+        )
+        .await
+    }
+}
+
 /// `POST /api/search/by-image` (read-only in presentation mode).
 pub async fn search_by_image(
     State(state): State<Arc<AppState>>,
@@ -384,6 +465,7 @@ pub async fn search_combined(
     } = text_query(&q, &mut checks);
     let order_by = q.get("order_by").unwrap_or("relevance").to_string();
     checks.finish()?;
+    let filters = MediaFilters::parse(&q)?;
     if order_by != "relevance" && order_by != "date" {
         return Err(ApiError::bad_request(
             "order_by must be 'relevance' or 'date'",
@@ -400,9 +482,25 @@ pub async fn search_combined(
         .as_deref()
         .and_then(|c| c.strip_prefix(FILENAME_CURSOR_PREFIX));
     if cursor.as_deref().is_none_or(str::is_empty) || filename_cursor.is_some() {
-        let (media, next_cursor) =
-            find_by_filename(&mut c, query.trim(), &order_by, limit, filename_cursor).await?;
+        // A filter can narrow an exact filename match to zero. Keep the result
+        // empty in that case, without falling through to an unrelated CLIP search.
+        let probe = filename_cursor.is_none() && filters != MediaFilters::default();
+        let unfiltered = MediaFilters::default();
+        let (mut media, mut next_cursor) = find_by_filename(
+            &mut c,
+            query.trim(),
+            &order_by,
+            if probe { 1 } else { limit },
+            filename_cursor,
+            if probe { &unfiltered } else { &filters },
+        )
+        .await?;
         if !media.is_empty() || filename_cursor.is_some() {
+            if probe {
+                (media, next_cursor) =
+                    find_by_filename(&mut c, query.trim(), &order_by, limit, None, &filters)
+                        .await?;
+            }
             return Ok(Json(CombinedMediaSearchResult {
                 media,
                 next_cursor,
@@ -430,19 +528,32 @@ pub async fn search_combined(
             .map(i64::to_string)
             .collect::<Vec<_>>()
             .join(",");
-        let ids: Vec<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
-            "SELECT id FROM media WHERE id IN ( \
-             SELECT media_id FROM face WHERE person_id IN ({ids_str}) \
-             UNION SELECT media_id FROM personmedialink WHERE person_id IN ({ids_str}) ) \
-             ORDER BY inserted_at DESC LIMIT ?"
-        )))
-        .bind(limit)
-        .fetch_all(&mut *c)
+        let tag = serde_json::to_string(&(&person_ids, &filters)).expect("serializable filters");
+        let from = format!(
+            "FROM media WHERE media.id IN (\
+             SELECT media_id FROM face WHERE person_id IN ({ids_str}) UNION \
+             SELECT media_id FROM personmedialink WHERE person_id IN ({ids_str}))"
+        );
+        let (rows, next_cursor) = paginate_with_lookahead::<MediaPreviewRow>(
+            &mut c,
+            PREVIEW_COLUMNS,
+            &from,
+            |b| filters.bind(b),
+            Page {
+                keys: &[
+                    SortKey::new("media.inserted_at", false, KeyKind::DateTime),
+                    SortKey::new("media.id", false, KeyKind::Int),
+                ],
+                cursor: cursor.as_deref(),
+                limit,
+                tag: &tag,
+            },
+        )
         .await?;
         return Ok(Json(CombinedMediaSearchResult {
             persons,
-            media: previews_in_order(&mut c, &ids).await?,
-            next_cursor: None,
+            media: rows.into_iter().map(MediaPreview::from).collect(),
+            next_cursor,
         }));
     }
     if search_text.is_empty() {
@@ -457,6 +568,24 @@ pub async fn search_combined(
     let cursor = index_cursor(cursor, &generation)?;
     let vec_blob = encode_text(&state, index, search_text).await?;
 
+    if filters != MediaFilters::default() {
+        let search = FilteredSearch {
+            filters: &filters,
+            people: &person_ids,
+            text: &query,
+            index,
+            max_distance: max_dist,
+        };
+        let (rows, next_cursor) = search
+            .page(&mut c, vec_blob, false, &order_by, limit, cursor.as_deref())
+            .await?;
+        let ids = rows.iter().map(|r| r.media_id).collect::<Vec<_>>();
+        return Ok(Json(CombinedMediaSearchResult {
+            persons,
+            media: previews_in_order(&mut c, &ids).await?,
+            next_cursor: scope_cursor(next_cursor, &generation),
+        }));
+    }
     if order_by == "relevance" {
         // paginated by the (distance, media_id) composite cursor
         let (min_dist, cursor_id) = match cursor.as_deref().filter(|c| !c.is_empty()) {
@@ -604,6 +733,7 @@ pub async fn search_scenes(
         cursor,
     } = text_query(&q, &mut checks);
     checks.finish()?;
+    let filters = MediaFilters::parse(&q)?;
     let empty = || {
         Ok(Json(CursorPage {
             items: Vec::new(),
@@ -624,49 +754,79 @@ pub async fn search_scenes(
     let max_dist = state.settings().ai.search_max_distance(index.model);
     let scene_table = index.scenes();
     let cursor = index_cursor(cursor, &generation)?;
-    // "<distance>_<scene_id>"
-    let (min_dist, cursor_id) = match cursor.as_deref().filter(|c| !c.is_empty()) {
-        Some(cursor) => parse_distance_cursor(cursor)?,
-        None => (0.0, 0),
-    };
-    let vec_blob = encode_text(&state, index, search_text).await?;
+    let (rows, filtered_cursor) = if filters != MediaFilters::default() {
+        let vec_blob = encode_text(&state, index, search_text).await?;
+        let search = FilteredSearch {
+            filters: &filters,
+            people: &person_ids,
+            text: &query,
+            index,
+            max_distance: max_dist,
+        };
+        let (hits, next) = search
+            .page(
+                &mut c,
+                vec_blob,
+                true,
+                "relevance",
+                limit,
+                cursor.as_deref(),
+            )
+            .await?;
+        (
+            hits.into_iter()
+                .map(|h| (h.hit_id, h.media_id, h.score))
+                .collect::<Vec<_>>(),
+            next,
+        )
+    } else {
+        // "<distance>_<scene_id>"
+        let (min_dist, cursor_id) = match cursor.as_deref().filter(|c| !c.is_empty()) {
+            Some(cursor) => parse_distance_cursor(cursor)?,
+            None => (0.0, 0),
+        };
+        let vec_blob = encode_text(&state, index, search_text).await?;
 
-    let rows: Vec<(i64, i64, f64)> = if !person_ids.is_empty() {
-        let media_filter = person_media_filter_sql(&person_ids);
-        sqlx::query_as(AssertSqlSafe(format!(
-            "SELECT scene_id, media_id, distance FROM ( SELECT se.scene_id, se.media_id, \
+        let rows: Vec<(i64, i64, f64)> = if !person_ids.is_empty() {
+            let media_filter = person_media_filter_sql(&person_ids);
+            sqlx::query_as(AssertSqlSafe(format!(
+                "SELECT scene_id, media_id, distance FROM ( SELECT se.scene_id, se.media_id, \
              vec_distance_L2(se.embedding, ?) AS distance FROM {scene_table} se \
              WHERE se.media_id IN ( {media_filter} ) ) ranked \
              WHERE distance < ? AND (distance > ? OR (distance = ? AND scene_id > ?)) \
              ORDER BY distance, scene_id LIMIT ?"
-        )))
-        .bind(&vec_blob)
-        .bind(max_dist)
-        .bind(min_dist)
-        .bind(min_dist)
-        .bind(cursor_id)
-        .bind(limit.saturating_add(1))
-        .fetch_all(&mut *c)
-        .await?
-    } else {
-        let rows: Vec<(i64, i64, f64)> = sqlx::query_as(AssertSqlSafe(format!(
-            "SELECT scene_id, media_id, distance FROM {scene_table} \
+            )))
+            .bind(&vec_blob)
+            .bind(max_dist)
+            .bind(min_dist)
+            .bind(min_dist)
+            .bind(cursor_id)
+            .bind(limit.saturating_add(1))
+            .fetch_all(&mut *c)
+            .await?
+        } else {
+            let rows: Vec<(i64, i64, f64)> = sqlx::query_as(AssertSqlSafe(format!(
+                "SELECT scene_id, media_id, distance FROM {scene_table} \
              WHERE embedding MATCH ? AND k = ? AND distance < ? AND distance > ? \
              ORDER BY distance"
-        )))
-        .bind(&vec_blob)
-        .bind(MAX_KNN_RESULTS)
-        .bind(max_dist)
-        .bind(min_dist)
-        .fetch_all(&mut *c)
-        .await?;
-        if cursor_id != 0 {
-            rows.into_iter()
-                .filter(|r| r.2 > min_dist || ((r.2 - min_dist).abs() < 1e-9 && r.0 > cursor_id))
-                .collect()
-        } else {
-            rows
-        }
+            )))
+            .bind(&vec_blob)
+            .bind(MAX_KNN_RESULTS)
+            .bind(max_dist)
+            .bind(min_dist)
+            .fetch_all(&mut *c)
+            .await?;
+            if cursor_id != 0 {
+                rows.into_iter()
+                    .filter(|r| {
+                        r.2 > min_dist || ((r.2 - min_dist).abs() < 1e-9 && r.0 > cursor_id)
+                    })
+                    .collect()
+            } else {
+                rows
+            }
+        };
+        (rows, None)
     };
     if rows.is_empty() {
         return empty();
@@ -708,10 +868,10 @@ pub async fn search_scenes(
             distance: distances.get(&h.scene_id).copied().unwrap_or(0.0),
         })
         .collect();
-    let next_cursor = match items.last() {
+    let next_cursor = filtered_cursor.or_else(|| match items.last() {
         Some(last) if has_more => Some(format!("{}_{}", py_repr_f64(last.distance), last.scene_id)),
         _ => None,
-    };
+    });
     Ok(Json(CursorPage {
         items,
         next_cursor: scope_cursor(next_cursor, &generation),

@@ -1,7 +1,6 @@
 //! `app/api/media/desktop.py`: revealing or opening media on the machine
 //! running Omoide (desktop app or a local browser session).
 
-use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -36,33 +35,37 @@ pub fn resolve_media_parent(
     media_dirs: &[PathBuf],
 ) -> (Option<PathBuf>, Option<PathBuf>) {
     let raw = Path::new(path_value);
-    let mut candidates = vec![if raw.is_absolute() {
-        raw.to_path_buf()
+    // For relative records, search every configured root before falling back
+    // to an existing directory. Two libraries may have the same folder tree.
+    let candidates = if raw.is_absolute() {
+        vec![raw.to_path_buf()]
     } else {
-        Path::new("/").join(raw)
-    }];
-    candidates.extend(media_dirs.iter().map(|d| d.join(raw)));
-    let mut seen: HashSet<PathBuf> = HashSet::new();
+        media_dirs.iter().map(|d| d.join(raw)).collect()
+    };
+    let mut fallback = None;
     for candidate in candidates {
         let normalized = resolve_path_safe(&candidate);
-        if !seen.insert(normalized.clone()) {
-            continue;
-        }
         if !media_dirs.is_empty() && !media_dirs.iter().any(|d| is_within(&normalized, d)) {
             continue;
         }
-        if normalized.exists() {
-            if normalized.is_dir() {
-                return (Some(normalized), None);
-            }
-            let parent = normalized.parent().map(Path::to_path_buf);
-            return (parent, Some(normalized));
+        if normalized.is_file() {
+            return (normalized.parent().map(Path::to_path_buf), Some(normalized));
         }
-        if let Some(parent) = normalized.parent().filter(|p| p.exists()) {
-            return (Some(parent.to_path_buf()), None);
+        if fallback.is_none() {
+            let folder = if normalized.is_dir() {
+                Some(normalized.as_path())
+            } else {
+                normalized.parent()
+            };
+            fallback = folder
+                .filter(|p| {
+                    p.is_dir()
+                        && (media_dirs.is_empty() || media_dirs.iter().any(|d| is_within(p, d)))
+                })
+                .map(Path::to_path_buf);
         }
     }
-    (None, None)
+    (fallback, None)
 }
 
 fn media_dirs(state: &AppState) -> Vec<PathBuf> {
@@ -116,23 +119,24 @@ pub async fn open_in_tinge(
     Ok(no_content())
 }
 
+fn explorer_command(explorer: &Path, parent: &Path, file: Option<&Path>) -> Command {
+    let mut cmd = Command::new(explorer);
+    // Keep the switch outside the quotes Rust adds for paths with spaces.
+    if let Some(file) = file.filter(|f| f.is_file()) {
+        cmd.arg("/select,").arg(file);
+    } else {
+        cmd.arg(parent);
+    }
+    cmd
+}
+
 /// The OS file browser at `parent`, with `file` selected when given.
 fn open_in_file_browser(parent: &Path, file: Option<&Path>) -> std::io::Result<()> {
     if cfg!(windows) {
         let explorer = std::env::var_os("WINDIR")
             .map(|w| PathBuf::from(w).join("explorer.exe"))
             .unwrap_or_else(|| PathBuf::from("explorer.exe"));
-        match file.filter(|f| f.exists()) {
-            // `/select,` must be glued to the path for Explorer.
-            Some(f) => {
-                let mut arg = std::ffi::OsString::from("/select,");
-                arg.push(f.as_os_str());
-                Command::new(explorer).arg(arg).spawn()?;
-            }
-            None => {
-                Command::new(explorer).arg(parent).spawn()?;
-            }
-        }
+        explorer_command(&explorer, parent, file).spawn()?;
         return Ok(());
     }
     if cfg!(target_os = "macos") {
@@ -166,25 +170,12 @@ pub async fn open_media_folder(
     }
     let path = media_path(&state, &media_id).await?;
     let (mut parent, mut file) = resolve_media_parent(&path, &media_dirs(&state));
-    if !parent.as_ref().is_some_and(|p| p.exists()) {
-        if local {
-            let candidate = resolve_path_safe(Path::new(&path));
-            if candidate.exists() {
-                if candidate.is_dir() {
-                    (parent, file) = (Some(candidate), None);
-                } else {
-                    parent = candidate.parent().map(Path::to_path_buf);
-                    file = Some(candidate);
-                }
-            } else if let Some(p) = candidate.parent().filter(|p| p.exists()) {
-                (parent, file) = (Some(p.to_path_buf()), None);
-            }
-        }
-        if !parent.as_ref().is_some_and(|p| p.exists()) {
-            return Err(ApiError::not_found("Media directory not found"));
-        }
+    // Local absolute records may predate a change to the configured roots.
+    // Never guess a relative record's location from the server working directory.
+    if parent.is_none() && local && Path::new(&path).is_absolute() {
+        (parent, file) = resolve_media_parent(&path, &[]);
     }
-    let parent = parent.unwrap_or_default();
+    let parent = parent.ok_or_else(|| ApiError::not_found("Media directory not found"))?;
     open_in_file_browser(&parent, file.as_deref()).map_err(|e| {
         ApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -214,7 +205,7 @@ pub async fn open_media_file(
     }
     let path = media_path(&state, &media_id).await?;
     let (_, mut file) = resolve_media_parent(&path, &media_dirs(&state));
-    if file.is_none() && local {
+    if file.is_none() && local && Path::new(&path).is_absolute() {
         file = Some(resolve_path_safe(Path::new(&path))).filter(|c| c.is_file());
     }
     let Some(file) = file else {
@@ -227,4 +218,37 @@ pub async fn open_media_file(
         )
     })?;
     Ok(no_content())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_file_wins_over_an_earlier_existing_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = ["one", "two"].map(|d| resolve_path_safe(&root.path().join(d)));
+        for dir in &dirs {
+            std::fs::create_dir_all(dir.join("Shared album")).unwrap();
+        }
+        let relative = "Shared album/夏, 2026.jpg";
+        let file = dirs[1].join(relative);
+        std::fs::write(&file, b"").unwrap();
+        let parent = file.parent().unwrap();
+        for path in [relative, file.to_str().unwrap()] {
+            let (folder, selected) = resolve_media_parent(path, &dirs);
+            assert_eq!(folder.as_deref(), Some(parent));
+            assert_eq!(selected.as_ref(), Some(&file));
+        }
+        let cmd = explorer_command(Path::new("explorer.exe"), parent, Some(&file));
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            [std::ffi::OsStr::new("/select,"), file.as_os_str()]
+        );
+        assert_eq!(
+            resolve_media_parent("Shared album/missing.jpg", &dirs),
+            (Some(dirs[0].join("Shared album")), None)
+        );
+        assert_eq!(resolve_media_parent("../other.jpg", &dirs), (None, None));
+    }
 }

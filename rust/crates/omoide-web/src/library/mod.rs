@@ -6,6 +6,7 @@ mod selection;
 mod window;
 use dioxus::prelude::*;
 pub use grid::{CardMedia, CursorMediaGrid, MediaCard, MediaListPage, SelectableMediaTile};
+pub(crate) use grid::{FILTER_KEYS, LIBRARY_SORTS, MediaFilters};
 pub use home::HomePage;
 pub use model::MediaListState;
 pub fn model_widgets(

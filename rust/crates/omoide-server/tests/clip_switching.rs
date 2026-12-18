@@ -290,6 +290,73 @@ async fn person_and_global_search_use_the_same_l2_cutoff() {
         let distance = page["items"][0]["distance"].as_f64().unwrap();
         assert!((distance - 1.6_f64.sqrt()).abs() < 0.001);
     }
+    // Equal scores must page deterministically. A missing EXIF row or a
+    // stronger match from another camera must not consume a filtered slot.
+    for id in 3..=5 {
+        f.media(id, Path::new(&format!("sample-{id}.mp4")), Some(1.0))
+            .await;
+        let mut c = pool.acquire().await.unwrap();
+        embeddings::put_media_embedding(&mut c, index, id, &q.to_vec())
+            .await
+            .unwrap();
+        embeddings::put_scene_embedding(&mut c, index, id, id, &q.to_vec())
+            .await
+            .unwrap();
+    }
+    sqlx::raw_sql("UPDATE media SET width=2000,height=1500,size=12345,inserted_at='2026-01-01 00:00:00.000000';
+        INSERT INTO scene(id,media_id,start_time,end_time) VALUES (3,3,0,1),(4,4,0,1),(5,5,0,1);
+        INSERT INTO personmedialink(person_id,media_id,created_at) VALUES(4,3,'2026-01-01'),(4,4,'2026-01-01'),(4,5,'2026-01-01');
+        INSERT INTO person(id,name,views,is_favorite,appearance_count) VALUES(8,'Beth',0,0,1);
+        INSERT INTO personmedialink(person_id,media_id,created_at) VALUES(8,3,'2026-01-01');
+        INSERT INTO exifdata(media_id,make,model,extracted,location_set_manually) VALUES
+        (1,'Apple','iPhone 13',1,0),(3,'Apple','iPhone 15 Pro',1,0),(4,'Canon','EOS',1,0);")
+        .execute(&pool).await.unwrap();
+    for query in ["mountain", "Ann+mountain"] {
+        for (route, order, items, id) in [
+            ("combined", "relevance", "media", "id"),
+            ("combined", "date", "media", "id"),
+            ("scenes", "relevance", "items", "scene_id"),
+        ] {
+            let url = format!(
+                "/api/search/{route}?query={query}&order_by={order}&camera_model=iphone&min_pixels=3000000&max_bytes=12345&limit=1"
+            );
+            let (status, first) = f.json("GET", &url, Value::Null).await;
+            assert_eq!(status, StatusCode::OK, "{first}");
+            assert_eq!(first[items][0][id], 3, "{first}");
+            let (_, included) = f
+                .json(
+                    "GET",
+                    &format!("{url}&include_person_ids=4&include_person_ids=8"),
+                    Value::Null,
+                )
+                .await;
+            assert_eq!(included[items][0][id], 3, "{included}");
+            assert!(included["next_cursor"].is_null());
+            let (_, excluded) = f
+                .json(
+                    "GET",
+                    &format!("{url}&include_person_ids=4&exclude_person_ids=8"),
+                    Value::Null,
+                )
+                .await;
+            assert_eq!(excluded[items][0][id], 1, "{excluded}");
+            assert!(excluded["next_cursor"].is_null());
+            let cursor = first["next_cursor"].as_str().unwrap();
+            let (_, next) = f
+                .json("GET", &format!("{url}&cursor={cursor}"), Value::Null)
+                .await;
+            assert_eq!(next[items][0][id], 1, "{next}");
+            assert_eq!(next["next_cursor"], Value::Null);
+            let (status, _) = f
+                .json(
+                    "GET",
+                    &format!("{url}&cursor={cursor}&min_bytes=2"),
+                    Value::Null,
+                )
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+    }
     pool.close().await;
 }
 

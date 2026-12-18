@@ -30,6 +30,7 @@ use crate::models::{
 use crate::pagination::{KeyKind, Page, SortKey, paginate};
 use crate::params::{Checks, QueryMap};
 use crate::routes::media::desktop::{Client, is_local_request};
+use crate::routes::media::listing::{MEDIA_SORTS, MediaFilters, media_sort_keys};
 use crate::state::AppState;
 
 /// `GET /api/person/{person_id}/suggest-faces?limit=`: unassigned faces
@@ -215,7 +216,7 @@ fn push_id_list(q: &mut QueryBuilder<Sqlite>, ids: &[i64]) {
 
 /// `GET /api/person/{person_id}/media-appearances?with_person_ids=&tags=&limit=&cursor=`:
 /// media showing the person (and everyone in `with_person_ids`), by face
-/// or manual link, newest capture first.
+/// or manual link, newest capture first by default. Supports library filters and sort orders.
 pub async fn get_appearances(
     State(state): State<Arc<AppState>>,
     UrlPath(person_id): UrlPath<String>,
@@ -226,9 +227,12 @@ pub async fn get_appearances(
     let person_id = checks.path_int("person_id", &person_id);
     let with_person_ids = checks.query_int_list(&q, "with_person_ids", false);
     let tags = crate::routes::media::listing::tag_filters(&q);
+    let sort = checks.query_literal(&q, "sort", &MEDIA_SORTS, "newest");
     let limit = checks.query_int(&q, "limit");
     let cursor = q.get("cursor").map(str::to_owned);
     checks.finish()?;
+    let filters = MediaFilters::parse(&q)?;
+    let sort = sort.unwrap_or_default();
     let (person_id, limit) = (person_id.unwrap_or_default(), limit.unwrap_or(30));
     let mut c = state.pool().acquire().await?;
     if !person_exists(&mut c, person_id).await? {
@@ -240,10 +244,16 @@ pub async fn get_appearances(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    const KEYS: [SortKey; 2] = [
-        SortKey::new("media.created_at", false, KeyKind::DateTime),
-        SortKey::new("media.id", false, KeyKind::Int),
-    ];
+    let tag = if sort == "newest"
+        && filters == MediaFilters::default()
+        && tags.is_empty()
+        && required.len() == 1
+    {
+        String::new()
+    } else {
+        serde_json::to_string(&(&required, &tags, &sort, &filters))
+            .expect("serializable appearance filters")
+    };
     let (rows, next_cursor) = paginate::<MediaRow>(
         &mut c,
         MEDIA_COLUMNS,
@@ -264,12 +274,13 @@ pub async fn get_appearances(
             .push_bind(required.len() as i64)
             .push(")");
             crate::routes::media::listing::bind_tag_filters(q, &tags);
+            filters.bind(q);
         },
         Page {
-            keys: &KEYS,
+            keys: &media_sort_keys(&sort),
             cursor: cursor.as_deref(),
             limit,
-            tag: "",
+            tag: &tag,
         },
     )
     .await?;

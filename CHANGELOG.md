@@ -7,9 +7,32 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Added
 
+- In a photo’s People tab, choose **Start face cleanup** to see names and unassigned faces on the photo. Select boxes to correct matches. If boxes are misplaced on older scans, try **Use original photo coordinates for older scans**. Hiding details or leaving the tab or photo switches the overlay off.
+- Pick people to include or exclude in media, scene and uploaded-image searches. Results must include everyone selected and exclude anyone on the exclusion list. Face matches and manual links both count. Scene filters use the people linked to the whole video.
+- People filters show IDs for unnamed people and people with the same name. Selecting someone for inclusion removes them from the exclusion choices and vice versa.
+- Narrow CLIP media and scene searches by camera make or model, resolution, file size, format and other media filters. Enter part of a model name such as “iPhone” to include multiple generations. The same filters can narrow uploaded-image matches without uploading the file again.
+- Filter Images, Videos, Favorites and a person’s media by camera make and model. Files without the requested camera metadata are excluded.
+- The viewer’s People tab shows the actual faces matched to each person, distinguishes manual links and lets you reassign or detach individual faces. Select a timestamp to check a video frame.
+- Open the selected person from the face assignment panel to check their profile, then go back to the same search and selected faces.
+- Sort a person’s media by date, filename, resolution, file size, duration or views. Combine people and tags with media type, file extension, byte size, resolution, orientation, duration, favorites and filename filters.
+- Filter Images, Videos and Favorites by file size in bytes or by one or more file extensions.
+
 ### Changed
 
+- Informational and success notifications disappear after four seconds. Hovering or focusing pauses dismissal. Errors, warnings and messages with actions stay available.
+- Returning to a person restores their tab, media filters, face view and relationship graph controls. People search, the media viewer, Highlights, review filters and Configuration also remember your last view during the session.
+
 ### Fixed
+
+- Opening media, exporting an XMP sidecar or starting a conversion no longer leaves a duplicate notification behind the viewer.
+- Correcting face matches in the viewer refreshes people searches and clears affected faces from saved review selections and Undo.
+- Media type filters now apply across all pages of text search results. Searches containing only a person’s name can load additional pages.
+- Switching between searches resets the filter form to match the current results. Changing media type keeps your other filter entries.
+- Opening a candidate from Similar People and going back keeps your selections. People who are no longer candidates are excluded from the merge.
+- Open folder now checks all configured media locations for the file before falling back to an existing folder. Opening a file or folder no longer looks up relative paths in the server’s working directory. Windows Explorer handles paths containing spaces.
+- Closing the viewer returns to the previous page without adding a duplicate history entry. Paged lists restore your scroll position after loading.
+- A person’s media grid now shows existing favorites correctly and refreshes the appearance count after unmatching media.
+- Filtering a tag by media type now searches every page, including matches beyond the first batch.
 
 ## [1.1.1] - 2026-12-16
 

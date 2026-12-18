@@ -88,10 +88,10 @@ pub fn HighlightsPage() -> Element {
         Query::default(),
         0,
     );
-    let mut year = use_signal(|| None::<i64>);
+    let mut year = crate::history::use_view_signal("year", || None::<i64>);
     use_effect(move || {
-        if year.peek().is_none()
-            && let Some(Ok(items)) = years()
+        if let Some(Ok(items)) = years()
+            && !items.iter().any(|item| Some(item.year) == *year.peek())
             && let Some(first) = items.first()
         {
             year.set(Some(first.year));

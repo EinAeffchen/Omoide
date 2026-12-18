@@ -99,8 +99,8 @@ fn ReviewList(kind: String) -> Element {
     };
     let mut value = use_signal(|| number(key, default, min, max));
     let mut draft = use_signal(move || *value.peek());
-    let mut media_type = use_signal(String::new);
-    let mut scope = use_signal(|| "processed".to_owned());
+    let mut media_type = crate::history::use_view_signal("media_type", String::new);
+    let mut scope = crate::history::use_view_signal("scope", || "processed".to_owned());
     let mut selected = use_signal(Vec::<i64>::new);
     let mut query = Query::default()
         .push("limit", 50)

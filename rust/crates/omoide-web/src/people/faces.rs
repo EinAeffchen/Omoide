@@ -19,6 +19,22 @@ pub struct FaceReviewStore {
     pages: PageCache<FaceRead>,
     reviews: Rc<RefCell<HashMap<String, ReviewSnapshot>>>,
 }
+impl FaceReviewStore {
+    pub(crate) fn faces_changed(&self, ids: &[i64]) {
+        self.pages.borrow_mut().clear();
+        for snapshot in self.reviews.borrow_mut().values_mut() {
+            snapshot.selected.retain(|id| !ids.contains(id));
+            snapshot.hidden.retain(|id| !ids.contains(id));
+            if let Some(undo) = &mut snapshot.undo {
+                undo.ids.retain(|id| !ids.contains(id));
+                if undo.ids.is_empty() {
+                    snapshot.undo = None;
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct ReviewSnapshot {
     selected: Vec<i64>,
@@ -26,6 +42,8 @@ struct ReviewSnapshot {
     choice: Option<PersonOption>,
     undo: Option<UndoMove>,
     scroll: f64,
+    ungrouped: bool,
+    search: String,
 }
 
 #[component]
@@ -118,9 +136,25 @@ pub fn FaceManager(
     let mut action = use_signal(String::new);
     let mut name = use_signal(String::new);
     let choice = use_signal(|| snapshot.choice.clone());
+    let search = use_signal(|| snapshot.search.clone());
     let mut hidden = use_signal(|| snapshot.hidden.clone());
     let mut undo = use_signal(|| snapshot.undo.clone());
-    use_effect(move || crate::library::scroll_to(snapshot.scroll));
+    let mut group = use_signal(|| !snapshot.ungrouped);
+    let mut restore = use_signal(|| snapshot.scroll > 0.0);
+    use_effect(move || {
+        if !restore() {
+            return;
+        }
+        let ready = if suggested {
+            matches!(suggestions.read().as_ref(), Some(Ok(_)))
+        } else {
+            pager.state.read().initialized
+        };
+        if ready {
+            crate::library::scroll_to(snapshot.scroll);
+            restore.set(false);
+        }
+    });
     use_drop(move || {
         review_store.reviews.borrow_mut().insert(
             review_key,
@@ -130,11 +164,12 @@ pub fn FaceManager(
                 choice: choice.peek().clone(),
                 undo: undo.peek().clone(),
                 scroll: crate::library::scroll_y(),
+                ungrouped: !*group.peek(),
+                search: search.peek().clone(),
             },
         );
     });
     let mut busy = use_signal(|| false);
-    let mut group = use_signal(|| true);
     let mut profile_busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let mutate_profile = use_callback(move |face: i64| {
@@ -303,7 +338,10 @@ pub fn FaceManager(
                 }}
                 if suggested && person_id.is_some(){Button{disabled:count==0 || busy(),onclick:move |_|{let ids=selected();let n=ids.len();moved.call((ids,person_id,crate::i18n::tr("Assigned {0} faces to this person.", &[("0", format!("{:}", n))])));},{crate::i18n::t("Assign to this person")}}}
                 else{
-                    PersonChooser{choice,exclude:person_id}
+                    PersonChooser{choice,exclude:person_id,search}
+                    if let Some(target)=chosen.as_ref(){
+                        Link{to:Route::PersonDetail{id:target.id.to_string()},{crate::i18n::tr("Open {0}", &[("0",target.name.clone())])}}
+                    }
                     div{class:"assign-actions",
                     Button{disabled:count==0 || chosen.is_none() || busy(),loading:busy(),onclick:move |_|{
                         let Some(target)=choice() else {return};let ids=selected();let n=ids.len();remember_person(&target);
@@ -372,10 +410,12 @@ fn remember_person(person: &PersonOption) {
 #[component]
 pub fn PersonChooser(
     mut choice: Signal<Option<PersonOption>>,
+    #[props(default)] search: Option<Signal<String>>,
     #[props(default)] exclude: Option<i64>,
 ) -> Element {
     let api = use_context::<ApiClient>();
-    let mut query = use_signal(String::new);
+    let local_query = use_signal(String::new);
+    let mut query = search.unwrap_or(local_query);
     let recent = use_hook(recent_people);
     let frequent = use_resource(move || async move {
         let abort = RequestAbort::new();

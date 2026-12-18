@@ -59,8 +59,8 @@ fn ConfigurationForm() -> Element {
     let mut acknowledged = use_signal(HashSet::<String>::new);
     let mut errors = use_signal(HashMap::<String, String>::new);
     let mut revision = use_signal(|| 0_u64);
-    let mut tab = use_signal(|| "general".to_owned());
-    let mut face_mode = use_signal(|| "presets".to_owned());
+    let mut tab = crate::history::use_view_signal("tab", || "general".to_owned());
+    let mut face_mode = crate::history::use_view_signal("face_mode", || "presets".to_owned());
     let selected_profile = use_signal(|| None::<String>);
     let active_profile = use_signal(String::new);
     let mut busy = use_signal(|| false);

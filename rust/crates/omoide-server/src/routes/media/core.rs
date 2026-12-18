@@ -22,7 +22,7 @@ use crate::body::Body;
 use crate::error::{ApiError, ApiResult};
 use crate::models::{
     Face, FaceRow, MediaPreview, MediaPreviewRow, MediaRead, PERSON_COLUMNS, PREVIEW_COLUMNS,
-    PersonRead, PersonRow, faces_where, media_read, media_read_row, person_reads,
+    PersonRead, PersonRow, media_read, media_read_row, media_read_with_faces, person_reads,
 };
 use crate::params::{Checks, QueryMap};
 use crate::routes::no_content;
@@ -88,18 +88,9 @@ pub async fn get_media(
             });
         }
     }
-    // The media and its tags (`selectinload(Media.tags)`).
     let row = media_read_row(&mut c, media_id)
         .await?
         .ok_or_else(media_not_found)?;
-    let tags = sqlx::query_as(
-        "SELECT tag.id, tag.name FROM media AS media_1 \
-         JOIN mediataglink AS mediataglink_1 ON media_1.id = mediataglink_1.media_id \
-         JOIN tag ON tag.id = mediataglink_1.tag_id WHERE media_1.id IN (?)",
-    )
-    .bind(media_id)
-    .fetch_all(&mut *c)
-    .await?;
     let manual_ids: Vec<i64> = sqlx::query_scalar(
         "SELECT personmedialink.person_id FROM personmedialink WHERE personmedialink.media_id = ?",
     )
@@ -123,14 +114,13 @@ pub async fn get_media(
         }
     }
     let persons = person_reads(&mut c, &persons).await?;
-    let orphans = faces_where(
-        &mut c,
-        "face.media_id = ? AND face.person_id IS NULL",
-        media_id,
-    )
-    .await?;
-    let mut media = media_read(&mut c, row).await?;
-    media.tags = tags;
+    // Profile portraits identify people, not which detection belongs to
+    // whom. Return the actual crops, including repeated video appearances.
+    let (media, face_rows) = media_read_with_faces(&mut c, row).await?;
+    let (faces, orphans): (Vec<_>, Vec<_>) = face_rows
+        .iter()
+        .map(FaceRow::model)
+        .partition(|f| f.person_id.is_some());
     let settings = state.settings();
     let general = &settings.general;
     Ok(Json(MediaDetail {
@@ -138,8 +128,8 @@ pub async fn get_media(
         tinge_available: !general.tinge_executable.is_empty() && !general.is_docker,
         media,
         persons,
-        faces: Vec::new(),
-        orphans: orphans.iter().map(FaceRow::model).collect(),
+        faces,
+        orphans,
     }))
 }
 

@@ -16,7 +16,7 @@ use crate::pagination::{KeyKind, Page, SortKey, paginate};
 use crate::params::{Checks, QueryMap};
 use crate::state::AppState;
 
-const MEDIA_SORTS: [&str; 13] = [
+pub(crate) const MEDIA_SORTS: [&str; 13] = [
     "newest",
     "latest",
     "oldest",
@@ -32,7 +32,7 @@ const MEDIA_SORTS: [&str; 13] = [
     "views_desc",
 ];
 
-fn media_sort_keys(sort: &str) -> [SortKey; 2] {
+pub(crate) fn media_sort_keys(sort: &str) -> [SortKey; 2] {
     let (column, ascending, kind) = match sort {
         "newest" => ("media.created_at", false, KeyKind::DateTime),
         "oldest" => ("media.created_at", true, KeyKind::DateTime),
@@ -158,18 +158,32 @@ pub async fn list_media(
     let mut checks = Checks::new();
     let tags = tag_filters(&q);
     let person_id = checks.query_int(&q, "person_id");
+    let media_ids = checks
+        .query_int_list(&q, "media_ids", false)
+        .unwrap_or_default();
     let folder = q.get("folder").map(str::to_owned);
     let recursive = if q.get("recursive").is_some() {
         checks.query_bool(&q, "recursive")
     } else {
         Some(true)
     };
-    let camera_make = q.get("camera_make").map(str::to_owned);
-    let camera_model = q.get("camera_model").map(str::to_owned);
     let sort = checks.query_literal(&q, "sort", &MEDIA_SORTS, "newest");
     let cursor = q.get("cursor").map(str::to_owned);
     let limit = checks.query_int_in(&q, "limit", 100, Some(1), Some(200));
     checks.finish()?;
+    let mut filters = MediaFilters::parse(&q)?;
+    // Camera browsing uses exact pairs. Search uses partial EXIF names.
+    let (camera_make, camera_model) = if q.get("camera_match") == Some("contains") {
+        (None, None)
+    } else {
+        filters.camera_make = None;
+        filters.camera_model = None;
+        // Keep the exact metadata, including whitespace in EXIF strings.
+        (
+            q.get("camera_make").map(str::to_owned),
+            q.get("camera_model").map(str::to_owned),
+        )
+    };
     let (recursive, sort, limit) = (
         recursive.unwrap_or(true),
         sort.unwrap_or_default(),
@@ -190,6 +204,15 @@ pub async fn list_media(
     let person_id = person_id.filter(|&p| p != 0);
 
     let bind = |q: &mut QueryBuilder<Sqlite>| {
+        if !media_ids.is_empty() {
+            q.push(" AND media.id IN (");
+            let mut list = q.separated(", ");
+            for id in &media_ids {
+                list.push_bind(*id);
+            }
+            q.push(")");
+        }
+        filters.bind(q);
         bind_tag_filters(q, &tags);
         if let Some(make) = &camera_make {
             q.push(" AND exifdata.make = ").push_bind(make.clone());
@@ -226,6 +249,12 @@ pub async fn list_media(
             .push(") AS anon_1)");
         }
     };
+    let tag = if filters == MediaFilters::default() && media_ids.is_empty() {
+        sort.clone()
+    } else {
+        serde_json::to_string(&(&sort, &tags, &filters, &media_ids))
+            .expect("serializable media filters")
+    };
     preview_page(
         &state,
         &from,
@@ -233,7 +262,7 @@ pub async fn list_media(
         &media_sort_keys(&sort),
         cursor.as_deref(),
         limit,
-        &sort,
+        &tag,
     )
     .await
 }
@@ -289,6 +318,220 @@ pub async fn list_locations(
     ))
 }
 
+/// Shared by library grids, search and person appearances. Include all applied
+/// bounds in the cursor tag so a changed filter cannot skip matching rows.
+#[derive(Serialize, Default, PartialEq)]
+pub(crate) struct MediaFilters {
+    include_person_ids: BTreeSet<i64>,
+    exclude_person_ids: BTreeSet<i64>,
+    ranges: [Option<f64>; 4],
+    bytes: [Option<i64>; 2],
+    orientation: Option<String>,
+    media_type: Option<String>,
+    favorite: Option<bool>,
+    filename: Option<String>,
+    formats: BTreeSet<String>,
+    camera_make: Option<String>,
+    camera_model: Option<String>,
+}
+
+impl MediaFilters {
+    pub(crate) fn parse(q: &QueryMap) -> ApiResult<Self> {
+        let mut checks = Checks::new();
+        let media_type = checks.query_literal(q, "media_type", &["all", "image", "video"], "all");
+        let people = ["include_person_ids", "exclude_person_ids"].map(|key| {
+            checks
+                .query_int_list(q, key, false)
+                .unwrap_or_default()
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+        });
+        let bytes = ["min_bytes", "max_bytes"].map(|key| checks.query_int(q, key));
+        let orientation = checks.query_literal(
+            q,
+            "orientation",
+            &["any", "landscape", "portrait", "square"],
+            "any",
+        );
+        let favorite = checks.query_bool(q, "favorite");
+        let ranges = ["min_pixels", "max_pixels", "min_duration", "max_duration"]
+            .map(|key| checks.query_float(q, key));
+        checks.finish()?;
+        let [include_person_ids, exclude_person_ids] = people;
+        if !include_person_ids.is_disjoint(&exclude_person_ids) {
+            return Err(crate::error::ApiError::bad_request(
+                "A person cannot be both included and excluded",
+            ));
+        }
+        if bytes.iter().flatten().any(|v| *v < 0)
+            || ranges.iter().flatten().any(|v| !v.is_finite() || *v < 0.0)
+        {
+            return Err(crate::error::ApiError::bad_request(
+                "Filter bounds must be finite and nonnegative",
+            ));
+        }
+        if bytes[0].zip(bytes[1]).is_some_and(|(a, b)| a > b)
+            || ranges[0].zip(ranges[1]).is_some_and(|(a, b)| a > b)
+            || ranges[2].zip(ranges[3]).is_some_and(|(a, b)| a > b)
+        {
+            return Err(crate::error::ApiError::bad_request(
+                "Minimum filter bound exceeds maximum",
+            ));
+        }
+        let formats: BTreeSet<_> = q
+            .get_all("format")
+            .into_iter()
+            .flat_map(|s| s.split(','))
+            .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if formats.len() > 32
+            || formats
+                .iter()
+                .any(|s| !s.bytes().all(|b| b.is_ascii_alphanumeric()))
+        {
+            return Err(crate::error::ApiError::bad_request(
+                "Use up to 32 comma-separated file extensions",
+            ));
+        }
+        let camera = |key| {
+            q.get(key)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        Ok(Self {
+            include_person_ids,
+            exclude_person_ids,
+            camera_make: camera("camera_make"),
+            camera_model: camera("camera_model"),
+            ranges,
+            bytes,
+            favorite,
+            formats,
+            orientation: orientation.filter(|v| v != "any"),
+            media_type: media_type.filter(|v| v != "all"),
+            filename: q
+                .get("filename")
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+        })
+    }
+
+    pub(crate) fn bind(&self, b: &mut QueryBuilder<Sqlite>) {
+        // Require every included person, and reject any excluded one. A
+        // manual link counts just like a face, even with repeated detections.
+        for (ids, include) in [
+            (&self.include_person_ids, true),
+            (&self.exclude_person_ids, false),
+        ] {
+            if ids.is_empty() {
+                continue;
+            }
+            b.push(if include {
+                " AND media.id IN ("
+            } else {
+                " AND media.id NOT IN ("
+            });
+            b.push("SELECT media_id FROM (");
+            for (n, table) in ["face", "personmedialink"].iter().enumerate() {
+                if n > 0 {
+                    b.push(" UNION ALL ");
+                }
+                b.push(format!(
+                    "SELECT media_id, person_id FROM {table} WHERE person_id IN ("
+                ));
+                let mut list = b.separated(", ");
+                for id in ids {
+                    list.push_bind(*id);
+                }
+                b.push(")");
+            }
+            b.push(") WHERE media_id IS NOT NULL");
+            if include {
+                b.push(" GROUP BY media_id HAVING count(DISTINCT person_id) = ")
+                    .push_bind(ids.len() as i64);
+            }
+            b.push(")");
+        }
+        // A partial model (e.g. iPhone) covers a whole camera family.
+        // Use instr so % and _ in EXIF values are literal, not wildcards.
+        if self.camera_make.is_some() || self.camera_model.is_some() {
+            b.push(" AND EXISTS (SELECT 1 FROM exifdata e WHERE e.media_id = media.id");
+            for (value, column) in [
+                (&self.camera_make, "e.make"),
+                (&self.camera_model, "e.model"),
+            ] {
+                if let Some(value) = value {
+                    b.push(format!(" AND instr(lower({column}),lower("))
+                        .push_bind(value.clone())
+                        .push(")) > 0");
+                }
+            }
+            b.push(")");
+        }
+        match self.media_type.as_deref() {
+            Some("image") => {
+                b.push(" AND media.duration IS NULL");
+            }
+            Some("video") => {
+                b.push(" AND media.duration IS NOT NULL");
+            }
+            _ => {}
+        }
+        for (value, expr) in self
+            .bytes
+            .into_iter()
+            .zip([" AND media.size >= ", " AND media.size <= "])
+        {
+            if let Some(value) = value {
+                b.push(expr).push_bind(value);
+            }
+        }
+        if !self.formats.is_empty() {
+            b.push(" AND (");
+            for (i, format) in self.formats.iter().enumerate() {
+                if i > 0 {
+                    b.push(" OR ");
+                }
+                b.push("lower(media.filename) GLOB ")
+                    .push_bind(format!("*.{format}"));
+            }
+            b.push(")");
+        }
+        for (value, expr) in self.ranges.into_iter().zip([
+            " AND media.width * media.height >= ",
+            " AND media.width * media.height <= ",
+            " AND media.duration >= ",
+            " AND media.duration <= ",
+        ]) {
+            if let Some(value) = value {
+                b.push(expr).push_bind(value);
+            }
+        }
+        match self.orientation.as_deref() {
+            Some("landscape") => {
+                b.push(" AND media.width > media.height");
+            }
+            Some("portrait") => {
+                b.push(" AND media.width < media.height");
+            }
+            Some("square") => {
+                b.push(" AND media.width = media.height");
+            }
+            _ => {}
+        }
+        if let Some(favorite) = self.favorite {
+            b.push(" AND media.is_favorite = ").push_bind(favorite);
+        }
+        if let Some(filename) = &self.filename {
+            b.push(" AND instr(lower(media.filename), lower(")
+                .push_bind(filename.clone())
+                .push(")) > 0");
+        }
+    }
+}
+
 /// Library filters run before keyset pagination, including on later pages.
 async fn filtered_library(
     state: &AppState,
@@ -304,28 +547,8 @@ async fn filtered_library(
         "newest"
     };
     let sort = checks.query_literal(&q, "sort", &MEDIA_SORTS, default_sort);
-    let orientation = checks.query_literal(
-        &q,
-        "orientation",
-        &["any", "landscape", "portrait", "square"],
-        "any",
-    );
-    let favorite = checks.query_bool(&q, "favorite");
-    let ranges = ["min_pixels", "max_pixels", "min_duration", "max_duration"]
-        .map(|key| checks.query_float(&q, key));
     checks.finish()?;
-    if ranges.iter().flatten().any(|v| !v.is_finite() || *v < 0.0) {
-        return Err(crate::error::ApiError::bad_request(
-            "Filter bounds must be finite and nonnegative",
-        ));
-    }
-    if ranges[0].zip(ranges[1]).is_some_and(|(a, b)| a > b)
-        || ranges[2].zip(ranges[3]).is_some_and(|(a, b)| a > b)
-    {
-        return Err(crate::error::ApiError::bad_request(
-            "Minimum filter bound exceeds maximum",
-        ));
-    }
+    let filters = MediaFilters::parse(&q)?;
     let sort = sort.unwrap_or_default();
     let from = match collection {
         "images" => "FROM media WHERE media.duration IS NULL AND media.processing_error IS NULL",
@@ -334,59 +557,9 @@ async fn filtered_library(
         }
         _ => "FROM media WHERE media.is_favorite = 1 AND media.processing_error IS NULL",
     };
-    let filename = q
-        .get("filename")
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let filter_tag =
-        serde_json::to_string(&(collection, &sort, &orientation, favorite, ranges, &filename))
-            .expect("serializable library filters");
-    let bind = |b: &mut QueryBuilder<Sqlite>| {
-        for (value, expr) in ranges.into_iter().zip([
-            " AND media.width * media.height >= ",
-            " AND media.width * media.height <= ",
-            " AND media.duration >= ",
-            " AND media.duration <= ",
-        ]) {
-            if let Some(value) = value {
-                b.push(expr).push_bind(value);
-            }
-        }
-        match orientation.as_deref() {
-            Some("landscape") => {
-                b.push(" AND media.width > media.height");
-            }
-            Some("portrait") => {
-                b.push(" AND media.width < media.height");
-            }
-            Some("square") => {
-                b.push(" AND media.width = media.height");
-            }
-            _ => {}
-        }
-        if let Some(favorite) = favorite {
-            b.push(" AND media.is_favorite = ").push_bind(favorite);
-        }
-        if let Some(filename) = filename {
-            b.push(" AND instr(lower(media.filename), lower(")
-                .push_bind(filename)
-                .push(")) > 0");
-        }
-    };
-    // Preserve legacy cursor tags for requests without any new filters.
-    let filtered = [
-        "min_pixels",
-        "max_pixels",
-        "min_duration",
-        "max_duration",
-        "orientation",
-        "favorite",
-        "filename",
-    ]
-    .iter()
-    .any(|key| q.get(key).is_some());
-    let tag = if filtered {
-        filter_tag
+    // Preserve legacy cursor tags for requests without any filters.
+    let tag = if filters != MediaFilters::default() {
+        serde_json::to_string(&(collection, &sort, &filters)).expect("serializable library filters")
     } else if collection == "videos" && q.get("sort").is_none() {
         String::new()
     } else {
@@ -395,7 +568,7 @@ async fn filtered_library(
     preview_page(
         state,
         from,
-        bind,
+        |b| filters.bind(b),
         &media_sort_keys(&sort),
         q.get("cursor"),
         limit.unwrap_or(50),

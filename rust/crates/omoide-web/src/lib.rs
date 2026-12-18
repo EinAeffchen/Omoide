@@ -68,6 +68,7 @@ fn ReadyApp(config: RuntimeConfig) -> Element {
     use_effect(move || language().apply());
     let config = use_context_provider(|| config);
     use_context_provider(|| api::ApiClient::new(config.presentation_mode));
+    use_context_provider(history::ViewMemory::default);
     use_context_provider(people::FaceReviewStore::default);
     let mode = use_context_provider(|| Signal::new(ThemeMode::load()));
     use_effect(move || mode().apply());

@@ -30,7 +30,7 @@ pub fn DuplicatesPage() -> Element {
             .filter(|v| ["", "image", "video"].contains(&v.as_str()))
             .unwrap_or_default()
     });
-    let mut minimum = use_signal(|| 2_i64);
+    let mut minimum = crate::history::use_view_signal("minimum", || 2_i64);
     let pager = use_paged::<DuplicateGroup>(
         "/api/duplicates".into(),
         Query::default()

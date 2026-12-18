@@ -135,8 +135,9 @@ impl FaceRow {
             bbox: self
                 .bbox
                 .as_deref()
-                .and_then(|t| serde_json::from_str(t).ok())
-                .unwrap_or(Value::Null),
+                .and_then(|t| serde_json::from_str::<[f64; 4]>(t).ok())
+                .map(|coords| Value::from(coords.map(|n| n as i64)))
+                .unwrap_or_else(|| Value::Array(vec![])),
             det_score: self.det_score,
         }
     }
@@ -290,6 +291,15 @@ pub async fn media_read_row(
 /// `MediaRead.model_validate(media)`: the relationships load lazily
 /// (faces, scenes, then tags, in the order pydantic reads the fields).
 pub async fn media_read(c: &mut SqliteConnection, row: MediaReadRow) -> sqlx::Result<MediaRead> {
+    Ok(media_read_with_faces(c, row).await?.0)
+}
+
+/// The detail view also needs the assigned person and bounding box for each
+/// crop. Return the same rows used to populate the lightweight face list.
+pub(crate) async fn media_read_with_faces(
+    c: &mut SqliteConnection,
+    row: MediaReadRow,
+) -> sqlx::Result<(MediaRead, Vec<FaceRow>)> {
     let faces = faces_where(c, "? = face.media_id", row.id).await?;
     let scenes: Vec<SceneRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {SCENE_COLUMNS} FROM scene WHERE ? = scene.media_id"
@@ -298,7 +308,7 @@ pub async fn media_read(c: &mut SqliteConnection, row: MediaReadRow) -> sqlx::Re
     .fetch_all(&mut *c)
     .await?;
     let tags = media_tags(c, row.id).await?;
-    Ok(MediaRead {
+    let media = MediaRead {
         id: row.id,
         path: row.path,
         filename: row.filename,
@@ -321,7 +331,8 @@ pub async fn media_read(c: &mut SqliteConnection, row: MediaReadRow) -> sqlx::Re
         title: row.title,
         description: row.description,
         derived_from_id: row.derived_from_id,
-    })
+    };
+    Ok((media, faces))
 }
 
 /// `PersonRead`.
@@ -823,6 +834,7 @@ pub async fn person_row(
 /// `PersonMedia`.
 #[derive(Debug, Clone, Serialize)]
 pub struct PersonMedia {
+    pub is_favorite: bool,
     pub id: i64,
     pub path: String,
     pub duration: Option<f64>,
@@ -835,6 +847,7 @@ pub struct PersonMedia {
 impl From<MediaRow> for PersonMedia {
     fn from(r: MediaRow) -> PersonMedia {
         PersonMedia {
+            is_favorite: r.is_favorite,
             id: r.id,
             path: r.path,
             duration: r.duration,

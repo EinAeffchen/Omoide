@@ -46,7 +46,7 @@ fn PeopleList() -> Element {
     let config = use_context::<RuntimeConfig>();
     let mut store = use_search_store();
     let events = use_task_events(true);
-    let mut name = use_signal(String::new);
+    let mut name = crate::history::use_view_signal("name", String::new);
     let mut sort = use_signal(|| {
         preference("peopleSort")
             .filter(|v| SORTS.iter().any(|(key, _)| key == v))
@@ -61,7 +61,10 @@ fn PeopleList() -> Element {
         }
     });
     let query = Query::default()
-        .push("name", debounced().unwrap_or_default())
+        .push(
+            "name",
+            debounced().unwrap_or_else(|| name.peek().trim().to_owned()),
+        )
         .push("sort", sort());
     let version = events
         .snapshot

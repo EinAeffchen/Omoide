@@ -21,6 +21,7 @@ pub struct PageState<T> {
     pub initialized: bool,
     pub error: Option<String>,
     key: String,
+    url: String,
 }
 impl<T> Default for PageState<T> {
     fn default() -> Self {
@@ -33,6 +34,7 @@ impl<T> Default for PageState<T> {
             initialized: false,
             error: None,
             key: String::new(),
+            url: String::new(),
         }
     }
 }
@@ -82,7 +84,35 @@ pub fn use_paged<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static>(
     query: Query,
     revision: u64,
 ) -> Pager<T> {
-    use_paged_cached(path, query, revision, None)
+    let pager = use_paged_cached(path, query, revision, None);
+    // Re-fetch up to the previous page before restoring scroll. Keeping
+    // only the query and count avoids showing stale rows after an edit.
+    let mut saved = crate::history::use_view_snapshot("page-scroll", move || {
+        let page = pager.state.peek();
+        (
+            page.url.clone(),
+            page.items.len(),
+            crate::library::scroll_y(),
+        )
+    });
+    use_effect(move || {
+        let Some((url, len, y)) = saved() else {
+            return;
+        };
+        let page = pager.state.read();
+        if !page.initialized || page.loading || page.error.is_some() {
+            return;
+        }
+        if page.url == url && y > 0.0 {
+            if page.items.len() < len && page.cursor.is_some() {
+                pager.more();
+                return;
+            }
+            crate::library::scroll_to(y);
+        }
+        saved.set(None);
+    });
+    pager
 }
 
 pub fn use_paged_cached<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static>(
@@ -115,10 +145,12 @@ pub fn use_paged_cached<T: Clone + PartialEq + Serialize + DeserializeOwned + 's
             let skip = *first.peek() && restored;
             first.set(false);
             let _ = next();
-            let key = format!("{}:{revision}:{}", query.append_to(&path), refresh());
+            let url = query.append_to(&path);
+            let key = format!("{url}:{revision}:{}", refresh());
             if state.peek().key != key {
                 state.set(PageState {
                     key,
+                    url,
                     ..Default::default()
                 });
             }
@@ -209,6 +241,7 @@ pub fn PagedMedia(
     #[props(default)] query: Query,
     #[props(default)] revision: u64,
     #[props(default)] person_id: Option<i64>,
+    #[props(default)] ondetach: EventHandler<()>,
     #[props(default)] filterable: bool,
     #[props(default = VNode::empty())] toolbar: Element,
     #[props(default = VNode::empty())] filters: Element,
@@ -218,20 +251,15 @@ pub fn PagedMedia(
         library::MediaCard,
         ui::{Button, ButtonVariant, InfiniteList},
     };
+    let mut filter = crate::history::use_view_signal("filter", || "all".to_owned());
+    let query = if filterable && filter() != "all" {
+        query.push("media_type", filter())
+    } else {
+        query
+    };
     let pager = use_paged::<crate::library::CardMedia>(path.clone(), query, revision);
     let state = (pager.state)();
-    let mut filter = use_signal(|| "all".to_owned());
-    let visible = state
-        .items
-        .iter()
-        .filter(|m| match filter().as_str() {
-            "image" => m.duration.is_none(),
-            "video" => m.duration.is_some(),
-            _ => true,
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    let ids = std::rc::Rc::new(visible.iter().map(|m| m.id).collect::<Vec<_>>());
+    let ids = std::rc::Rc::new(state.items.iter().map(|m| m.id).collect::<Vec<_>>());
     let config = use_context::<crate::config::RuntimeConfig>();
     let mut remove = use_signal(|| None::<i64>);
     rsx! {div{class:"library-toolbar",
@@ -242,10 +270,10 @@ pub fn PagedMedia(
         Button{variant:ButtonVariant::Quiet,disabled:state.loading,onclick:move |_|pager.reload(),{crate::i18n::t("Refresh media")}}
     }
     {filters}
-    if visible.is_empty() && state.initialized && state.error.is_none(){p{{crate::i18n::t("No media found.")}}}
+    if state.items.is_empty() && state.initialized && state.error.is_none(){p{{crate::i18n::t("No media found.")}}}
             InfiniteList{item_count:state.items.len(),has_more:pager.has_more(),loading:state.loading,error:state.error,cursor_key:pager.cursor_key(),onloadmore:move |_|pager.more(),
-                div{class:"media-grid",aria_label:crate::i18n::t("Media gallery"),for media in visible{div{key:"{media.id}",MediaCard{media:media.clone(),navigation_ids:ids.clone(),list_key:path.clone()}if person_id.is_some() && !config.presentation_mode{Button{variant:ButtonVariant::Quiet,onclick:move |_|remove.set(Some(media.id)),{crate::i18n::t("Unmatch from person")}}}}}}
+                div{class:"media-grid",aria_label:crate::i18n::t("Media gallery"),for media in state.items{div{key:"{media.id}",MediaCard{media:media.clone(),navigation_ids:ids.clone(),list_key:path.clone()}if person_id.is_some() && !config.presentation_mode{Button{variant:ButtonVariant::Quiet,onclick:move |_|remove.set(Some(media.id)),{crate::i18n::t("Unmatch from person")}}}}}}
             }
-            crate::actions::ActionDialog{open:remove().is_some(),title:crate::i18n::t("Unmatch media from person?"),path:format!("/api/person/{}/media/{}/detach",person_id.unwrap_or_default(),remove().unwrap_or_default()),method:Method::Post,body:None,onclose:move |_|remove.set(None),ondone:move |_|pager.reload(),p{{crate::i18n::t("Remove this media appearance from the person? The media file is kept.")}}}
+            crate::actions::ActionDialog{open:remove().is_some(),title:crate::i18n::t("Unmatch media from person?"),path:format!("/api/person/{}/media/{}/detach",person_id.unwrap_or_default(),remove().unwrap_or_default()),method:Method::Post,body:None,onclose:move |_|remove.set(None),ondone:move |_|ondetach.call(()),p{{crate::i18n::t("Remove this media appearance from the person? The media file is kept.")}}}
         }
 }
