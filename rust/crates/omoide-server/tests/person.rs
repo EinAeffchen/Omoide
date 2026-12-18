@@ -777,3 +777,116 @@ async fn appearance_filters_and_order_apply_before_paging() {
         assert!(f.get(&format!("{url}?{filter}")).await.0.is_client_error());
     }
 }
+
+/// Every unassigned face across all pages of `/api/faces/orphans`.
+async fn orphan_pages(f: &common::Fixture, sort_by: Option<&str>, limit: usize) -> Vec<i64> {
+    let mut items = Vec::new();
+    let mut cursor = None::<String>;
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..1000 {
+        let mut query = form_urlencoded::Serializer::new(String::new());
+        query.append_pair("limit", &limit.to_string());
+        if let Some(sort_by) = sort_by {
+            query.append_pair("sort_by", sort_by);
+        }
+        if let Some(cursor) = &cursor {
+            query.append_pair("cursor", cursor);
+        }
+        let (status, _, page) = f
+            .get(&format!("/api/faces/orphans?{}", query.finish()))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let page_ids = ids(&page);
+        assert!(page_ids.len() <= limit);
+        let page_ids_empty = page_ids.is_empty();
+        items.extend(page_ids);
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+        match &cursor {
+            Some(cursor) => {
+                assert!(!page_ids_empty, "cursor after an empty page");
+                assert!(seen.insert(cursor.clone()), "repeated orphans cursor");
+            }
+            None => return items,
+        }
+    }
+    panic!("orphans did not terminate");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn orphans_sort_by_capture_date_across_pages() {
+    let f = fixture().await;
+    // Unassigned faces whose IDs don't follow capture order. Media 1 to 4
+    // were captured on 1, 3, 2 and 4 January; 21 and 24 share media 3, so
+    // the face ID breaks the tie. Face 25 belongs to Ann and never shows.
+    f.exec(
+        "INSERT INTO face (id, media_id, person_id, thumbnail_path, bbox) VALUES \
+         (21, 3, NULL, 'faces/21.jpg', '[1, 2, 3, 4]'), \
+         (22, 1, NULL, 'faces/22.jpg', '[1, 2, 3, 4]'), \
+         (23, 4, NULL, 'faces/23.jpg', '[1, 2, 3, 4]'), \
+         (24, 3, NULL, 'faces/24.jpg', '[5, 6, 7, 8]'), \
+         (25, 1, 5, 'faces/25.jpg', '[5, 6, 7, 8]')",
+    )
+    .await;
+    let newest_added = [24, 23, 22, 21, 12];
+    let newest_photo = [23, 12, 24, 21, 22];
+    let oldest_photo = [22, 21, 24, 12, 23];
+    for limit in [1, 2, 48] {
+        assert_eq!(orphan_pages(&f, None, limit).await, newest_added);
+        assert_eq!(orphan_pages(&f, Some("id_desc"), limit).await, newest_added);
+        assert_eq!(
+            orphan_pages(&f, Some("date_desc"), limit).await,
+            newest_photo
+        );
+        assert_eq!(
+            orphan_pages(&f, Some("date_asc"), limit).await,
+            oldest_photo
+        );
+        // unknown orders keep the default, like a person's faces
+        assert_eq!(
+            orphan_pages(&f, Some("sideways"), limit).await,
+            newest_added
+        );
+    }
+
+    // a cursor only continues the order it came from; the default order
+    // keeps the untagged cursors of the Python API, so `id_desc` shares them
+    let next = |query: &'static str| {
+        let f = &f;
+        async move {
+            let (_, _, page) = f.get(&format!("/api/faces/orphans?limit=1{query}")).await;
+            page["next_cursor"].as_str().unwrap().to_owned()
+        }
+    };
+    let status = |sort_by: Option<&'static str>, cursor: String| {
+        let f = &f;
+        async move {
+            let mut query = form_urlencoded::Serializer::new(String::new());
+            if let Some(sort_by) = sort_by {
+                query.append_pair("sort_by", sort_by);
+            }
+            query.append_pair("cursor", &cursor);
+            let (status, _, page) = f
+                .get(&format!("/api/faces/orphans?{}", query.finish()))
+                .await;
+            let found = if status == StatusCode::OK {
+                ids(&page)
+            } else {
+                Vec::new()
+            };
+            (status, found)
+        }
+    };
+    let bad = StatusCode::BAD_REQUEST;
+    assert_eq!(
+        status(Some("date_desc"), next("&sort_by=date_asc").await)
+            .await
+            .0,
+        bad
+    );
+    assert_eq!(status(Some("date_desc"), next("").await).await.0, bad);
+    assert_eq!(status(None, next("&sort_by=date_desc").await).await.0, bad);
+    assert_eq!(
+        status(Some("id_desc"), next("").await).await,
+        (StatusCode::OK, newest_added[1..].to_vec())
+    );
+}
