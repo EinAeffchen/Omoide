@@ -314,6 +314,10 @@ Existing profiles can reuse databases, thumbnails, models and configuration with
 
 For building from source and platform prerequisites, see the [native build guide](rust/desktop/README.md) and [web build guide](rust/crates/omoide-web/README.md). Local Windows checks do not establish support on every machine.
 
+## Contributing
+
+If you use an AI agent to prepare a pull request, start with [AGENTS.md](AGENTS.md). It explains where to make changes, how to test with a disposable library and which checks to run before submitting.
+
 ## License
 
 [PolyForm Noncommercial License 1.0.0](LICENSE.md): free for personal, non-commercial use.
