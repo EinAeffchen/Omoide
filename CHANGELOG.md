@@ -7,6 +7,14 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Added
 
+### Changed
+
+### Fixed
+
+## [1.1.2] - 2026-12-18
+
+### Added
+
 - In a photo’s People tab, choose **Start face cleanup** to see names and unassigned faces on the photo. Select boxes to correct matches. If boxes are misplaced on older scans, try **Use original photo coordinates for older scans**. Hiding details or leaving the tab or photo switches the overlay off.
 - Pick people to include or exclude in media, scene and uploaded-image searches. Results must include everyone selected and exclude anyone on the exclusion list. Face matches and manual links both count. Scene filters use the people linked to the whole video.
 - People filters show IDs for unnamed people and people with the same name. Selecting someone for inclusion removes them from the exclusion choices and vice versa.
