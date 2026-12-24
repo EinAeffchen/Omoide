@@ -11,6 +11,8 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Fixed
 
+- Videos and GIFs with an odd width or height can now be converted to MP4, and such videos also play when Omoide converts them during playback. The encoder needs even sizes, so up to one row and one column of pixels is cut off.
+
 ## [1.1.3] - 2026-12-24
 
 ### Fixed
