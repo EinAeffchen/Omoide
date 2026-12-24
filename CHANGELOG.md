@@ -9,6 +9,8 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Changed
 
+- Configuration says why **Save configuration** is unavailable while tasks are queued or running.
+
 ### Fixed
 
 ## [1.1.3] - 2026-12-24
