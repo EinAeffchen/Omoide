@@ -11,6 +11,8 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Fixed
 
+- A person’s **Faces** no longer show an outdated list after faces were assigned or people merged, for example when you go back from a photo.
+
 ## [1.1.3] - 2026-12-24
 
 ### Fixed

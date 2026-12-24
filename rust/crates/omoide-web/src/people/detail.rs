@@ -41,6 +41,11 @@ fn PersonDetailRoute(id: i64) -> Element {
     let mut store = use_search_store();
     let events = crate::tasks::use_task_events(true);
     let mut revision = use_signal(|| 0_u64);
+    let reviews = use_context::<super::FaceReviewStore>();
+    let faces_changed = use_callback(move |()| {
+        reviews.faces_changed(&[]);
+        revision += 1;
+    });
     let version = events
         .snapshot
         .read()
@@ -188,15 +193,15 @@ fn PersonDetailRoute(id: i64) -> Element {
             Tabs{id:"person-tabs",label:crate::i18n::t("Person content tabs"),selected:tab(),options:vec![Choice::new("media",crate::i18n::tr("Media Appearances ({0})", &[("0", format!("{:}", person.appearance_count))])),Choice::new("faces",crate::i18n::t("Faces")),Choice::new("similar",crate::i18n::t("Similar People")),Choice::new("graph",crate::i18n::t("Relationship Graph")),Choice::new("timeline",crate::i18n::t("Timeline")),Choice::new("tags",crate::i18n::t("Tags"))],onchange:move |v|{pinned.set(None);tab.set(v);}}
             div{class:"person-tab",role:"tabpanel",match tab().as_str(){
                 "faces"=>rsx!{Tabs{id:"face-tabs",label:crate::i18n::t("Face tabs"),selected:face_tab(),options:vec![Choice::new("confirmed",{crate::i18n::t("Confirmed")}),Choice::new("suggested",{crate::i18n::t("Suggested")})],onchange:move |v|face_tab.set(v)}if pinned().is_some(){Button{variant:ButtonVariant::Quiet,onclick:move |_|pinned.set(None),{crate::i18n::t("Clear pinned media")}}}for face_key in [face_tab()]{FaceManager{key:"{face_key}",person_id:Some(id),suggested:face_tab()=="suggested",revision:revision(),pinned_media:pinned(),onchanged:move |_|revision+=1}}},
-                "similar"=>rsx!{SimilarPeople{id,threshold:settings().flatten().map(|s|s.face_recognition.person_merge_percent_similarity as f64),name:person.name.clone().filter(|n|!n.trim().is_empty()).unwrap_or_else(||"this person".into()),revision:revision(),onchanged:move |_|revision+=1}},
+                "similar"=>rsx!{SimilarPeople{id,threshold:settings().flatten().map(|s|s.face_recognition.person_merge_percent_similarity as f64),name:person.name.clone().filter(|n|!n.trim().is_empty()).unwrap_or_else(||"this person".into()),revision:revision(),onchanged:faces_changed}},
                 "graph"=>rsx!{PersonGraph{id,revision:revision()}},
-                "timeline"=>rsx!{PersonTimeline{id,revision:revision(),onchanged:move |_|revision+=1,onjump:move |media|{pinned.set(Some(media));face_tab.set("confirmed".into());tab.set("faces".into());}}},
+                "timeline"=>rsx!{PersonTimeline{id,revision:revision(),onchanged:faces_changed,onjump:move |media|{pinned.set(Some(media));face_tab.set("confirmed".into());tab.set("faces".into());}}},
                 "tags"=>rsx!{TagsEditor{owner:"person",id,tags:person.tags,onchange:move |_|revision+=1}},
-                _=>rsx!{PersonMedia{id,revision:revision(),onchanged:move |_|revision+=1}},
+                _=>rsx!{PersonMedia{id,revision:revision(),onchanged:faces_changed}},
             }}
         }
         ActionDialog{open:!action().is_empty(),title:match action().as_str(){"delete"=>crate::i18n::text("Delete person?"),"merge"=>crate::i18n::text("Merge person"),_=>crate::i18n::text("Export person media")},method,path,body,destructive:action()=="delete" || action()=="merge" || mode()=="move",valid:match action().as_str(){"merge"=>target().is_some(),"export"=>!destination.read().trim().is_empty() && (mode()=="copy" || acknowledged()),_=>true},onclose:move |_|action.set(String::new()),ondone:move |value:serde_json::Value|{
-            if action()=="delete"{store.person_favorites.write().remove(&id);nav.replace(Route::People{});}else if action()=="merge"{if let Some(id)=target(){nav.replace(Route::PersonDetail{id:id.to_string()});}}else{task.set(value["id"].as_str().map(str::to_owned));notice.set(Some(crate::i18n::text("Media export started. Progress is available under Tasks.").into()));events.refresh();}revision+=1;
+            if action()=="delete"{store.person_favorites.write().remove(&id);nav.replace(Route::People{});}else if action()=="merge"{if let Some(id)=target(){nav.replace(Route::PersonDetail{id:id.to_string()});}}else{task.set(value["id"].as_str().map(str::to_owned));notice.set(Some(crate::i18n::text("Media export started. Progress is available under Tasks.").into()));events.refresh();}faces_changed.call(());
         },
             if action()=="merge"{PersonChooser{choice:merge_choice,exclude:Some(id)}p{if let Some(c)=merge_choice(){{crate::i18n::tr("Merge this person into {0}. Faces and media move to {1}; this cannot be undone.", &[("0", c.name.to_string()), ("1", c.name.to_string())])}}else{{crate::i18n::t("Choose the person to merge this one into.")}}}}
             else if action()=="export"{TextField{id:"export-destination",label:crate::i18n::t("Destination folder"),value:destination(),oninput:move |v|destination.set(v)}crate::ui::DirectoryPickerButton{disabled:busy(),onselect:move |v|destination.set(v)}label{input{r#type:"radio",name:"export-mode",checked:mode()=="copy",onchange:move |_|{mode.set("copy".into());acknowledged.set(false);}}{crate::i18n::t("Copy media")}}label{input{r#type:"radio",name:"export-mode",checked:mode()=="move",onchange:move |_|mode.set("move".into())}{crate::i18n::t("Move media")}}if mode()=="move"{label{input{r#type:"checkbox",checked:acknowledged(),onchange:move |e|acknowledged.set(e.checked())}{crate::i18n::t("Move the original files to this folder.")}}}}

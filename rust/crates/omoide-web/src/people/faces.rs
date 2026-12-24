@@ -155,6 +155,13 @@ pub fn FaceManager(
             restore.set(false);
         }
     });
+    let faces_changed = {
+        let store = review_store.clone();
+        use_callback(move |ids: Vec<i64>| {
+            store.faces_changed(&ids);
+            onchanged.call(());
+        })
+    };
     use_drop(move || {
         review_store.reviews.borrow_mut().insert(
             review_key,
@@ -256,11 +263,11 @@ pub fn FaceManager(
                     // Undo returns faces to where they came from: this person,
                     // or unassigned. Suggestions come from several people.
                     undo.set((!suggested).then_some(UndoMove {
-                        ids,
+                        ids: ids.clone(),
                         back_to: person_id,
                         label,
                     }));
-                    onchanged.call(());
+                    faces_changed.call(ids);
                 }
                 Err(e) => error.set(Some(e.message)),
             }
@@ -297,7 +304,7 @@ pub fn FaceManager(
                 Ok(_) => {
                     hidden.write().retain(|id| !last.ids.contains(id));
                     undo.set(None);
-                    onchanged.call(());
+                    faces_changed.call(last.ids);
                 }
                 Err(e) => error.set(Some(e.message)),
             }
@@ -358,7 +365,7 @@ pub fn FaceManager(
             }}
         }
         ActionDialog{open:!action().is_empty(),title:match action().as_str(){"create_person"=>crate::i18n::text("Create New Person"),_=>crate::i18n::text("Delete Faces")},path,method,body,valid:action()!="create_person" || !name().trim().is_empty(),destructive:action()=="delete",onclose:move |_|action.set(String::new()),ondone:move |value:serde_json::Value|{
-                let ids=frozen();hidden.write().extend(ids.iter().copied());selected.write().retain(|id|!ids.contains(id));undo.set(None);onchanged.call(());
+                let ids=frozen();hidden.write().extend(ids.iter().copied());selected.write().retain(|id|!ids.contains(id));undo.set(None);faces_changed.call(ids);
                 if person_id.is_none() && action()=="create_person" && let Some(id)=value["id"].as_i64(){nav.push(Route::PersonDetail{id:id.to_string()});}},
             p{{crate::i18n::tr("{0} faces selected.", &[("0", format!("{:}", frozen.read().len()))])}}
             if action()=="create_person"{TextField{id:"new-person-name",label:crate::i18n::t("Person name"),value:name(),oninput:move |v|name.set(v)}}
