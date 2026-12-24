@@ -40,23 +40,9 @@ pub fn TaskControls() -> Element {
     let mut pending = use_signal(|| false);
     let mut notice = use_signal(|| None::<Notice>);
     let mut failure_id = use_signal(|| None::<String>);
-    let mut failure_open = use_signal(|| false);
     let mut observed_scan = use_signal(load_seen_scan);
     let mut scan_id = use_signal(|| None::<String>);
     let mut notified_scan = use_signal(|| None::<String>);
-    let mut failures = use_resource(move || {
-        let id = failure_id();
-        async move {
-            if let Some(id) = id {
-                let abort = RequestAbort::new();
-                api.task_failures(&id, abort.signal())
-                    .await
-                    .map(|entries| Some((id, entries)))
-            } else {
-                Ok(None)
-            }
-        }
-    });
     let mut scan_failures = use_resource(move || {
         let id = scan_id();
         async move {
@@ -151,10 +137,7 @@ pub fn TaskControls() -> Element {
             events.refresh_then(released);
         });
     });
-    let view = use_callback(move |id: String| {
-        failure_id.set(Some(id));
-        failure_open.set(true);
-    });
+    let view = use_callback(move |id: String| failure_id.set(Some(id)));
     let count = snapshot
         .active
         .iter()
@@ -166,12 +149,6 @@ pub fn TaskControls() -> Element {
         })
         .count();
     let disabled = pending() || snapshot.error.is_some() || !snapshot.initialized();
-    let entries = failures()
-        .and_then(Result::ok)
-        .flatten()
-        .filter(|(id, _)| failure_id().as_ref() == Some(id))
-        .map(|(_, entries)| entries)
-        .unwrap_or_default();
     let scan_entries = scan_failures()
         .and_then(Result::ok)
         .flatten()
@@ -220,15 +197,44 @@ pub fn TaskControls() -> Element {
             }
         }
         if !open() && let Some(value)=notice(){div{class:"tasks-notification",TaskNotice{value,onclose:move |_|notice.set(None),onview:view}}}
-        Dialog{open:failure_open(),title:crate::i18n::tr("Skipped Files ({0})", &[("0", format!("{:}", entries.len()))]),onclose:move |_|failure_open.set(false),
+        TaskFailures{task:failure_id}
+    }
+}
+
+/// The dialog listing what a task skipped or could not process; open while
+/// `task` holds an id.
+#[component]
+pub fn TaskFailures(mut task: Signal<Option<String>>) -> Element {
+    let api = use_context::<ApiClient>();
+    let mut failures = use_resource(move || {
+        let id = task();
+        async move {
+            if let Some(id) = id {
+                let abort = RequestAbort::new();
+                api.task_failures(&id, abort.signal())
+                    .await
+                    .map(|entries| Some((id, entries)))
+            } else {
+                Ok(None)
+            }
+        }
+    });
+    let entries = failures()
+        .and_then(Result::ok)
+        .flatten()
+        .filter(|(id, _)| task().as_ref() == Some(id))
+        .map(|(_, entries)| entries)
+        .unwrap_or_default();
+    rsx! {
+        Dialog{open:task().is_some(),title:crate::i18n::tr("Skipped Files ({0})", &[("0", format!("{:}", entries.len()))]),onclose:move |_|task.set(None),
             if failures.pending(){p{role:"status",{crate::i18n::t("Loading skipped files…")}}}
             if let Some(Err(error))=failures(){div{role:"alert",p{{crate::i18n::tr("Could not load failure details: {0}", &[("0", format!("{:}", error))])}}Button{onclick:move |_|failures.restart(),{crate::i18n::t("Retry failure details")}}}}
             else if !failures.pending(){
                 if entries.is_empty(){p{{crate::i18n::t("No failures recorded for this task.")}}}
                 ul{class:"task-failures",for (index,entry) in entries.into_iter().enumerate(){li{key:"{index}",p{class:"task-file","{entry.path}"}p{class:"task-muted",{crate::i18n::t(&entry.reason)}}}}}
             }
-            if let Some(id)=failure_id(){p{class:"task-muted task-file",{crate::i18n::tr("Task: {0}", &[("0", id.to_string())])}}}
-            div{class:"ui-dialog-actions",Button{onclick:move |_|failure_open.set(false),{crate::i18n::t("Close")}}}
+            if let Some(id)=task(){p{class:"task-muted task-file",{crate::i18n::tr("Task: {0}", &[("0", id.to_string())])}}}
+            div{class:"ui-dialog-actions",Button{onclick:move |_|task.set(None),{crate::i18n::t("Close")}}}
         }
     }
 }

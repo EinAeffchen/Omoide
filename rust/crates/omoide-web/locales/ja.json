@@ -1215,6 +1215,7 @@
   "Build or switch index": "インデックスを作成または切り替え",
   "Building the index can take a long time. Search keeps using the current index until the new index is ready.": "インデックスの作成には時間がかかることがあります。新しいインデックスの準備ができるまで、検索は現在のインデックスを使用します。",
   "CLIP build for {0}: {1}. See Tasks for progress and controls.": "{0}のCLIP作成: {1}。進行状況と操作は「タスク」で確認できます。",
+  "CLIP build for {0} failed. Finished files are kept: fix the problems listed under {1}, then build this model again.": "{0}のCLIP作成に失敗しました。完了したファイルは保持されます。「{1}」に表示される問題を解決してから、このモデルをもう一度作成してください。",
   "CLIP build queued. Follow its progress in Tasks.": "CLIPの作成を待機列に追加しました。進行状況は「タスク」で確認できます。",
   "CLIP index selected.": "CLIPインデックスを選択しました。",
   "CLIP model": "CLIPモデル",

@@ -1215,6 +1215,7 @@
   "Build or switch index": "Index erstellen oder wechseln",
   "Building the index can take a long time. Search keeps using the current index until the new index is ready.": "Das Erstellen des Index kann lange dauern. Die Suche verwendet den aktuellen Index, bis der neue fertig ist.",
   "CLIP build for {0}: {1}. See Tasks for progress and controls.": "CLIP-Aufbau für {0}: {1}. Fortschritt und Steuerung findest du unter Aufgaben.",
+  "CLIP build for {0} failed. Finished files are kept: fix the problems listed under {1}, then build this model again.": "CLIP-Aufbau für {0} fehlgeschlagen. Fertige Dateien bleiben erhalten: Behebe die unter „{1}“ aufgeführten Probleme und erstelle dieses Modell dann erneut.",
   "CLIP build queued. Follow its progress in Tasks.": "CLIP-Aufbau eingereiht. Den Fortschritt siehst du unter Aufgaben.",
   "CLIP index selected.": "CLIP-Index ausgewählt.",
   "CLIP model": "CLIP-Modell",

@@ -11,6 +11,8 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Fixed
 
+- When a CLIP model build fails, **Configuration → AI** now lists the files and reasons under **View failures** and explains how to continue. The log names them too.
+
 ## [1.1.3] - 2026-12-24
 
 ### Fixed

@@ -2,7 +2,7 @@
 mod model;
 mod panel;
 pub use model::TaskSnapshot;
-pub use panel::TaskControls;
+pub use panel::{TaskControls, TaskFailures};
 
 use crate::api::ApiClient;
 use dioxus::prelude::*;
