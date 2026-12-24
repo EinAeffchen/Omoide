@@ -11,6 +11,8 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Fixed
 
+- On macOS, CoreML now runs only in the desktop app with the GPU setting on. Before, it also ran with the setting off and in the server, where it could fail ViT-L-14 searches and indexing and leave large model copies in the temporary folder.
+
 ## [1.1.3] - 2026-12-24
 
 ### Fixed

@@ -25,7 +25,7 @@ use std::sync::OnceLock;
 use ort::environment::Environment;
 use ort::ep::{self, ExecutionProvider, ExecutionProviderDispatch};
 use ort::session::Session;
-use ort::session::builder::SessionBuilder;
+use ort::session::builder::{AutoDevicePolicy, SessionBuilder};
 use ort::value::{TensorElementType, ValueType};
 
 use crate::MlError;
@@ -361,7 +361,11 @@ fn build(
     providers: &[&'static str],
     options: &SessionOptions,
 ) -> Result<(Session, Vec<&'static str>), MlError> {
-    let mut builder: SessionBuilder = Session::builder(environment()?)?;
+    // Only the providers registered below may run. `ort` otherwise lets ONNX
+    // Runtime pick by itself, which adds CoreML on macOS even with the GPU setting off.
+    let mut builder: SessionBuilder = Session::builder(environment()?)?
+        .with_auto_device(AutoDevicePolicy::PreferCPU)
+        .map_err(ort::Error::from)?;
     if providers == [CPU_PROVIDER] {
         // Several models stay resident while the same task thread decodes and
         // resizes photos. Idle inference workers should sleep instead of
@@ -536,5 +540,35 @@ mod tests {
     fn uncovered_axis_skips_tensorrt() {
         let inputs = [input("input.1", &[Some(1), Some(3), None, None])];
         assert!(profiles_for(&inputs, &SessionOptions::default()).is_err());
+    }
+
+    /// CoreML writes a converted copy of the model, named after the process,
+    /// to the temp folder for every session it takes part in.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cpu_session_does_not_use_coreml() {
+        // One Relu on a float x[4].
+        const RELU: &[u8] =
+            b"\x08\x08\x42\x02\x10\x0d\x3a\x33\x0a\x0c\x0a\x01x\x12\x01y\x22\x04Relu\
+            \x12\x01g\x5a\x0f\x0a\x01x\x12\x0a\x0a\x08\x08\x01\x12\x04\x0a\x02\x08\x04\
+            \x62\x0f\x0a\x01y\x12\x0a\x0a\x08\x08\x01\x12\x04\x0a\x02\x08\x04";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("relu.onnx");
+        std::fs::write(&path, RELU).unwrap();
+
+        let _session = create_session(&path, false).unwrap();
+
+        // CoreML ignores TMPDIR, `std::env::temp_dir` does not.
+        let temp = std::process::Command::new("getconf")
+            .arg("DARWIN_USER_TEMP_DIR")
+            .output()
+            .unwrap();
+        let temp = String::from_utf8(temp.stdout).unwrap();
+        let ours = format!("-{}-", std::process::id());
+        let copied = std::fs::read_dir(temp.trim()).unwrap().any(|entry| {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            name.starts_with("onnxruntime-") && name.contains(&ours)
+        });
+        assert!(!copied, "CoreML converted the model");
     }
 }
