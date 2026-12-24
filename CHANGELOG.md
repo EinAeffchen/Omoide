@@ -11,6 +11,10 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Fixed
 
+## [1.1.3] - 2026-12-24
+
+### Fixed
+
 - **Newest photo** and **Oldest photo** on **Unassigned Faces** now sort faces by capture date, including faces loaded while scrolling.
 
 ## [1.1.2] - 2026-12-18
