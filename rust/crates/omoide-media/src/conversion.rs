@@ -19,8 +19,18 @@ const PLAYABLE_AUDIO_CODECS: [&str; 5] = ["aac", "mp3", "opus", "vorbis", "flac"
 const PLAYABLE_CONTAINERS: [&str; 5] = [".mp4", ".m4v", ".mov", ".webm", ".mkv"];
 
 /// Shared by file conversion and streaming so both produce the same output.
-const OUTPUT_ARGS: [&str; 8] = [
-    "-map", "0:v:0", "-map", "0:a:0?", "-pix_fmt", "yuv420p", "-c:a", "aac",
+/// libx264 refuses odd sizes, so the crop drops the last column or row there.
+const OUTPUT_ARGS: [&str; 10] = [
+    "-map",
+    "0:v:0",
+    "-map",
+    "0:a:0?",
+    "-vf",
+    "crop=trunc(iw/2)*2:trunc(ih/2)*2",
+    "-pix_fmt",
+    "yuv420p",
+    "-c:a",
+    "aac",
 ];
 
 /// `ConversionError` and the `PermissionError`/`OSError`s the tasks catch;
@@ -373,6 +383,35 @@ mod tests {
         let cancelled = dir.path().join("out/2.mp4");
         assert!(convert_file(Some(&ffmpeg), &broken, &source, &cancelled, None, &|| true).is_err());
         assert!(!cancelled.exists());
+    }
+
+    #[test]
+    fn odd_sizes_are_converted_and_streamed() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(ffmpeg) = crate::ffmpeg::which("ffmpeg") else {
+            return;
+        };
+        let odd = dir.path().join("odd.gif");
+        let status = std::process::Command::new(&ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"])
+            .arg("testsrc=s=65x49:r=10:d=1")
+            .arg(&odd)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(video_size(&odd), (65, 49));
+
+        let target = dir.path().join("out/1.mp4");
+        let software = AccelConfig::default();
+        convert_file(Some(&ffmpeg), &software, &odd, &target, None, &|| false).unwrap();
+        assert_eq!(video_size(&target), (64, 48));
+
+        let mut streamed = Vec::new();
+        stream_converted(Some(&ffmpeg), &odd, 0.0)
+            .unwrap()
+            .read_to_end(&mut streamed)
+            .unwrap();
+        assert!(!streamed.is_empty());
     }
 
     /// L2: real conversions with the encoder the probe selects on this host;
