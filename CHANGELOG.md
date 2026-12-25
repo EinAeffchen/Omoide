@@ -9,9 +9,12 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Changed
 
+- Configuration says why **Save configuration** is unavailable while tasks are queued or running.
+- On macOS, CoreML now runs only in the desktop app with the GPU setting on. Before, it also ran with the setting off and in the server, where it could fail ViT-L-14 searches and indexing and leave large model copies in the temporary folder.
+
 ### Fixed
 
-- On macOS, CoreML now runs only in the desktop app with the GPU setting on. Before, it also ran with the setting off and in the server, where it could fail ViT-L-14 searches and indexing and leave large model copies in the temporary folder.
+- Find Duplicates only matches videos whose lengths are within half a second of each other, so a slow-motion copy is no longer grouped with its original. The next run also regroups stored groups that mix lengths. The Duplicates page shows each video’s length.
 
 ## [1.1.3] - 2026-12-24
 

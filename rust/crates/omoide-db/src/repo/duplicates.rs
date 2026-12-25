@@ -93,10 +93,10 @@ pub async fn media_by_ids(
         .await
 }
 
-/// Videos with a hash (`id`, `phash`), derived ones included.
-pub async fn video_hashes(c: &mut SqliteConnection) -> sqlx::Result<Vec<(i64, String)>> {
+/// Videos with a hash (`id`, `phash`, `duration`), derived ones included.
+pub async fn video_hashes(c: &mut SqliteConnection) -> sqlx::Result<Vec<(i64, String, f64)>> {
     sqlx::query_as(
-        "SELECT id, phash FROM media \
+        "SELECT id, phash, duration FROM media \
           WHERE duration IS NOT NULL AND phash IS NOT NULL AND length(phash) > 0",
     )
     .fetch_all(c)
@@ -157,6 +157,21 @@ pub async fn create_or_update_group(
         .execute(&mut *c)
         .await?;
     }
+    Ok(())
+}
+
+/// Empties the groups whose videos, sorted by length, have a gap of more than
+/// `limit` seconds. Their rows stay, so that no new group gets an id an open
+/// page may still act on.
+pub async fn empty_mixed_length_groups(c: &mut SqliteConnection, limit: f64) -> sqlx::Result<()> {
+    sqlx::query(
+        "DELETE FROM duplicatemedia WHERE group_id IN (SELECT group_id FROM (SELECT group_id, \
+          duration - lag(duration) OVER (PARTITION BY group_id ORDER BY duration) AS gap \
+          FROM duplicatemedia JOIN media ON media.id = duplicatemedia.media_id) WHERE gap > ?)",
+    )
+    .bind(limit)
+    .execute(c)
+    .await?;
     Ok(())
 }
 
