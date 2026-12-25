@@ -9,9 +9,12 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Changed
 
+- When a CLIP model build fails, **Configuration → AI** now lists the files and reasons under **View failures** and explains how to continue. The log names them too.
+- Configuration says why **Save configuration** is unavailable while tasks are queued or running.
+
 ### Fixed
 
-- When a CLIP model build fails, **Configuration → AI** now lists the files and reasons under **View failures** and explains how to continue. The log names them too.
+- Find Duplicates only matches videos whose lengths are within half a second of each other, so a slow-motion copy is no longer grouped with its original. The next run also regroups stored groups that mix lengths. The Duplicates page shows each video’s length.
 
 ## [1.1.3] - 2026-12-24
 

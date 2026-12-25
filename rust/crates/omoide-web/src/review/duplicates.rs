@@ -4,7 +4,7 @@ use crate::{
     api::{Method, Query},
     config::RuntimeConfig,
     data::{use_paged, use_read},
-    library::{preference, save_preference},
+    library::{duration_label, preference, save_preference},
     ui::{Button, ButtonVariant, Choice, InfiniteList, Select},
 };
 use dioxus::prelude::*;
@@ -76,7 +76,7 @@ fn DuplicateGroupCard(
     rsx! {section{class:"duplicate-group",aria_label:crate::i18n::tr("Duplicate group {0}", &[("0", format!("{:}", id))]),h2{{crate::i18n::tr("Group {0} ({1} items)", &[("0", format!("{:}", id)), ("1", format!("{:}", group.items.len()))])}}
             if !config.presentation_mode{div{class:"library-toolbar",for (key,label) in [("DELETE_FILES",{crate::i18n::t("Keep Master, Delete Rest (Files)")}),("DELETE_RECORDS",{crate::i18n::t("Keep Master, Delete Rest (Records)")}),("BLACKLIST_RECORDS",{crate::i18n::t("Keep Master, Blacklist Rest")}),("MARK_NOT_DUPLICATE",{crate::i18n::t("Keep All, Not Duplicates")})]{Button{variant:if key=="DELETE_FILES"{ButtonVariant::Danger}else{ButtonVariant::Secondary},disabled:group.items.is_empty(),onclick:move |_|{frozen_master.set(master());frozen_action.set(key.into());action.set(key.into());},"{label}"}}}}
             if !notice().is_empty(){p{role:"status","{notice}"}}
-            div{class:"review-grid",for media in group.items{ReviewTile{key:"{media.id}",media:media.clone(),selected:master()==Some(media.id),ontoggle:move |id|master.set(Some(id)),radio_group:Some(format!("master-{id}")),ids:ids.clone(),caption:format!("{}×{} · {}",media.width.unwrap_or_default(),media.height.unwrap_or_default(),bytes(media.size.unwrap_or_default()))}}}
+            div{class:"review-grid",for media in group.items{ReviewTile{key:"{media.id}",media:media.clone(),selected:master()==Some(media.id),ontoggle:move |id|master.set(Some(id)),radio_group:Some(format!("master-{id}")),ids:ids.clone(),caption:format!("{}×{} · {}{}",media.width.unwrap_or_default(),media.height.unwrap_or_default(),media.duration.map(|v|format!("{} · ",duration_label(v))).unwrap_or_default(),bytes(media.size.unwrap_or_default()))}}}
             ActionDialog{open:!action().is_empty(),title:crate::i18n::t("Resolve duplicate group?"),path:"/api/duplicates/resolve",method:Method::Post,body:Some(json!({"group_id":id,"action":frozen_action(),"master_media_id":if frozen_action()=="MARK_NOT_DUPLICATE"{None}else{frozen_master()}})),valid:frozen_action()=="MARK_NOT_DUPLICATE" || frozen_master().is_some(),destructive:frozen_action()!="MARK_NOT_DUPLICATE",onclose:move |_|action.set(String::new()),ondone:move |value:serde_json::Value|{if let Some(message)=resolve_notice(&value){notice.set(message);}
     if frozen_action()!="MARK_NOT_DUPLICATE"{invalidate.call(());}onresolved.call(value);},
                 if frozen_action()=="MARK_NOT_DUPLICATE"{p{{crate::i18n::t("Keep every file and remember that this group is not duplicates?")}}}else{p{{crate::i18n::tr("Keep master media {0}.", &[("0", format!("{:}", frozen_master().unwrap_or_default()))])}}p{match frozen_action().as_str(){"DELETE_FILES"=>crate::i18n::text("Permanently delete the other writable files and their records. Read-only files are skipped."),"DELETE_RECORDS"=>crate::i18n::text("Remove the other records. Files stay on disk and may be imported again."),_=>crate::i18n::text("Remove the other records and blacklist their paths. Files stay on disk.")}}p{{crate::i18n::t("This cannot be undone.")}}}
