@@ -5,6 +5,7 @@
 //! Missing perceptual hashes are generated first. Then media sharing a
 //! hash form groups (images and videos apart, ignored pairs split), and
 //! videos whose hashes differ by at most `threshold` bits are grouped too.
+//! Videos are only linked when they have the same length.
 //! With `duplicate_auto_handling` other than `keep`, every group keeps one
 //! media by `duplicate_auto_keep_rule` and removes, blacklists or deletes
 //! the others instead of being stored.
@@ -27,6 +28,14 @@ use std::path::Path;
 
 /// `generate_hashes`' batch size.
 const HASH_BATCH: i64 = 10;
+
+/// How far, in seconds, the lengths of two copies of a video may differ. Not
+/// zero: GIF conversion and containers round the length a little.
+const LENGTH_TOLERANCE: f64 = 0.5;
+
+fn same_length(a: f64, b: f64) -> bool {
+    (a - b).abs() <= LENGTH_TOLERANCE
+}
 
 /// `imagehash.hex_to_hash`: the bits of a hex string as a
 /// `sqrt(4·len)`-wide matrix (flattened). `None` where Python raises
@@ -386,6 +395,9 @@ fn find_groups(
     task_id: &str,
     threshold: i64,
 ) -> Result<(), TaskError> {
+    // Groups stored before lengths were compared; the passes below group
+    // what belongs together again.
+    s.tx(|c| Box::pin(repo::empty_mixed_length_groups(c, LENGTH_TOLERANCE)))?;
     let ignored: HashSet<(i64, i64)> = s
         .run(|c| Box::pin(repo::ignored_pairs(c)))?
         .into_iter()
@@ -401,15 +413,17 @@ fn find_groups(
     for phash in &hashes {
         let h = phash.clone();
         let items = s.run(move |c| Box::pin(async move { repo::media_with_hash(c, &h).await }))?;
-        let by_kind = |video: bool| -> Vec<i64> {
+        let by_kind = |video: bool| -> (Vec<i64>, Vec<f64>) {
             items
                 .iter()
                 .filter(|m| m.duration.is_some() == video)
-                .map(|m| m.id)
-                .collect()
+                .map(|m| (m.id, m.duration.unwrap_or_default()))
+                .unzip()
         };
-        for ids in [by_kind(false), by_kind(true)] {
-            let groups = components(&ids, |i, j| !ignored.contains(&pair_key(ids[i], ids[j])));
+        for (ids, lengths) in [by_kind(false), by_kind(true)] {
+            let groups = components(&ids, |i, j| {
+                same_length(lengths[i], lengths[j]) && !ignored.contains(&pair_key(ids[i], ids[j]))
+            });
             for group in groups {
                 let members: Vec<DuplicateCandidate> = group
                     .iter()
@@ -433,10 +447,10 @@ fn find_groups(
 
     let mut near_groups = 0;
     if threshold > 0 {
-        let videos: Vec<(i64, Vec<bool>)> = s
+        let videos: Vec<(i64, Vec<bool>, f64)> = s
             .run(|c| Box::pin(repo::video_hashes(c)))?
             .into_iter()
-            .filter_map(|(id, h)| hex_to_hash(&h).map(|bits| (id, bits)))
+            .filter_map(|(id, h, length)| hex_to_hash(&h).map(|bits| (id, bits, length)))
             .collect();
         if videos.len() > 1 {
             let before = processed;
@@ -447,13 +461,14 @@ fn find_groups(
                 );
                 return Ok(());
             }
-            let ids: Vec<i64> = videos.iter().map(|(id, _)| *id).collect();
+            let ids: Vec<i64> = videos.iter().map(|(id, ..)| *id).collect();
             // Python checks the cancel after each row of the pair loop.
             let mut links: Vec<Vec<usize>> = vec![Vec::new(); videos.len()];
             for i in 0..videos.len() {
                 for j in i + 1..videos.len() {
-                    let close =
-                        hamming(&videos[i].1, &videos[j].1).is_some_and(|d| d as i64 <= threshold);
+                    let close = same_length(videos[i].2, videos[j].2)
+                        && hamming(&videos[i].1, &videos[j].1)
+                            .is_some_and(|d| d as i64 <= threshold);
                     if close && !ignored.contains(&pair_key(ids[i], ids[j])) {
                         links[i].push(j);
                     }
