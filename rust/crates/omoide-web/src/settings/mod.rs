@@ -94,6 +94,8 @@ fn ConfigurationForm() -> Element {
         .as_ref()
         .is_some_and(|path| !active_profile.read().is_empty() && path != &active_profile());
     let tasks_blocked = events.snapshot.read().blocks_profile_changes();
+    let tasks_unknown = events.snapshot.read().error.is_some();
+    let tasks_loaded = events.snapshot.read().initialized();
     let save = use_callback(move |_| {
         if *busy.peek() || !errors.peek().is_empty() {
             return;
@@ -221,7 +223,10 @@ fn ConfigurationForm() -> Element {
                     },
                 }}
                 if !errors.read().is_empty(){p{role:"alert",{crate::i18n::t("Correct invalid fields before saving.")}}}
-                div{class:"settings-save",Button{loading:busy(),disabled:!errors.read().is_empty() || tasks_blocked,onclick:move |_|save.call(()),{crate::i18n::t("Save configuration")}}Button{variant:ButtonVariant::Quiet,disabled:busy(),onclick:move |_|{draft.set(saved());errors.write().clear();acknowledged.write().clear();error.set(None);revision+=1;},{crate::i18n::t("Reset changes")}}}
+                div{class:"settings-save",
+                    if tasks_unknown{p{class:"settings-blocked",role:"status",{crate::i18n::t("Profile changes are unavailable while processing is active or task status is unknown.")}}}
+                    else if tasks_blocked && tasks_loaded{p{class:"settings-blocked",role:"status",{crate::i18n::t("Configuration changes are blocked while tasks are queued or active, or another update is in progress. Wait for it to finish and retry.")}}}
+                    Button{loading:busy(),disabled:!errors.read().is_empty() || tasks_blocked,onclick:move |_|save.call(()),{crate::i18n::t("Save configuration")}}Button{variant:ButtonVariant::Quiet,disabled:busy(),onclick:move |_|{draft.set(saved());errors.write().clear();acknowledged.write().clear();error.set(None);revision+=1;},{crate::i18n::t("Reset changes")}}}
             }
         }
     }}

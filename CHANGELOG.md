@@ -9,6 +9,8 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Changed
 
+- Configuration says why **Save configuration** is unavailable while tasks are queued or running.
+
 ### Fixed
 
 - Find Duplicates only matches videos whose lengths are within half a second of each other, so a slow-motion copy is no longer grouped with its original. The next run also regroups stored groups that mix lengths. The Duplicates page shows each video’s length.
