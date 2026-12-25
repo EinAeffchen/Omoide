@@ -1,7 +1,7 @@
 use crate::api::{ApiClient, Method, Query};
 use crate::data::use_read;
 use crate::i18n::{t, tr};
-use crate::tasks::use_task_events;
+use crate::tasks::{TaskFailures, use_task_events};
 use crate::ui::{Button, ButtonVariant, Choice, Select, TextField};
 use dioxus::prelude::*;
 use omoide_types::{AiSettings, ClipModel};
@@ -61,6 +61,7 @@ struct Catalog {
 
 #[derive(Clone, Deserialize)]
 struct Pending {
+    id: String,
     model: String,
     status: String,
 }
@@ -138,6 +139,7 @@ pub(super) fn ClipSettings(blocked: bool) -> Element {
     let mut busy = use_signal(|| false);
     let mut message = use_signal(|| None::<String>);
     let mut error = use_signal(|| None::<String>);
+    let mut failures = use_signal(|| None::<String>);
     let Some(catalog) = remote() else {
         return rsx! {p{role:"status",{t("Loading CLIP models…")}}};
     };
@@ -238,7 +240,14 @@ pub(super) fn ClipSettings(blocked: bool) -> Element {
                 p{class:"setting-help",{tr("OMOIDE_AI__CLIP_MODEL selects {0} for this deployment. A build must finish before the model can become active.", &[("0",name)])}}
             }
             if let Some(job)=catalog.pending {
-                p{role:"status",{tr("CLIP build for {0}: {1}. See Tasks for progress and controls.", &[("0",job.model),("1",t(&job.status))])}}
+                if job.status == "failed" {
+                    div{class:"task-warning",role:"alert",
+                        p{{tr("CLIP build for {0} failed. Finished files are kept: fix the problems listed under {1}, then build this model again.", &[("0",job.model),("1",t("View failures"))])}}
+                        Button{variant:ButtonVariant::Quiet,onclick:move |_|failures.set(Some(job.id.clone())),{t("View failures")}}
+                    }
+                } else {
+                    p{role:"status",{tr("CLIP build for {0}: {1}. See Tasks for progress and controls.", &[("0",job.model),("1",t(&job.status))])}}
+                }
             }
             if let Some(pages)=catalog.freed_pages {
                 p{role:"status",{tr("SQLite freed {0} pages for reuse inside the profile database. The database file may stay the same size.", &[("0",pages.to_string())])}}
@@ -279,6 +288,7 @@ pub(super) fn ClipSettings(blocked: bool) -> Element {
                     }
                 }
             }
+            TaskFailures{task:failures}
         }
     }
 }

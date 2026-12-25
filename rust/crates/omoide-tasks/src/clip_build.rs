@@ -151,7 +151,7 @@ fn build(s: &mut Session, ctx: &Context, task: &str) -> Result<(), TaskError> {
         }
         if failed {
             return Err(TaskError::Failed(
-                "Some sources could not be embedded. Check Tasks for details and retry the build."
+                "Some sources could not be embedded. Check Configuration → AI for details and retry the build."
                     .into(),
             ));
         }
@@ -161,6 +161,7 @@ fn build(s: &mut Session, ctx: &Context, task: &str) -> Result<(), TaskError> {
 }
 
 fn save_failure(s: &mut Session, task: &str, path: &str, reason: &str) -> Result<(), TaskError> {
+    tracing::warn!("CLIP build failed for {path}: {reason}");
     let (id, path, reason) = (task.to_owned(), path.to_owned(), reason.to_owned());
     s.run(move |c| {
         Box::pin(async move { clip_index::build_failure(c, &id, &path, &reason).await })
