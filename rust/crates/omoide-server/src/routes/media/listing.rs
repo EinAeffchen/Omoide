@@ -9,7 +9,7 @@ use axum::extract::{RawQuery, State};
 use serde::Serialize;
 use sqlx::{QueryBuilder, Sqlite};
 
-use super::folders::normalize_relative_path;
+use super::folders::{RELATIVE_PATH, normalize_relative_path};
 use crate::error::ApiResult;
 use crate::models::{CursorPage, MediaPreview, MediaPreviewRow, PREVIEW_COLUMNS};
 use crate::pagination::{KeyKind, Page, SortKey, paginate};
@@ -220,7 +220,7 @@ pub async fn list_media(
         if let Some(model) = &camera_model {
             q.push(" AND exifdata.model = ").push_bind(model.clone());
         }
-        let path = "replace(media.path, '\\', '/')";
+        let path = RELATIVE_PATH;
         if let Some(folder) = &normalized_folder {
             if !folder.is_empty() {
                 let prefix = format!("{folder}/");

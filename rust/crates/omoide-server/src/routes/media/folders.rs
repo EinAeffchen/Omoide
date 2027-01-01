@@ -65,6 +65,10 @@ pub struct MediaFolderListing {
     pub breadcrumbs: Vec<MediaFolderBreadcrumb>,
 }
 
+/// The stored path in the form of [`normalize_relative_path`]: forward
+/// slashes, no leading one.
+pub const RELATIVE_PATH: &str = "ltrim(replace(media.path, '\\', '/'), '/')";
+
 /// `GET /api/media/folders?parent=&preview_limit=`.
 pub async fn list_media_folders(
     State(state): State<Arc<AppState>>,
@@ -84,9 +88,9 @@ pub async fn list_media_folders(
         .collect();
 
     // The SQL SQLAlchemy builds for the route (literals inlined).
-    let np = "replace(media.path, '\\', '/')";
+    let np = RELATIVE_PATH;
     let (where_parent, rel) = if normalized_parent.is_empty() {
-        (String::new(), format!("ltrim({np}, '/')"))
+        (String::new(), np.to_owned())
     } else {
         (
             format!("{np} LIKE ? AND "),

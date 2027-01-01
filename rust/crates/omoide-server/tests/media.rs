@@ -269,6 +269,25 @@ async fn folders_browse_the_stored_paths() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn folders_browse_paths_with_a_leading_slash() {
+    let f = fixture().await;
+    f.exec("UPDATE media SET path = replace(replace(path, 'D:\\lib', '/media'), '\\', '/')")
+        .await;
+    let (_, _, root) = f.get("/api/media/folders").await;
+    assert_eq!(root["folders"][0]["path"], "media");
+    let (_, _, media) = f.get("/api/media/folders?parent=media").await;
+    assert_eq!(media["direct_media_count"], 1);
+    assert_eq!(media["folders"][0]["path"], "media/a");
+    assert_eq!(media["folders"][1]["path"], "media/b");
+    for folder in ["media/b", "/media/b"] {
+        let uri = format!("/api/media/?folder={folder}");
+        assert_eq!(ids(&f.get(&uri).await.2), [3], "{folder}");
+    }
+    let uri = "/api/media/?folder=media&recursive=false";
+    assert_eq!(ids(&f.get(uri).await.2), [4]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn detail_favorite_and_delete() {
     let f = fixture().await;
     let (status, _, detail) = f.get("/api/media/2").await;
