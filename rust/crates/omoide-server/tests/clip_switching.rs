@@ -5,7 +5,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
-use omoide_config::{AppSettings, ClipModel, RuntimeEnv};
+use omoide_config::{AppSettings, ClipModel, MediaDirectory, RuntimeEnv};
 use omoide_db::clip_index::{self, Index};
 use omoide_db::repo::{embeddings, tasks};
 use omoide_server::AppState;
@@ -32,6 +32,10 @@ impl Profile {
         let mut settings = AppSettings::default();
         settings.general.data_dir = dir.path().to_owned();
         settings.general.config_dir = cache.unwrap_or_else(|| dir.path().join("config"));
+        settings.general.media_dirs = vec![MediaDirectory {
+            path: dir.path().join("media"),
+            read_only: false,
+        }];
         for model in ClipModel::ALL {
             settings.ai.set_search_override(model, cutoff);
         }
@@ -206,6 +210,82 @@ async fn recovery_requires_confirmation_and_cancel_keeps_the_active_index() {
     assert_eq!(catalog["active"], json!(original));
     assert_eq!(catalog["pending"]["status"], "cancelled");
     pool.close().await;
+}
+
+/// A cached export that loads but cannot embed, for builds with no file to read.
+fn stub_export(model: ClipModel, models_dir: &Path) {
+    // ONNX: one Identity node from `x` to `y`, both float[1].
+    let onnx: &[u8] = b"\x08\x08\x3a\x37\x0a\x10\x0a\x01x\x12\x01y\x22\x08Identity\x12\x01g\
+        \x5a\x0f\x0a\x01x\x12\x0a\x0a\x08\x08\x01\x12\x04\x0a\x02\x08\x01\
+        \x62\x0f\x0a\x01y\x12\x0a\x0a\x08\x08\x01\x12\x04\x0a\x02\x08\x01\
+        \x42\x02\x10\x0d";
+    let config = json!({"embed_dim": model.embedding_size()}).to_string();
+    let files: [(&str, &[u8]); 6] = [
+        ("config.json", config.as_bytes()),
+        ("visual/model.onnx", onnx),
+        (
+            "visual/preprocess_cfg.json",
+            br#"{"size":[1,1],"mean":[0,0,0],"std":[1,1,1]}"#,
+        ),
+        ("textual/model.onnx", onnx),
+        (
+            "textual/tokenizer.json",
+            br#"{"model":{"type":"WordLevel","vocab":{},"unk_token":""},"added_tokens":[]}"#,
+        ),
+        ("textual/tokenizer_config.json", b"{}"),
+    ];
+    let dir = omoide_ml::clip::index_model_dir(model, models_dir);
+    let mut sizes = serde_json::Map::new();
+    for (name, bytes) in files {
+        std::fs::create_dir_all(dir.join(name).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(name), bytes).unwrap();
+        sizes.insert(name.into(), json!(bytes.len()));
+    }
+    // With every listed file at its size, nothing is downloaded.
+    std::fs::write(dir.join(".complete"), Value::Object(sizes).to_string()).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn build_marks_a_deleted_file_missing_only_if_its_media_folder_has_files() {
+    let f = Profile::new(None).await;
+    f.initialize().await;
+    let model = ClipModel::VitB32;
+    stub_export(model, &f.state.settings().general.models_dir());
+    let folder = f._dir.path().join("media");
+    std::fs::create_dir_all(folder.join("videos")).unwrap();
+    std::fs::write(folder.join("videos/kept.mp4"), b"mp4").unwrap();
+    let folder = folder.join("photos");
+    std::fs::create_dir(&folder).unwrap();
+    f.media(1, &folder.join("deleted.jpg"), None).await;
+    let missing = || async {
+        sqlx::query_scalar::<_, bool>("SELECT missing_since IS NOT NULL FROM media WHERE id=1")
+            .fetch_one(&f.state.pool())
+            .await
+            .unwrap()
+    };
+
+    // An empty mount point below the media folder, like an unmounted drive.
+    let (_, job) = f.model(model, false, false).await;
+    let failed = job["task_id"].as_str().unwrap();
+    f.task(failed, "failed").await;
+    let (_, errors) = f
+        .json("GET", &format!("/api/tasks/{failed}/failures"), Value::Null)
+        .await;
+    assert!(
+        errors[0]["path"].as_str().unwrap().ends_with("deleted.jpg"),
+        "{errors}"
+    );
+    assert!(!missing().await);
+    let (_, catalog) = f.json("GET", "/api/config/clip", Value::Null).await;
+    assert_eq!(catalog["active"], json!(ClipModel::default()));
+
+    std::fs::write(folder.join("other.jpg"), b"jpeg").unwrap();
+    let (_, job) = f.model(model, false, false).await;
+    f.task(job["task_id"].as_str().unwrap(), "completed").await;
+    assert!(missing().await);
+    let (_, catalog) = f.json("GET", "/api/config/clip", Value::Null).await;
+    assert_eq!(catalog["active"], json!(model));
+    f.state.pool().close().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

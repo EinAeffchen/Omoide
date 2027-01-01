@@ -7,8 +7,11 @@ use crate::processor::Context;
 use crate::processors::EmbeddingExtractor;
 use crate::session::Session;
 use crate::state::{clear_task_progress, set_task_progress};
+use omoide_config::pypath::{is_within, resolve_path_safe};
 use omoide_db::clip_index;
 use omoide_db::repo::tasks::{self, status};
+use omoide_db::repo::{scan, utc_now};
+use std::path::Path;
 
 pub const TASK_TYPE: &str = "rebuild_clip_index";
 
@@ -73,6 +76,18 @@ fn build(s: &mut Session, ctx: &Context, task: &str) -> Result<(), TaskError> {
                 after = media.id;
                 set_task_progress(task, Some(&media.path), Some("rebuild_clip_index"));
                 let path = media.path.clone();
+                if matches!(Path::new(&path).try_exists(), Ok(false))
+                    && media_folder_available(ctx, Path::new(&path))
+                {
+                    let (id, task) = (media.id, task.to_owned());
+                    s.run(move |c| {
+                        Box::pin(async move {
+                            clip_index::clear_build_failure(&mut *c, &task, &path).await?;
+                            scan::set_missing(c, id, Some(&utc_now()), false).await
+                        })
+                    })?;
+                    continue;
+                }
                 match encoder.index_media(ctx, &media, s, None, true) {
                     Ok(true) => {
                         let id = task.to_owned();
@@ -158,6 +173,19 @@ fn build(s: &mut Session, ctx: &Context, task: &str) -> Result<(), TaskError> {
         // The coverage check saw an import or scene edit. Scan again so
         // changes behind the previous scan cursor are covered before activation.
     }
+}
+
+/// An unmounted drive leaves its folder absent or empty, so a file only counts
+/// as deleted when the nearest existing folder above it has entries.
+fn media_folder_available(ctx: &Context, path: &Path) -> bool {
+    let path = resolve_path_safe(path);
+    let dirs = ctx.settings.general.resolved_media_dirs();
+    path.ancestors()
+        .skip(1)
+        .take_while(|dir| dirs.iter().any(|(base, _)| is_within(dir, base)))
+        .find(|dir| dir.is_dir())
+        .and_then(|dir| std::fs::read_dir(dir).ok())
+        .is_some_and(|mut entries| entries.next().is_some())
 }
 
 fn save_failure(s: &mut Session, task: &str, path: &str, reason: &str) -> Result<(), TaskError> {
