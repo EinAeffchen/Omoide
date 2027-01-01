@@ -14,6 +14,7 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 ### Fixed
 
 - Find Duplicates only matches videos whose lengths are within half a second of each other, so a slow-motion copy is no longer grouped with its original. The next run also regroups stored groups that mix lengths. The Duplicates page shows each video’s length.
+- **View mode → Folders** on the Home page shows the contents of folders on Linux, macOS and Windows network shares. Before, every folder you opened looked empty.
 
 ## [1.1.3] - 2026-12-24
 
