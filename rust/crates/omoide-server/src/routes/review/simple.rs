@@ -173,6 +173,7 @@ fn nopersons_filter(media_type: Option<String>, scope: String) -> Filter {
             q.push("media.faces_extracted = 1 AND ");
         }
         q.push("(media.id NOT IN (SELECT face.media_id FROM face))");
+        q.push(" AND media.id NOT IN (SELECT personmedialink.media_id FROM personmedialink)");
         push_media_type(q, media_type.as_deref());
     })
 }

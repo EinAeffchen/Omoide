@@ -103,6 +103,32 @@ async fn untagged_lists_and_resolves() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn no_persons_leaves_out_hand_linked_media() {
+    let f = fixture().await;
+    f.exec(
+        "INSERT INTO personmedialink (person_id, media_id, created_at) VALUES \
+         (5, 3, '2026-03-01 00:00:00.000000')",
+    )
+    .await;
+    for scope in ["processed", "all"] {
+        let (_, _, page) = f.get(&format!("/api/nopersons?scope={scope}")).await;
+        assert_eq!((ids(&page), page["total"].as_i64()), (vec![4, 1], Some(2)));
+    }
+    let (status, _, r) = f
+        .json(
+            "POST",
+            "/api/nopersons/resolve",
+            json!({"action": "DELETE_RECORDS", "select_all": true}),
+        )
+        .await;
+    assert_eq!((status, r), (StatusCode::OK, json!({"removed": 2})));
+    assert_eq!(
+        count(&f, "SELECT COUNT(*) FROM media WHERE id IN (2, 3)").await,
+        2
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn blacklisting_a_path_twice_keeps_one_row() {
     let f = fixture().await;
     let (_, _, r) = f
