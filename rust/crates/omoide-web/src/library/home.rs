@@ -11,6 +11,7 @@ use crate::{
 };
 use dioxus::prelude::*;
 use omoide_types::{AlbumRead, LibraryStats, MediaPreview, MemoryGroup};
+use std::rc::Rc;
 
 #[component]
 pub fn HomePage(params: RouteQuery) -> Element {
@@ -237,7 +238,7 @@ fn HomeWidget(kind: String) -> Element {
         if data.pending(){p{role:"status",{crate::i18n::tr("Loading {0}…", &[("0", label.to_string())])}}}
         if let Some(Err(error))=value.clone(){h2{"{label}"}p{role:"alert","{error}"}Button{onclick:move |_|data.restart(),{crate::i18n::tr("Retry {0}", &[("0", label.to_string())])}}}
         if let Some(Ok(value))=value{match value{
-            WidgetData::Media{year,items,target}=>rsx!{div{class:"widget-heading",h2{if let Some(year)=year{{crate::i18n::tr("Highlights of {0}", &[("0", year.to_string())])}}else{"{label}"}}Link{to:target,{crate::i18n::t("View all")}}}div{class:"media-strip",for media in items{MediaCard{key:"{media.id}",media}}}},
+            WidgetData::Media{year,items,target}=>{let ids=Rc::new(items.iter().map(|m|m.id).collect::<Vec<_>>());rsx!{div{class:"widget-heading",h2{if let Some(year)=year{{crate::i18n::tr("Highlights of {0}", &[("0", year.to_string())])}}else{"{label}"}}Link{to:target,{crate::i18n::t("View all")}}}div{class:"media-strip",for media in items{MediaCard{key:"{media.id}",media,navigation_ids:ids.clone()}}}}},
             WidgetData::Albums(albums)=>rsx!{div{class:"widget-heading",h2{{crate::i18n::t("Albums")}}Link{to:Route::Albums{},{crate::i18n::t("View all")}}}div{class:"album-strip",for album in albums{Link{class:"album-preview",to:Route::AlbumDetail{id:album.id.to_string()},
                 if let Some(thumb)=album.cover_thumbnail{img{src:crate::interop::thumbnail_url(&thumb),alt:album.name.clone(),loading:"lazy"}}else{div{class:"album-placeholder","▣"}}
                 strong{"{album.name}"}span{{crate::i18n::tr("{0} items", &[("0", format!("{:}", album.media_count))])}}
@@ -245,9 +246,9 @@ fn HomeWidget(kind: String) -> Element {
             WidgetData::Statistics(stats)=>rsx!{div{class:"widget-heading",h2{{crate::i18n::t("Statistics")}}Link{to:Route::Statistics{},{crate::i18n::t("View all")}}}div{class:"stat-tiles",for (label,value) in [
                 (crate::i18n::text("Photos"),stats.totals.images.to_string()),(crate::i18n::text("Videos"),stats.totals.videos.to_string()),(crate::i18n::text("Favorites"),stats.totals.favorites.to_string()),(crate::i18n::text("Storage"),format_bytes(stats.totals.size_bytes)),(crate::i18n::text("People"),stats.totals.persons.to_string())
             ]{div{strong{"{value}"}span{"{label}"}}}}},
-            WidgetData::Memories(groups)=>rsx!{div{class:"widget-heading",h2{{crate::i18n::t("On this day")}}Button{variant:ButtonVariant::Quiet,onclick:move |_|{let next=!collapsed();collapsed.set(next);save_preference("otd_collapsed",if next{"true"}else{"false"});},if collapsed(){{crate::i18n::t("Expand memories")}}else{{crate::i18n::t("Minimize memories")}}}}
-                if !collapsed(){div{class:"memories-groups",for group in groups{section{h3{{crate::i18n::tr("{0} · {1} years ago", &[("0", format!("{:}", group.year)), ("1", format!("{:}", current_year()-group.year))])}}div{class:"media-strip",for media in group.items{MediaCard{key:"{media.id}",media}}}}}}}
-            },
+            WidgetData::Memories(groups)=>{let ids=Rc::new(groups.iter().flat_map(|g|&g.items).map(|m|m.id).collect::<Vec<_>>());rsx!{div{class:"widget-heading",h2{{crate::i18n::t("On this day")}}Button{variant:ButtonVariant::Quiet,onclick:move |_|{let next=!collapsed();collapsed.set(next);save_preference("otd_collapsed",if next{"true"}else{"false"});},if collapsed(){{crate::i18n::t("Expand memories")}}else{{crate::i18n::t("Minimize memories")}}}}
+                if !collapsed(){div{class:"memories-groups",for group in groups{section{h3{{crate::i18n::tr("{0} · {1} years ago", &[("0", format!("{:}", group.year)), ("1", format!("{:}", current_year()-group.year))])}}div{class:"media-strip",for media in group.items{MediaCard{key:"{media.id}",media,navigation_ids:ids.clone()}}}}}}}
+            }},
         }}
     }}
 }

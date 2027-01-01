@@ -352,7 +352,7 @@ impl From<omoide_types::PersonMedia> for CardMedia {
 pub fn MediaCard(
     #[props(into)] media: CardMedia,
     #[props(default)] list_key: String,
-    #[props(default, into)] navigation_ids: Rc<Vec<i64>>,
+    #[props(into)] navigation_ids: Rc<Vec<i64>>,
 ) -> Element {
     let api = use_context::<ApiClient>();
     let config = use_context::<RuntimeConfig>();
