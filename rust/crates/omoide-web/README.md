@@ -257,9 +257,9 @@ npm run test:library
 The seed refuses nonempty media and writes only the fixed disposable path. It
 uses SQLite and the Python standard library without importing `app`: 125 media,
 SVG thumbnails, a GIF, short generated videos, camera/folder metadata and an
-album. Chrome verifies the server data directory before writes. Ten groups cover
+album. Chrome verifies the server data directory before writes. Eleven groups cover
 paging/cache/scroll, sorting, favorites, keyboard selection, real album/processor
-requests, partial album failure recovery, widgets, Unicode folder/camera queries,
+requests, partial album failure recovery, widgets, previous/next from Home, Unicode folder/camera queries,
 stale responses, retry, hover/drag/fallback, completion refresh and mobile/read-only
 layouts. Successful responses use the Rust API; only error/stale-response cases
 are intercepted. The task contract header suppresses heavyweight execution.

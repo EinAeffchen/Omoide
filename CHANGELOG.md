@@ -7,6 +7,8 @@ User-facing changes per release. Add entries under "Unreleased" as you go;
 
 ### Added
 
+- Previous and next in the viewer now work for media opened from **On this day**, **Favorites** and **Highlights** on the Home page. In **On this day** they continue from one year to the next.
+
 ### Changed
 
 - Configuration says why **Save configuration** is unavailable while tasks are queued or running.

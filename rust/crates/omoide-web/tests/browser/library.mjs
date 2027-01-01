@@ -97,6 +97,15 @@ try{
     const albums=await fetch(`${base}/api/albums`).then(r=>r.json());assert.equal(albums.filter(a=>a.name===name).length,1);assert.equal(albums.find(a=>a.name===name).media_count,1);
     await page.unroute(/\/api\/albums\/\d+\/media$/);
   });
+  await check('previous and next in the home strips, memories across years',async()=>{
+    await page.goto(base+'/');const memories=page.locator('.memories-groups section'),detail=page.getByRole('dialog',{name:'Media detail',exact:true});await memories.nth(1).waitFor();
+    const older=await memories.nth(1).locator('[data-media-id]').first().getAttribute('data-media-id');
+    await memories.nth(0).getByRole('link').last().click();await detail.getByText('12 / 24',{exact:true}).waitFor();
+    await detail.getByRole('button',{name:'Next media',exact:true}).click();await detail.getByText('13 / 24',{exact:true}).waitFor();assert.equal(new URL(page.url()).pathname,`/medium/${older}`);
+    await page.goBack();await memories.nth(1).waitFor();
+    const favorites=page.getByRole('region',{name:'Favorites',exact:true}).locator('[data-media-id]');await favorites.nth(1).waitFor();const total=await favorites.count();
+    await favorites.first().getByRole('link').click();await detail.getByText(`1 / ${total}`,{exact:true}).waitFor();await page.goBack();await favorites.first().waitFor();
+  });
   await check('home widget configuration, memories, albums and statistics',async()=>{
     await page.goto(base+'/');await page.getByRole('heading',{name:'Your library',exact:true}).waitFor();await loaded(100);
     await page.getByRole('heading',{name:'Statistics',exact:true}).waitFor();

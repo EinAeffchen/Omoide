@@ -15,8 +15,8 @@ assert db.is_file() and db.resolve().is_relative_to((repo/'out/web-smoke/p5-5').
 mode=sys.argv[1]
 
 def fixture_dates(mid, today):
-    previous_year = today.year-1 if (today.month, today.day)!=(2,29) else today.year-4
-    created=f'{previous_year}-{today.month:02}-{today.day:02} 00:{mid//60:02}:{mid%60:02}.000000'
+    years = (1 if mid>60 else 2)*(1 if (today.month, today.day)!=(2,29) else 4)
+    created=f'{today.year-years}-{today.month:02}-{today.day:02} 00:{mid//60:02}:{mid%60:02}.000000'
     inserted=f'{today.year}-{today.month:02}-{today.day:02} 00:{(126-mid)//60:02}:{(126-mid)%60:02}.000000'
     return created, inserted
 
